@@ -202,14 +202,33 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
   const [flowEnableNative, setFlowEnableNative] = useState(true);
   const [flowHubId, setFlowHubId] = useState('');
   const [flowPapoPayId, setFlowPapoPayId] = useState('');
+  const [flowRideId, setFlowRideId] = useState('');
+  const [flowFoodId, setFlowFoodId] = useState('');
   const [flowCheckoutId, setFlowCheckoutId] = useState('');
   const [flowRegisterId, setFlowRegisterId] = useState('');
   const [flowPaymentConfig, setFlowPaymentConfig] = useState('');
   const [flowDataEndpointUri, setFlowDataEndpointUri] = useState('');
   const [flowSchemas, setFlowSchemas] = useState<Record<string, any>>({});
-  const [activeSchemaTab, setActiveSchemaTab] = useState<'hub' | 'papopay' | 'checkout'>('papopay');
+  const [activeSchemaTab, setActiveSchemaTab] = useState<'hub' | 'papopay' | 'ride' | 'food' | 'checkout'>('papopay');
   const [isSavingFlows, setIsSavingFlows] = useState(false);
   const [publishingFlowKey, setPublishingFlowKey] = useState<string | null>(null);
+
+  // WhatsApp Chat Icebreakers & Persistent Quick Commands
+  const [welcomeEnable, setWelcomeEnable] = useState(true);
+  const [welcomeIntroSw, setWelcomeIntroSw] = useState(
+    '👋 Karibu *Papo Hapo*! Mimi ni Msaidizi wako wa papo hapo.\nAgiza Chakula 🍔, Usafiri 🚖, Lipa LUKU ⚡ au Tuma Pesa kwa *PapoPay* 💳 moja kwa moja hapa WhatsApp.'
+  );
+  const [welcomeIntroEn, setWelcomeIntroEn] = useState(
+    '👋 Welcome to *Papo Hapo*! Your instant super-app assistant.\nOrder Food 🍔, Rides 🚖, Pay Bills ⚡ or Send Money with *PapoPay* 💳 right here on WhatsApp.'
+  );
+  const [iceBreakers, setIceBreakers] = useState<string[]>([
+    '💳 Tuma Pesa (PapoPay)',
+    '🚖 Ita Usafiri (PapoRide)',
+    '⚡ Lipa LUKU / Bili',
+    '🍔 Agiza Chakula',
+  ]);
+  const [welcomeSyncStatus, setWelcomeSyncStatus] = useState<{ status: string; message: string } | null>(null);
+  const [isSyncingWelcome, setIsSyncingWelcome] = useState(false);
 
   const [tplTestPhone, setTplTestPhone] = useState('');
   const [tplTestTitle, setTplTestTitle] = useState('Papo Hapo Express Service');
@@ -228,11 +247,30 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
         setFlowEnableNative(c.enableNativeFlows !== false);
         if (c.hubFlowId) setFlowHubId(c.hubFlowId);
         if (c.papopayFlowId) setFlowPapoPayId(c.papopayFlowId);
+        if (c.rideFlowId) setFlowRideId(c.rideFlowId);
+        if (c.foodFlowId) setFlowFoodId(c.foodFlowId);
         if (c.checkoutFlowId) setFlowCheckoutId(c.checkoutFlowId);
         if (c.registerFlowId) setFlowRegisterId(c.registerFlowId);
         if (c.paymentConfiguration) setFlowPaymentConfig(c.paymentConfiguration);
         if (data.dataEndpointUri) setFlowDataEndpointUri(data.dataEndpointUri);
         if (data.schemas) setFlowSchemas(data.schemas);
+      })
+      .catch(() => {});
+
+    fetch('/api/meta/welcome-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data?.settings) return;
+        const s = data.settings;
+        setWelcomeEnable(s.enableWelcomeMessage !== false);
+        if (s.welcomeIntroSw) setWelcomeIntroSw(s.welcomeIntroSw);
+        if (s.welcomeIntroEn) setWelcomeIntroEn(s.welcomeIntroEn);
+        if (Array.isArray(s.iceBreakers) && s.iceBreakers.length > 0) {
+          setIceBreakers(s.iceBreakers.slice(0, 4));
+        }
+        if (s.lastSyncStatus && s.lastSyncMessage) {
+          setWelcomeSyncStatus({ status: s.lastSyncStatus, message: s.lastSyncMessage });
+        }
       })
       .catch(() => {});
   }, []);
@@ -247,6 +285,8 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
           enableNativeFlows: flowEnableNative,
           hubFlowId: flowHubId.trim(),
           papopayFlowId: flowPapoPayId.trim(),
+          rideFlowId: flowRideId.trim(),
+          foodFlowId: flowFoodId.trim(),
           checkoutFlowId: flowCheckoutId.trim(),
           registerFlowId: flowRegisterId.trim(),
           paymentConfiguration: flowPaymentConfig.trim(),
@@ -265,7 +305,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
     }
   };
 
-  const handlePublishFlowToMeta = async (flowKey: 'hub' | 'papopay' | 'checkout') => {
+  const handlePublishFlowToMeta = async (flowKey: 'hub' | 'papopay' | 'ride' | 'food' | 'checkout') => {
     setPublishingFlowKey(flowKey);
     try {
       const res = await fetch('/api/meta/flows/publish', {
@@ -287,6 +327,8 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
       if (data.flowId) {
         if (flowKey === 'hub') setFlowHubId(data.flowId);
         if (flowKey === 'papopay') setFlowPapoPayId(data.flowId);
+        if (flowKey === 'ride') setFlowRideId(data.flowId);
+        if (flowKey === 'food') setFlowFoodId(data.flowId);
         if (flowKey === 'checkout') setFlowCheckoutId(data.flowId);
       }
       toast.success(`Flow (${flowKey}) imepandishwa & kuchapishwa Meta! ID: ${data.flowId}`);
@@ -294,6 +336,48 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
       toast.error('Mtandao umeshindwa kuwasiliana na Meta Graph API.');
     } finally {
       setPublishingFlowKey(null);
+    }
+  };
+
+  const handleSyncIcebreakersToMeta = async (overridePrompts?: string[]) => {
+    const cleaned = (overridePrompts || iceBreakers)
+      .map((p) => String(p || '').trim().slice(0, 80))
+      .filter(Boolean)
+      .slice(0, 4);
+    if (cleaned.length === 0) {
+      toast.error('Weka angalau kitufe 1 cha Icebreaker.');
+      return;
+    }
+    setIsSyncingWelcome(true);
+    try {
+      const res = await fetch('/api/meta/welcome-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enableWelcomeMessage: welcomeEnable,
+          welcomeIntroSw,
+          welcomeIntroEn,
+          iceBreakers: cleaned,
+          syncToMeta: true,
+          phoneNumberId: metaPhoneNumberId.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || 'Imeshindwa kusawazisha Icebreakers.');
+        return;
+      }
+      if (data.settings?.iceBreakers) {
+        setIceBreakers(data.settings.iceBreakers.slice(0, 4));
+      }
+      const nextStatus = data.status || (data.synced ? 'synced' : 'local_only');
+      const nextMsg = data.message || 'Icebreakers & Quick Commands zimehifadhiwa.';
+      setWelcomeSyncStatus({ status: nextStatus, message: nextMsg });
+      toast.success(nextStatus === 'synced' ? 'Icebreakers zimewashwa Meta WhatsApp!' : nextMsg);
+    } catch {
+      toast.error('Hitilafu ya mtandao wakati wa kusawazisha Icebreakers.');
+    } finally {
+      setIsSyncingWelcome(false);
     }
   };
 
@@ -1798,6 +1882,28 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                   </div>
                   <div className="space-y-1">
                     <label className="text-[9.5px] font-black uppercase tracking-wider text-neutral-400">
+                      PapoRide Safari Flow ID
+                    </label>
+                    <Input
+                      value={flowRideId}
+                      onChange={(e) => setFlowRideId(e.target.value)}
+                      placeholder="e.g. 2233445566778"
+                      className="text-xs font-mono h-9"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[9.5px] font-black uppercase tracking-wider text-neutral-400">
+                      PapoFood Express Flow ID
+                    </label>
+                    <Input
+                      value={flowFoodId}
+                      onChange={(e) => setFlowFoodId(e.target.value)}
+                      placeholder="e.g. 3344556677889"
+                      className="text-xs font-mono h-9"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[9.5px] font-black uppercase tracking-wider text-neutral-400">
                       Payment Link Checkout Flow ID
                     </label>
                     <Input
@@ -1831,7 +1937,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                     <Save className="w-3.5 h-3.5 mr-1.5" />
                     {isSavingFlows ? 'Inahifadhi...' : 'Hifadhi Flow IDs'}
                   </Button>
-                  {(['hub', 'papopay', 'checkout'] as const).map((k) => (
+                  {(['hub', 'papopay', 'ride', 'food', 'checkout'] as const).map((k) => (
                     <Button
                       key={k}
                       type="button"
@@ -1849,8 +1955,8 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                 {/* Official Flow JSON v6.0 Inspector */}
                 <div className="space-y-2 pt-1">
                   <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div className="flex items-center gap-1 bg-neutral-100 dark:bg-neutral-900 p-1 rounded-xl">
-                      {(['papopay', 'hub', 'checkout'] as const).map((tabKey) => (
+                    <div className="flex items-center gap-1 bg-neutral-100 dark:bg-neutral-900 p-1 rounded-xl flex-wrap">
+                      {(['papopay', 'hub', 'ride', 'food', 'checkout'] as const).map((tabKey) => (
                         <button
                           key={tabKey}
                           type="button"
@@ -1861,7 +1967,15 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                               : 'text-neutral-500'
                           }`}
                         >
-                          {tabKey === 'papopay' ? 'PapoPay JSON' : tabKey === 'hub' ? 'Papo Hub JSON' : 'Checkout JSON'}
+                          {tabKey === 'papopay'
+                            ? 'PapoPay JSON'
+                            : tabKey === 'hub'
+                            ? 'Papo Hub JSON'
+                            : tabKey === 'ride'
+                            ? 'PapoRide JSON'
+                            : tabKey === 'food'
+                            ? 'PapoFood JSON'
+                            : 'Checkout JSON'}
                         </button>
                       ))}
                     </div>
@@ -1977,6 +2091,112 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                     </pre>
                   </div>
                 )}
+              </div>
+
+              {/* WhatsApp Icebreakers & Quick Commands (Meta Cloud Conversational Automation) */}
+              <div className="bg-white dark:bg-neutral-950 border border-neutral-200/60 dark:border-neutral-800/80 rounded-2xl p-5 space-y-4 shadow-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h5 className="font-extrabold text-[11px] uppercase tracking-wider text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                      <Sparkles className="w-4 h-4 text-emerald-500" />
+                      <span>WhatsApp Icebreakers &amp; Quick Commands (Meta Cloud)</span>
+                    </h5>
+                    <p className="text-[10.5px] text-neutral-500 mt-0.5">
+                      Vitufe 4 vya kuanzia mteja anapofungua chat na slash commands (<code>/papopay</code>, <code>/usafiri</code>, <code>/luku</code>, <code>/chakula</code>, <code>/oda</code>, <code>/menu</code>).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWelcomeEnable(!welcomeEnable)}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                      welcomeEnable ? 'bg-emerald-600' : 'bg-neutral-300 dark:bg-neutral-700'
+                    }`}
+                    title="Washa au Zima Welcome & Icebreakers"
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition ${
+                        welcomeEnable ? 'translate-x-4' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {iceBreakers.map((label, idx) => (
+                    <div key={idx} className="space-y-1">
+                      <label className="text-[9.5px] font-black uppercase tracking-wider text-neutral-400">
+                        Icebreaker #{idx + 1}
+                      </label>
+                      <Input
+                        value={label}
+                        maxLength={80}
+                        onChange={(e) => {
+                          const next = [...iceBreakers];
+                          next[idx] = e.target.value;
+                          setIceBreakers(next);
+                        }}
+                        className="text-xs h-9"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 items-center text-[10px] font-mono">
+                  {['/papopay', '/usafiri', '/luku', '/chakula', '/oda', '/menu'].map((cmd) => (
+                    <span
+                      key={cmd}
+                      className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold"
+                    >
+                      {cmd}
+                    </span>
+                  ))}
+                </div>
+
+                {welcomeSyncStatus && (
+                  <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{welcomeSyncStatus.message}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    disabled={isSyncingWelcome}
+                    onClick={() => handleSyncIcebreakersToMeta()}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black h-9 px-4"
+                  >
+                    {isSyncingWelcome ? (
+                      <>
+                        <RefreshCw className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                        Inasawazisha...
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5 mr-1.5" />
+                        Hifadhi &amp; Sync Icebreakers -&gt; Meta
+                      </>
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSyncingWelcome}
+                    onClick={() => {
+                      const defaults = [
+                        '💳 Tuma Pesa (PapoPay)',
+                        '🚖 Ita Usafiri (PapoRide)',
+                        '⚡ Lipa LUKU / Bili',
+                        '🍔 Agiza Chakula',
+                      ];
+                      setIceBreakers(defaults);
+                      handleSyncIcebreakersToMeta(defaults);
+                    }}
+                    className="h-9 text-xs font-bold"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 mr-1" /> Rejesha &amp; Sync Default Presets
+                  </Button>
+                </div>
               </div>
 
             </div>

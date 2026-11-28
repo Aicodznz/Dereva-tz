@@ -56,6 +56,7 @@ import {
 } from './whatsappPartnerAndLoyalty.js';
 import {
   attachBookingQrMedia,
+  attachBrandedPapoPayReceiptMedia,
   buildMetaTemplateWirePayload,
   deductRedeemedLoyaltyPoints,
   generateVisualReceiptQrBuffer,
@@ -84,6 +85,8 @@ import {
   getEnhancedPaymentLink,
   getPublicAppBaseUrl,
   getWhatsAppFlowsConfig,
+  PAPO_FOOD_CATALOG_PRICES,
+  PAPO_RIDE_ESTIMATES,
 } from './whatsappFlows.js';
 export {
   notifyPartnerApprovedToWhatsApp,
@@ -320,7 +323,9 @@ export type WhatsAppInteractivePayload =
         };
       };
       papopayFlowMeta?: {
-        flowKind: 'papo_hub' | 'papopay_home' | 'papopay_checkout' | 'register';
+        flowKind: 'papo_hub' | 'papopay_home' | 'papopay_checkout' | 'papo_ride' | 'papo_food' | 'register';
+        savedLocation?: string;
+        driverBanner?: string;
         services?: Array<{
           id: string;
           key: string;
@@ -3350,6 +3355,7 @@ function getWhatsAppFlowAndCatalogConfig(): {
     checkout?: string;
     register?: string;
     ride?: string;
+    food?: string;
     booking?: string;
   };
 } {
@@ -3362,6 +3368,7 @@ function getWhatsAppFlowAndCatalogConfig(): {
     checkout?: string;
     register?: string;
     ride?: string;
+    food?: string;
     booking?: string;
   } = {
     default: String(process.env.META_WHATSAPP_FLOW_ID || '').trim() || undefined,
@@ -3370,6 +3377,7 @@ function getWhatsAppFlowAndCatalogConfig(): {
     checkout: String(process.env.META_WHATSAPP_FLOW_ID_CHECKOUT || '').trim() || undefined,
     register: String(process.env.META_WHATSAPP_FLOW_ID_REGISTER || '').trim() || undefined,
     ride: String(process.env.META_WHATSAPP_FLOW_ID_RIDE || '').trim() || undefined,
+    food: String(process.env.META_WHATSAPP_FLOW_ID_FOOD || '').trim() || undefined,
     booking: String(process.env.META_WHATSAPP_FLOW_ID_BOOKING || '').trim() || undefined,
   };
   try {
@@ -3387,6 +3395,7 @@ function getWhatsAppFlowAndCatalogConfig(): {
         flowIds.checkout = flowIds.checkout || String(cfg.flowIds.checkout || '').trim() || undefined;
         flowIds.register = flowIds.register || String(cfg.flowIds.register || '').trim() || undefined;
         flowIds.ride = flowIds.ride || String(cfg.flowIds.ride || '').trim() || undefined;
+        flowIds.food = flowIds.food || String(cfg.flowIds.food || '').trim() || undefined;
         flowIds.booking = flowIds.booking || String(cfg.flowIds.booking || '').trim() || undefined;
       }
     }
@@ -4402,24 +4411,83 @@ export function buildWhatsAppInteractive(
     );
   }
 
-  // 7. GPS Location Prompts vs Saved Location Prompts
+  // 7. GPS Location Prompts vs Saved Location Prompts (plus PapoRide Flow on initial Taxi entry)
+  const isInitialRidePrompt =
+    !isValidationErrorReply(rawStripped) &&
+    !session?.details?.forceAskGpsPin &&
+    !session?.details?.pickupName &&
+    !session?.details?.route &&
+    session?.service === 'taxi' &&
+    session?.step === 'COLLECTING_ROUTE' &&
+    Boolean(session?.details?.awaitingPickup) &&
+    !session?.details?.awaitingDest;
+
   const isSavedLocOffer =
     Boolean(savedLoc?.name) &&
     (/Tumia \*?.+\*?|Use \*?.+\*?/i.test(rawStripped) &&
       (/Unatoka wapi|Pickup Location|eneo la kuletewa|eneo gani|Tukulet/i.test(rawStripped)));
-  if (isSavedLocOffer && savedLoc?.name) {
+
+  const buildLocationOrSavedFallback = (): WhatsAppInteractivePayload | undefined => {
+    if (isSavedLocOffer && savedLoc?.name) {
+      return sanitizeWhatsAppInteractivePayload({
+        type: 'button',
+        body: { text: rawStripped },
+        footer: { text: isEn ? 'Or type another area name' : 'Au andika jina la mtaa mwingine' },
+        action: {
+          buttons: [
+            { type: 'reply', reply: { id: '1', title: `📍 ${savedLoc.name}` } },
+            { type: 'reply', reply: { id: '__ASK_GPS_PIN__', title: isEn ? '📌 Send New GPS' : '📌 Tuma GPS Mpya' } },
+            { type: 'reply', reply: { id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' } },
+          ],
+        },
+      });
+    }
     return sanitizeWhatsAppInteractivePayload({
-      type: 'button',
+      type: 'location_request_message',
       body: { text: rawStripped },
-      footer: { text: isEn ? 'Or type another area name' : 'Au andika jina la mtaa mwingine' },
-      action: {
-        buttons: [
-          { type: 'reply', reply: { id: '1', title: `📍 ${savedLoc.name}` } },
-          { type: 'reply', reply: { id: '__ASK_GPS_PIN__', title: isEn ? '📌 Send New GPS' : '📌 Tuma GPS Mpya' } },
-          { type: 'reply', reply: { id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' } },
-        ],
+      footer: {
+        text: isEn ? 'Tap Send Location or type area name' : 'Bonyeza Send Location au andika mtaa',
       },
+      action: { name: 'send_location' },
     });
+  };
+
+  if (isInitialRidePrompt) {
+    const rideFlowId = flowIds.ride;
+    const rideFallback = buildLocationOrSavedFallback();
+    const firstStatusLine = rawStripped.split('\n').find((ln) => /Online|Busy|Dereva|Madereva/i.test(ln)) || '';
+    return sanitizeWhatsAppInteractivePayload({
+      type: 'flow',
+      header: { type: 'text', text: isEn ? '🚖 PapoRide — Book a Ride' : '🚖 PapoRide — Ita Usafiri' },
+      body: { text: rawStripped },
+      footer: { text: isEn ? 'Tap below to choose vehicle & route' : 'Bonyeza chini kuchagua njia & usafiri' },
+      action: {
+        name: 'flow',
+        parameters: {
+          flow_message_version: '3',
+          flow_id: rideFlowId || 'local_paporide_flow',
+          flow_cta: isEn ? '🚖 Book PapoRide' : '🚖 Ita Usafiri',
+          flow_action: rideFlowId ? 'data_exchange' : 'navigate',
+          flow_token: `papo_ride_${String(session?.senderId || 'wa').replace(/\W+/g, '')}_${Date.now()}`,
+          flow_action_payload: {
+            screen: 'RIDE_HOME',
+            data: {
+              driver_banner: firstStatusLine || '🟢 Madereva wa Bodaboda, Bajaji & Teksi wapo tayari.',
+            },
+          },
+        },
+      },
+      papopayFlowMeta: {
+        flowKind: 'papo_ride',
+        savedLocation: savedLoc?.name || undefined,
+        driverBanner: firstStatusLine || undefined,
+      },
+      ...(rideFallback ? { fallbackInteractive: rideFallback } : {}),
+    });
+  }
+
+  if (isSavedLocOffer && savedLoc?.name) {
+    return buildLocationOrSavedFallback();
   }
 
   const isLocationAskStep =
@@ -4435,14 +4503,7 @@ export function buildWhatsAppInteractive(
         Boolean(session?.details?.skipPhoneAsk)));
 
   if (isLocationAskStep) {
-    return sanitizeWhatsAppInteractivePayload({
-      type: 'location_request_message',
-      body: { text: rawStripped },
-      footer: {
-        text: isEn ? 'Tap Send Location or type area name' : 'Bonyeza Send Location au andika mtaa',
-      },
-      action: { name: 'send_location' },
-    });
+    return buildLocationOrSavedFallback();
   }
 
   // 8. Step-Specific Native WhatsApp Interactive Payloads
@@ -4528,7 +4589,7 @@ export function buildWhatsAppInteractive(
 
   if (session?.step === 'FOOD_CHOOSE_MODE') {
     const cleanBody = rawStripped.split(/\n\s*1\./)[0]?.trim() || rawStripped;
-    return sanitizeWhatsAppInteractivePayload({
+    const foodFallback = sanitizeWhatsAppInteractivePayload({
       type: 'button',
       header: { type: 'text', text: isEn ? '🍔 PapoFood & Dining' : '🍔 PapoFood & Migahawa' },
       body: { text: cleanBody },
@@ -4539,6 +4600,36 @@ export function buildWhatsAppInteractive(
           { type: 'reply', reply: { id: '3', title: isEn ? '🪑 Book Table' : '🪑 Weka Meza' } },
         ],
       },
+    });
+    const foodFlowId = flowIds.food;
+    return sanitizeWhatsAppInteractivePayload({
+      type: 'flow',
+      header: { type: 'text', text: isEn ? '🍔 PapoFood — Order Food' : '🍔 PapoFood — Agiza Chakula' },
+      body: { text: cleanBody },
+      footer: { text: isEn ? 'Pick dishes & pay on WhatsApp' : 'Chagua chakula na lipa moja kwa moja' },
+      action: {
+        name: 'flow',
+        parameters: {
+          flow_message_version: '3',
+          flow_id: foodFlowId || 'local_papofood_flow',
+          flow_cta: isEn ? '🍔 Open PapoFood' : '🍔 Fungua Menyu',
+          flow_action: foodFlowId ? 'data_exchange' : 'navigate',
+          flow_token: `papo_food_${String(session?.senderId || 'wa').replace(/\W+/g, '')}_${Date.now()}`,
+          flow_action_payload: {
+            screen: 'FOOD_HOME',
+            data: {
+              kitchen_banner: isEn
+                ? 'Fresh meals from PapoFood kitchens — ready in minutes.'
+                : 'Chagua vyakula moto kutoka migahawa ya PapoFood.',
+            },
+          },
+        },
+      },
+      papopayFlowMeta: {
+        flowKind: 'papo_food',
+        savedLocation: savedLoc?.name || undefined,
+      },
+      ...(foodFallback ? { fallbackInteractive: foodFallback } : {}),
     });
   }
 
@@ -5650,7 +5741,10 @@ async function transcribeWhatsAppVoiceNote(params: {
             },
           },
           {
-            text: 'Transcribe this Swahili or English WhatsApp voice note accurately into clean plain text. Return ONLY the spoken words without commentary or quotes.',
+            text:
+              'Transcribe this Tanzanian Swahili or English WhatsApp voice note accurately into clean plain text. ' +
+              'Pay special attention to money amounts (e.g. "elfu kumi", "10000"), usernames ("@amour"), phone numbers ("0712345678"), ' +
+              'LUKU meter numbers ("mita 430123456"), and Dar es Salaam locations. Return ONLY the spoken words without commentary or quotes.',
           },
         ],
       },
@@ -5661,6 +5755,83 @@ async function transcribeWhatsAppVoiceNote(params: {
     console.warn('[WhatsApp Voice Transcribe] Error:', err?.message || err);
     return null;
   }
+}
+
+function parseSwahiliNumberExpression(rawText: string): number {
+  const s = String(rawText || '').toLowerCase();
+  const unitMap: Record<string, number> = {
+    moja: 1, mosi: 1, mbili: 2, tatu: 3, nne: 4, tano: 5, sita: 6, saba: 7, nane: 8, tisa: 9,
+    kumi: 10, ishirini: 20, thelathini: 30, arobaini: 40, hamsini: 50, sitini: 60, sabini: 70, themanini: 80, tisini: 90, mia: 100,
+  };
+  const digitAmtMatch = s.match(/(?:tzs|tsh|sh|pesa)?\s*(\d[\d,.\s]{2,10})\b/);
+  if (digitAmtMatch) {
+    const num = parseInt(digitAmtMatch[1].replace(/\D/g, ''), 10);
+    if (Number.isFinite(num) && num >= 100) return num;
+  }
+  const elfuMatch = s.match(/elfu\s+(mia\s+(?:moja|mbili|tatu|nne|tano)|[a-z]+)/i);
+  if (elfuMatch) {
+    const phrase = elfuMatch[1].trim();
+    if (phrase.startsWith('mia')) {
+      const subWord = phrase.split(/\s+/)[1] || 'moja';
+      return (unitMap[subWord] || 1) * 100000;
+    }
+    const val = unitMap[phrase];
+    if (val) return val * 1000;
+  }
+  const lakiMatch = s.match(/laki\s+([a-z]+)/i);
+  if (lakiMatch && unitMap[lakiMatch[1]]) {
+    return unitMap[lakiMatch[1]] * 100000;
+  }
+  const milMatch = s.match(/milioni\s+([a-z]+)/i);
+  if (milMatch && unitMap[milMatch[1]]) {
+    return unitMap[milMatch[1]] * 1000000;
+  }
+  if (/\belfu\b/i.test(s)) return 1000;
+  if (/\blaki\b/i.test(s)) return 100000;
+  return 0;
+}
+
+type SwahiliVoiceIntent =
+  | { kind: 'send_p2p'; target: string; amount: number }
+  | { kind: 'bill_luku'; meter: string; amount: number }
+  | { kind: 'taxi'; routeText: string };
+
+function parseSwahiliVoicePaymentIntent(transcript: string): SwahiliVoiceIntent | null {
+  const text = String(transcript || '').trim();
+  if (!text) return null;
+  const lower = text.toLowerCase();
+
+  // 1. LUKU / Electricity bill intent: "Lipa LUKU 20000 mita 430123456"
+  if (/\b(luku|tanesco|umeme|tokeni)\b/i.test(lower)) {
+    const meterMatch = text.match(/(?:mita|meter|namba|akaunti|acc)?\s*[:#]?\s*(\d{7,15})\b/i);
+    const strippedForAmt = meterMatch ? text.replace(meterMatch[0], ' ') : text;
+    const amt = parseSwahiliNumberExpression(strippedForAmt) || 5000;
+    if (meterMatch?.[1]) {
+      return { kind: 'bill_luku', meter: meterMatch[1], amount: amt };
+    }
+  }
+
+  // 2. P2P money send intent: "Tuma elfu kumi kwa @amour" or "Tuma 15000 kwa 0712345678"
+  if (/\b(tuma|mlipe|lipa|send|transfer|peleka)\b/i.test(lower)) {
+    const handleMatch = text.match(/@[a-zA-Z0-9_.-]{2,32}/);
+    const walletMatch = text.match(/\bPP\d{6,}\b/i);
+    const phoneMatch = text.match(/(?:\+?255|0)[67]\d[\d\s-]{7,10}/);
+    const target = handleMatch?.[0] || walletMatch?.[0] || (phoneMatch?.[0] ? phoneMatch[0].replace(/[\s-]+/g, '') : '');
+    if (target) {
+      const textWithoutTarget = text.replace(handleMatch?.[0] || walletMatch?.[0] || phoneMatch?.[0] || '', ' ');
+      const amt = parseSwahiliNumberExpression(textWithoutTarget);
+      if (amt >= 100) {
+        return { kind: 'send_p2p', target, amount: amt };
+      }
+    }
+  }
+
+  // 3. Voice Ride intent: "Niitie boda kutoka Mwenge kwenda Posta"
+  if (/\b(kutoka|toka|from)\b.+\b(kwenda|hadi|kuelekea|to)\b/i.test(lower) && /\b(boda|bajaji|taxi|teksi|usafiri|gari)\b/i.test(lower)) {
+    return { kind: 'taxi', routeText: text };
+  }
+
+  return null;
 }
 
 async function analyzeWhatsAppImage(params: {
@@ -5852,23 +6023,27 @@ export async function handleMetaInputWithMedia(
     return { text, media: mediaCollector, interactive };
   }
 
-  // 2. Handle Voice Note Audio (__WA_VOICE_NOTE__ or audioBase64) via Gemini 3.5 Transcribe
+  // 2. Handle Voice Note Audio (__WA_VOICE_NOTE__ or __WA_VOICE_NOTE__:<text> or audioBase64) via Gemini 3.5 Transcribe + Swahili Voice-to-Pay Intent
+  const inlineVoiceText = effectiveInput.startsWith('__WA_VOICE_NOTE__:')
+    ? effectiveInput.slice('__WA_VOICE_NOTE__:'.length).trim()
+    : '';
   const isVoicePayload =
     effectiveInput === '__WA_VOICE_NOTE__' ||
+    effectiveInput.startsWith('__WA_VOICE_NOTE__:') ||
     extra?.mediaAttachment?.kind === 'audio' ||
     Boolean(extra?.audioBase64);
 
   if (isVoicePayload) {
     let base64Data = extra?.audioBase64 || '';
     let mimeType = extra?.mimeType || extra?.mediaAttachment?.mimeType || 'audio/ogg';
-    if (!base64Data && extra?.mediaAttachment?.mediaId) {
+    if (!inlineVoiceText && !base64Data && extra?.mediaAttachment?.mediaId) {
       const downloaded = await downloadWhatsAppMediaAsBase64(extra.mediaAttachment.mediaId, mimeType);
       if (downloaded) {
         base64Data = downloaded.base64Data;
         mimeType = downloaded.mimeType;
       }
     }
-    const transcript = base64Data ? await transcribeWhatsAppVoiceNote({ base64Data, mimeType }) : null;
+    const transcript = inlineVoiceText || (base64Data ? await transcribeWhatsAppVoiceNote({ base64Data, mimeType }) : null);
     if (!transcript) {
       const failText =
         initialLang === 'en'
@@ -5884,7 +6059,61 @@ export async function handleMetaInputWithMedia(
           : undefined;
       return { text: failText, media: mediaCollector, interactive };
     }
-    effectiveInput = transcript;
+
+    const voiceIntent = parseSwahiliVoicePaymentIntent(transcript);
+    if (voiceIntent?.kind === 'send_p2p') {
+      const verifiedRec = await lookupP2PRecipientVerified(dbAdmin, voiceIntent.target).catch(() => null);
+      const fallbackRec = !verifiedRec?.found ? await resolveP2PRecipient(dbAdmin, voiceIntent.target).catch(() => null) : null;
+      const targetRec = verifiedRec?.found
+        ? { ...verifiedRec, recipientQuery: verifiedRec.username || verifiedRec.walletId || verifiedRec.phone || voiceIntent.target }
+        : {
+            ...(fallbackRec || {}),
+            displayName: fallbackRec?.displayName || voiceIntent.target,
+            phone: fallbackRec?.phone || voiceIntent.target,
+            found: false,
+            recipientQuery: voiceIntent.target,
+          };
+      initialSession.service = 'papopay';
+      initialSession.details.welcomedFirstOpen = true;
+      initialSession.details.transferTarget = targetRec;
+      initialSession.step = 'PAPOPAY_TRANSFER_AMOUNT';
+      await saveMetaSession(initialSession, dbAdmin);
+      effectiveInput = String(voiceIntent.amount);
+    } else if (voiceIntent?.kind === 'bill_luku') {
+      const targetLabel = `LUKU (TANESCO) (${voiceIntent.meter})`;
+      initialSession.service = 'papopay';
+      initialSession.details.welcomedFirstOpen = true;
+      initialSession.details.billMeta = {
+        billType: 'luku',
+        provider: 'LUKU (TANESCO)',
+        account: voiceIntent.meter,
+        amount: voiceIntent.amount,
+      };
+      initialSession.details.payTarget = targetLabel;
+      initialSession.details.resolvedPayee = {
+        kind: 'bill',
+        targetUid: null,
+        vendorId: null,
+        displayName: targetLabel,
+        phone: '',
+        subtitle: 'Bili ya LUKU (TANESCO)',
+      };
+      initialSession.step = 'PAPOPAY_BILL_AMOUNT';
+      await saveMetaSession(initialSession, dbAdmin);
+      effectiveInput = String(voiceIntent.amount);
+    } else if (voiceIntent?.kind === 'taxi') {
+      initialSession.service = 'taxi';
+      initialSession.details.welcomedFirstOpen = true;
+      delete initialSession.details.route;
+      delete initialSession.details.awaitingPickup;
+      delete initialSession.details.awaitingDest;
+      initialSession.step = 'COLLECTING_ROUTE';
+      await saveMetaSession(initialSession, dbAdmin);
+      effectiveInput = voiceIntent.routeText;
+    } else {
+      effectiveInput = transcript;
+    }
+
     responsePrefix =
       initialLang === 'en'
         ? `🎙️ *Voice Note:* _"${transcript}"_\n\n`
@@ -6566,6 +6795,17 @@ async function processMetaInputCore(
             if (!res.ok) {
               return `⚠️ Imeshindikana kutuma pesa: ${res.reason || 'Hakiki salio na PIN yako.'}`;
             }
+            const recipientNameFull = `${res.recipient?.displayName || recOrAcc}${res.recipient?.username ? ` (${res.recipient.username})` : ''}`;
+            await attachBrandedPapoPayReceiptMedia(mediaCollector, {
+              refCode: res.refCode || `PP${Date.now().toString().slice(-6)}`,
+              title: 'Tuma Pesa (PapoWallet)',
+              amountTzs: amtNum,
+              feeTzs: Number(res.fee || 0),
+              recipientLabel: recipientNameFull,
+              senderLabel: custName,
+              methodLabel: 'PapoPay Wallet',
+              statusText: 'IMETUMWA PAPO HAPO',
+            }).catch(() => {});
             const recDigits = String(res.recipient?.phone || '').replace(/\D/g, '');
             if (recDigits.length >= 9) {
               sendMetaOutboundMessage({
@@ -6580,7 +6820,7 @@ async function processMetaInputCore(
             }
             return (
               `✅ *PESA IMETUMWA PAPO HAPO!* 💚\n🔖 Rejea: *#${res.refCode}*\n\n` +
-              `• Mpokeaji: *${res.recipient?.displayName || recOrAcc}*${res.recipient?.username ? ` (${res.recipient.username})` : ''}\n` +
+              `• Mpokeaji: *${recipientNameFull}*\n` +
               `• Kiasi: *TZS ${amtNum.toLocaleString()}/=*\n` +
               `• Ada: *TZS ${Number(res.fee || 0).toLocaleString()}/=*\n` +
               `• Salio Jipya la PapoWallet: *TZS ${Number(res.newSenderBalance || 0).toLocaleString()}/=*`
@@ -6632,6 +6872,16 @@ async function processMetaInputCore(
             if (!wRes.ok) {
               return `⚠️ Imeshindikana kutuma ${getMobileMoneyNetworkLabel(normNet)}: ${wRes.reason || 'Hakiki salio na PIN yako.'}`;
             }
+            await attachBrandedPapoPayReceiptMedia(mediaCollector, {
+              refCode: wRes.refCode || `MM${Date.now().toString().slice(-6)}`,
+              title: `Tuma ${getMobileMoneyNetworkLabel(normNet)}`,
+              amountTzs: amtNum,
+              feeTzs: Number(wRes.fee || 0),
+              recipientLabel: recOrAcc || custPhone,
+              senderLabel: custName,
+              methodLabel: getMobileMoneyNetworkLabel(normNet),
+              statusText: wRes.status === 'pending' || wRes.status === 'processing' ? 'INASHUGHULIKIWA' : 'IMETUMWA',
+            }).catch(() => {});
             return (
               `✅ *MUAMALA WA ${getMobileMoneyNetworkLabel(normNet).toUpperCase()} UMETUMWA!*\n🔖 Rejea: *#${wRes.refCode}*\n\n` +
               `• Namba: *${recOrAcc || custPhone}*\n` +
@@ -6665,6 +6915,16 @@ async function processMetaInputCore(
             if (!wRes.ok) {
               return `⚠️ Imeshindikana kutoa pesa: ${wRes.reason || 'Hakiki salio na PIN yako.'}`;
             }
+            await attachBrandedPapoPayReceiptMedia(mediaCollector, {
+              refCode: wRes.refCode || `WD${Date.now().toString().slice(-6)}`,
+              title: 'Toa Pesa (Cash Out)',
+              amountTzs: amtNum,
+              feeTzs: Number(wRes.fee || 0),
+              recipientLabel: `${getMobileMoneyNetworkLabel(normNet)} • ${recOrAcc || custPhone}`,
+              senderLabel: custName,
+              methodLabel: getMobileMoneyNetworkLabel(normNet),
+              statusText: 'OMBI LIMETUMWA',
+            }).catch(() => {});
             return (
               `🏧 *OMBI LA KUTOA PESA LIMETUMWA!*\n🔖 Rejea: *#${wRes.refCode}*\n\n` +
               `• Mtandao: *${getMobileMoneyNetworkLabel(normNet)}*\n` +
@@ -6697,6 +6957,16 @@ async function processMetaInputCore(
             if (!bRes.ok) {
               return `⚠️ Bulk Pay imeshindikana: ${bRes.reason || 'Salio halitoshi.'}`;
             }
+            await attachBrandedPapoPayReceiptMedia(mediaCollector, {
+              refCode: bRes.batchRefCode || `BLK${Date.now().toString().slice(-6)}`,
+              title: `Bulk Pay (${targets.length} wapokeaji)`,
+              amountTzs: Number(bRes.totalAmount || amtNum * targets.length),
+              feeTzs: 0,
+              recipientLabel: `${targets.length} Wapokeaji`,
+              senderLabel: custName,
+              methodLabel: 'PapoPay Bulk',
+              statusText: 'IMEKAMILIKA',
+            }).catch(() => {});
             return (
               `✅ *BULK PAY IMEKAMILIKA (${targets.length} wapokeaji)!* 💚\n🔖 Rejea: *#${bRes.batchRefCode}*\n` +
               `• Jumla Iliyotumwa: *TZS ${Number(bRes.totalAmount || 0).toLocaleString()}/=*\n` +
@@ -6823,6 +7093,17 @@ async function processMetaInputCore(
               cashbackPoints: checkoutRes.payload?.cashbackPoints || 0,
             },
           };
+          await attachBrandedPapoPayReceiptMedia(mediaCollector, {
+            refCode: linkRecord.refCode,
+            title: linkRecord.title,
+            amountTzs: linkRecord.amount,
+            feeTzs: 0,
+            recipientLabel: linkRecord.merchantName,
+            senderLabel: session.details?.customerName || buyerPhoneInput,
+            methodLabel: checkoutRes.payload?.methodLabel || 'PapoPay',
+            token: checkoutRes.payload?.token || null,
+            statusText: 'IMELIPWA',
+          }).catch(() => {});
         }
         await saveMetaSession(session, dbAdmin);
         return (
@@ -6834,6 +7115,194 @@ async function processMetaInputCore(
           `• Njia: *${checkoutRes.payload?.methodLabel || payMethod}*\n` +
           (checkoutRes.payload?.token ? `⚡ Tokeni ya LUKU: *${checkoutRes.payload.token}*\n` : '') +
           `${checkoutRes.payload?.message || ''}`
+        );
+      } else if (flowType === 'papo_ride') {
+        session.details.welcomedFirstOpen = true;
+        const pickupName = String(flowJson.pickup || session.details?.lastLocation?.name || 'Mwenge').trim();
+        const destName = String(flowJson.destination || 'Posta Mpya').trim();
+        const vKeyRaw = String(flowJson.vehicle_type || 'boda').toLowerCase();
+        const vehicleBucket: 'bike' | 'bajaj' | 'mini' =
+          vKeyRaw === 'boda' || vKeyRaw === 'bike'
+            ? 'bike'
+            : vKeyRaw === 'bajaj' || vKeyRaw === 'bajaji'
+            ? 'bajaj'
+            : 'mini';
+        const est = PAPO_RIDE_ESTIMATES[vKeyRaw === 'bike' ? 'boda' : vKeyRaw] || PAPO_RIDE_ESTIMATES.boda;
+        const payMethod = String(flowJson.payment_method || 'cash').toLowerCase();
+        const payMethodLabel =
+          payMethod === 'papowallet'
+            ? 'PapoPay Wallet 💳'
+            : payMethod === 'mpesa'
+            ? 'M-Pesa 📱'
+            : payMethod === 'tigopesa'
+            ? 'Mixx / Tigo Pesa 📱'
+            : payMethod === 'airtel'
+            ? 'Airtel Money 📱'
+            : 'Cash 💵';
+        const custPhone = session.details?.phone || defaultWaPhone || '+255712345678';
+        const custName = session.details?.customerName || 'Mteja wa WhatsApp';
+
+        const pRes = await resolvePlace(pickupName, dbAdmin).catch(() => ({ matches: [] as any[] }));
+        const dRes = await resolvePlace(destName, dbAdmin).catch(() => ({ matches: [] as any[] }));
+        const pLoc = pRes.matches?.[0]
+          ? { placeId: pRes.matches[0].placeId, name: pRes.matches[0].name, address: pRes.matches[0].displayName || pRes.matches[0].name, lat: pRes.matches[0].latitude, lng: pRes.matches[0].longitude }
+          : { placeId: 'TZ-DSM-CUSTOM-PICKUP', name: pickupName, address: `${pickupName}, Dar es Salaam`, lat: -6.7681, lng: 39.2274 };
+        const dLoc = dRes.matches?.[0]
+          ? { placeId: dRes.matches[0].placeId, name: dRes.matches[0].name, address: dRes.matches[0].displayName || dRes.matches[0].name, lat: dRes.matches[0].latitude, lng: dRes.matches[0].longitude }
+          : { placeId: 'TZ-DSM-CUSTOM-DEST', name: destName, address: `${destName}, Dar es Salaam`, lat: -6.8164, lng: 39.2902 };
+        const routeInfo = await getRoadDistanceAndDuration(pLoc, dLoc).catch(() => ({ distanceKm: 6.5, durationMin: 18 }));
+        const fareRaw = Number(String(flowJson.fare_tzs || '').replace(/\D/g, '')) || est.fare;
+        const bookingCode = `PH-${Math.floor(100000 + Math.random() * 900000)}`;
+        let createdRideId = bookingCode;
+
+        if (dbAdmin) {
+          try {
+            const expiresAtDate = new Date(Date.now() + 15 * 60 * 1000);
+            const ridePayload = cleanUndefined({
+              status: 'pending',
+              customerId: `meta-client-${senderId}`,
+              metaSenderId: senderId,
+              metaChannel: channel,
+              metaPhoneNumberId: senderWhatsAppPhoneNumberIds.get(senderId) || globalLastWhatsAppPhoneNumberId || '',
+              customerInfo: { name: custName, phone: custPhone, rating: 4.8 },
+              driverId: null,
+              pickup: pLoc,
+              destination: dLoc,
+              vehicleType: vehicleBucket,
+              fare: fareRaw,
+              originalFare: fareRaw,
+              paymentMethod: payMethod,
+              paymentMethodLabel: payMethodLabel,
+              distance: routeInfo.distanceKm,
+              duration: routeInfo.durationMin,
+              routeCoords: [{ lat: pLoc.lat, lng: pLoc.lng }, { lat: dLoc.lat, lng: dLoc.lng }],
+              createdAt: new Date(),
+              expiresAt: expiresAtDate.toISOString(),
+              driverInfo: null,
+              driverLocation: null,
+              channel,
+              bookingId: bookingCode,
+            });
+            const rideRef = await dbAdmin.collection('rides').add(ridePayload);
+            if (rideRef?.id) {
+              createdRideId = rideRef.id;
+              notifyDriversNewJobToWhatsApp(
+                { jobType: 'ride', jobId: rideRef.id, jobData: { ...ridePayload, id: rideRef.id } },
+                dbAdmin,
+                sendMetaOutboundMessage
+              ).catch(() => {});
+            }
+          } catch {}
+        }
+
+        await attachBookingQrMedia(mediaCollector, {
+          entityType: 'ride',
+          entityId: createdRideId,
+          bookingCode,
+          title: `PapoRide (${est.label})`,
+          amount: fareRaw,
+          subtitle: `${pLoc.name} ➜ ${dLoc.name}`,
+        }).catch(() => {});
+
+        session.step = 'COLLECTING_ROUTE';
+        delete session.service;
+        session.details = {
+          ...preserveCustomerFields(session.details, session.details?.lang),
+          lastLocation: pLoc,
+          phone: custPhone,
+        };
+        await saveMetaSession(session, dbAdmin);
+
+        const trackingUrl = `${getPublicAppBaseUrl()}/track/${createdRideId}`;
+        return (
+          `✅ *Oda ya PapoRide Imetumwa!* 🚖\n` +
+          `🔖 *${bookingCode}* • *${est.label}*\n` +
+          `📍 *${pLoc.name}* ➜ *${dLoc.name}*\n` +
+          `📏 *${routeInfo.distanceKm} km* (~${routeInfo.durationMin} dk) • *TZS ${fareRaw.toLocaleString()}/=*\n` +
+          `💳 ${payMethodLabel} • 📞 ${custPhone}\n\n` +
+          `📡 Madereva wamejulishwa — utapata taarifa hapa dereva akishakubali.\n\n` +
+          `🗺️ Ramani Live: ${trackingUrl}`
+        );
+      } else if (flowType === 'papo_food') {
+        session.details.welcomedFirstOpen = true;
+        const orderMode = String(flowJson.order_mode || 'delivery').toLowerCase();
+        const rawItems = Array.isArray(flowJson.menu_items)
+          ? flowJson.menu_items.map((x: any) => String(x))
+          : String(flowJson.menu_items || 'biriani_kuku')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+        const deliveryAddress = String(flowJson.delivery_address || session.details?.lastLocation?.name || 'Dar es Salaam').trim();
+        const payMethod = String(flowJson.payment_method || 'papowallet').toLowerCase();
+        const payMethodLabel =
+          payMethod === 'papowallet'
+            ? 'PapoPay Wallet 💳'
+            : payMethod === 'mpesa'
+            ? 'M-Pesa 📱'
+            : payMethod === 'tigopesa'
+            ? 'Mixx / Tigo Pesa 📱'
+            : 'Cash 💵';
+        const custPhone = session.details?.phone || defaultWaPhone || '+255712345678';
+        const custName = session.details?.customerName || 'Mteja wa WhatsApp';
+
+        const cartItems = rawItems
+          .map((id) => PAPO_FOOD_CATALOG_PRICES[id])
+          .filter(Boolean)
+          .map((it) => ({ name: it.name, price: it.price, quantity: 1 }));
+        if (cartItems.length === 0) {
+          cartItems.push({ name: 'Biriani ya Kuku', price: 10000, quantity: 1 });
+        }
+        const subtotal = cartItems.reduce((s, it) => s + it.price * it.quantity, 0);
+        const deliveryFee = orderMode === 'delivery' ? 2000 : 0;
+        const totalAmt = Number(String(flowJson.total_tzs || '').replace(/\D/g, '')) || subtotal + deliveryFee;
+        const randCode = `FD-${Math.floor(1000 + Math.random() * 9000)}`;
+        const createdFoodId = await triggerAutomatedOrder(
+          dbAdmin,
+          'papo-hapo-kitchen',
+          'restaurant',
+          cartItems,
+          totalAmt,
+          custPhone,
+          custName,
+          `WhatsApp Flow ${orderMode.toUpperCase()} #${randCode} -> ${deliveryAddress}`,
+          channel,
+          {
+            orderType: orderMode === 'takeaway' ? 'pickup' : orderMode === 'table' ? 'dine_in' : 'delivery',
+            bookingCode: randCode,
+            vendorName: 'PapoFood Express Kitchen',
+            deliveryAddress,
+            paymentMethod: payMethod,
+            paymentMethodLabel: payMethodLabel,
+            metaSenderId: senderId,
+            metaChannel: channel,
+          }
+        );
+
+        await attachBookingQrMedia(mediaCollector, {
+          entityType: 'order',
+          entityId: createdFoodId || randCode,
+          bookingCode: randCode,
+          title: 'PapoFood Express Kitchen',
+          amount: totalAmt,
+          subtitle: cartItems.map((c) => `${c.name} x${c.quantity}`).join(', '),
+        }).catch(() => {});
+
+        session.step = 'COLLECTING_ROUTE';
+        delete session.service;
+        session.details = preserveCustomerFields(session.details, session.details?.lang);
+        session.details.phone = custPhone;
+        await saveMetaSession(session, dbAdmin);
+
+        const summaryLines = cartItems.map((c) => `• ${c.name} — TZS ${c.price.toLocaleString()}`).join('\n');
+        return (
+          `🎉 *ODA YA PAPOFOOD IMEPOKELEWA!* ${orderMode === 'takeaway' ? '🥡' : orderMode === 'table' ? '🪑' : '🍔🛵'}\n` +
+          `🔖 Namba ya Oda: *#${randCode}*\n\n` +
+          `${summaryLines}\n` +
+          `${deliveryFee > 0 ? `• Usafiri: TZS ${deliveryFee.toLocaleString()}\n` : ''}` +
+          `💰 *Jumla: TZS ${totalAmt.toLocaleString()}/=*\n` +
+          `📍 *Eneo:* ${deliveryAddress}\n` +
+          `💳 *Malipo:* ${payMethodLabel}\n\n` +
+          `🔗 *Fuatilia oda yako:*\n${buildOrdersTrackingUrl(custPhone, randCode)}`
         );
       } else {
         // C. Registration / Taxi Quick Flow
@@ -7218,11 +7687,11 @@ async function processMetaInputCore(
   const welcomeSettings = await getMetaWelcomeSettings(dbAdmin);
   const configuredIceBreakers = (welcomeSettings.iceBreakers || []).map((p) => p.trim().toLowerCase()).filter(Boolean);
   const isFirstOpenWelcome = cleanInput === '__REQUEST_WELCOME__';
-  const strippedLeadingEmoji = cleanInput.replace(/^[📋🍔🚖🏨🎟️💊🚌📦🛠️💳🌐🛒🔥⭐]+\s*/u, '').trim();
+  const strippedLeadingEmoji = cleanInput.replace(/^[📋🍔🚖🏨🎟️💊🚌📦🛠️💳🌐🛒🔥⭐⚡💸]+\s*/u, '').trim();
   const slashCmdMatch = cleanInput.match(/^\/([a-z0-9_-]+)$/i);
   const isIceBreakerPrompt =
     configuredIceBreakers.includes(cleanedLower) ||
-    /^(?:📋\s*menyu\s*kuu|🍔\s*agiza\s*chakula|🚖\s*omba\s*usafiri|🏨\s*booking\s*ya\s*hoteli)$/i.test(cleanInput);
+    /^(?:📋\s*menyu\s*kuu|🍔\s*agiza\s*chakula|🚖\s*(?:omba|ita)\s*usafiri(?:\s*\(paporide\))?|🏨\s*booking\s*ya\s*hoteli|💳\s*tuma\s*pesa(?:\s*\(papopay\))?|⚡\s*lipa\s*luku(?:\s*\/\s*bili)?)$/i.test(cleanInput);
 
   if (isFirstOpenWelcome || isIceBreakerPrompt || Boolean(slashCmdMatch)) {
     session.details.welcomedFirstOpen = true;
@@ -7232,9 +7701,15 @@ async function processMetaInputCore(
     const cmd = slashCmdMatch[1].toLowerCase();
     if (cmd === 'menu' || cmd === 'start' || cmd === 'help' || cmd === 'menyu') {
       cleanInput = 'menu';
+    } else if (cmd === 'papopay' || cmd === 'tuma' || cmd === 'pochi' || cmd === 'wallet') {
+      cleanInput = 'papopay';
+    } else if (cmd === 'luku' || cmd === 'bili' || cmd === 'umeme') {
+      session.service = 'papopay';
+      session.step = 'PAPOPAY_BILLS_MENU';
+      cleanInput = '1';
     } else if (cmd === 'chakula' || cmd === 'food') {
       cleanInput = 'chakula';
-    } else if (cmd === 'usafiri' || cmd === 'taxi' || cmd === 'ride') {
+    } else if (cmd === 'usafiri' || cmd === 'taxi' || cmd === 'ride' || cmd === 'paporide') {
       cleanInput = 'taxi';
     } else if (cmd === 'hoteli' || cmd === 'hotel') {
       cleanInput = 'hoteli';
@@ -7247,9 +7722,15 @@ async function processMetaInputCore(
   } else if (isIceBreakerPrompt && strippedLeadingEmoji) {
     if (/^(menyu\s*kuu|main\s*menu|menu)$/i.test(strippedLeadingEmoji)) {
       cleanInput = 'menu';
+    } else if (/tuma\s*pesa|papopay/i.test(strippedLeadingEmoji)) {
+      cleanInput = 'papopay';
+    } else if (/lipa\s*luku|luku\s*\/\s*bili/i.test(strippedLeadingEmoji)) {
+      session.service = 'papopay';
+      session.step = 'PAPOPAY_BILLS_MENU';
+      cleanInput = '1';
     } else if (/agiza\s*chakula|order\s*food/i.test(strippedLeadingEmoji)) {
       cleanInput = 'chakula';
-    } else if (/omba\s*usafiri|request\s*ride|book\s*ride/i.test(strippedLeadingEmoji)) {
+    } else if (/(?:omba|ita)\s*usafiri|paporide|request\s*ride|book\s*ride/i.test(strippedLeadingEmoji)) {
       cleanInput = 'taxi';
     } else if (/booking\s*ya\s*hoteli|book\s*hotel/i.test(strippedLeadingEmoji)) {
       cleanInput = 'hoteli';
@@ -13326,6 +13807,16 @@ async function routeToServiceFlow(
         paidOrderStatus: paidCard,
       };
       await saveMetaSession(session, dbAdmin);
+      await attachBrandedPapoPayReceiptMedia(mediaCollector, {
+        refCode: res.refCode || `TRF${Date.now().toString().slice(-6)}`,
+        title: 'Tuma Pesa (PapoWallet)',
+        amountTzs: amt,
+        feeTzs: Number(res.fee || 0),
+        recipientLabel: `${res.recipient?.displayName || rec.displayName}${res.recipient?.username ? ` (${res.recipient.username})` : ''}`,
+        senderLabel: res.sender?.displayName || custName,
+        methodLabel: 'PapoPay Wallet',
+        statusText: 'IMETUMWA PAPO HAPO',
+      }).catch(() => {});
 
       if (!res.duplicate && res.recipient?.phone) {
         const recDigits = res.recipient.phone.replace(/\D/g, '');
@@ -14972,21 +15463,22 @@ export interface MetaWelcomeSettings {
 export const DEFAULT_META_WELCOME_SETTINGS: MetaWelcomeSettings = {
   enableWelcomeMessage: true,
   welcomeIntroSw:
-    '👋 Karibu *Papo Hapo*! Mimi ni Msaidizi wako wa papo hapo.\nAgiza Chakula 🍔, Usafiri 🚖, Hoteli 🏨, Dawa 💊 au Tiketi 🎟️ moja kwa moja hapa WhatsApp.',
+    '👋 Karibu *Papo Hapo*! Mimi ni Msaidizi wako wa papo hapo.\nTuma pesa kwa *PapoPay* 💳, ita *PapoRide* 🚖, lipa *LUKU* ⚡ au agiza *Chakula* 🍔 hapa hapa WhatsApp.',
   welcomeIntroEn:
-    '👋 Welcome to *Papo Hapo*! Your instant super-app assistant.\nOrder Food 🍔, Rides 🚖, Hotels 🏨, Pharmacy 💊 or Tickets 🎟️ right here on WhatsApp.',
+    '👋 Welcome to *Papo Hapo*! Your instant super-app assistant.\nSend money with *PapoPay* 💳, book *PapoRide* 🚖, pay *LUKU* ⚡ or order *Food* 🍔 right here on WhatsApp.',
   iceBreakers: [
-    '📋 Menyu Kuu',
+    '💳 Tuma Pesa (PapoPay)',
+    '🚖 Ita Usafiri (PapoRide)',
+    '⚡ Lipa LUKU / Bili',
     '🍔 Agiza Chakula',
-    '🚖 Omba Usafiri',
-    '🏨 Booking ya Hoteli',
   ],
   commands: [
-    { command_name: 'menu', command_description: 'Fungua menyu kuu ya huduma zote za Papo Hapo' },
+    { command_name: 'papopay', command_description: 'Fungua pochi ya PapoPay kutuma pesa, kuweka au kutoa' },
+    { command_name: 'usafiri', command_description: 'Ita Bodaboda, Bajaji au Teksi kupitia PapoRide' },
+    { command_name: 'luku', command_description: 'Lipa bili ya umeme LUKU, maji DAWASA au nunua vocha' },
     { command_name: 'chakula', command_description: 'Agiza chakula moto au weka meza ya mgahawa' },
-    { command_name: 'usafiri', command_description: 'Omba Boda, Bajaji au Taxi karibu nawe' },
-    { command_name: 'hoteli', command_description: 'Tafuta na uweke booking ya chumba cha hoteli' },
-    { command_name: 'oda', command_description: 'Fuatilia hali ya oda au booking zako' },
+    { command_name: 'oda', command_description: 'Fuatilia hali ya oda, risiti au safari zako' },
+    { command_name: 'menu', command_description: 'Fungua menyu kuu ya huduma zote za Papo Hapo' },
   ],
 };
 

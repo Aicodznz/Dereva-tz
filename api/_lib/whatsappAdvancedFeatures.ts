@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import { renderPapoPayVisualReceiptDataUrl } from './papoPngRenderer.js';
 import {
   cleanUndefined,
   normalizePartnerWaDigits,
@@ -93,6 +94,39 @@ export async function attachBookingQrMedia(
       url: qrDataUrl,
       caption: `🧾 QR ${params.title} (#${params.bookingCode})${amtText}${subText}\n🔍 Uhakiki: ${verifyUrl}`,
     });
+  }
+  return verifyUrl;
+}
+
+export async function attachBrandedPapoPayReceiptMedia(
+  mediaCollector: Array<{ url: string; caption?: string }> | undefined,
+  params: {
+    refCode: string;
+    title: string;
+    amountTzs: number;
+    feeTzs?: number;
+    recipientLabel: string;
+    senderLabel?: string;
+    methodLabel?: string;
+    token?: string | null;
+    statusText?: string;
+  }
+): Promise<string> {
+  const baseUrl = getPublicAppBaseUrl();
+  const verifyUrl = `${baseUrl}/verify-receipt/${encodeURIComponent(params.refCode)}`;
+  try {
+    const dataUrl = await renderPapoPayVisualReceiptDataUrl({
+      ...params,
+      verifyUrl,
+    });
+    if (dataUrl && Array.isArray(mediaCollector)) {
+      mediaCollector.push({
+        url: dataUrl,
+        caption: `🧾 Risiti Rasmi ya PapoPay (#${params.refCode}) • TZS ${Number(params.amountTzs || 0).toLocaleString()}/=\n👉 ${params.recipientLabel}`,
+      });
+    }
+  } catch (err) {
+    console.warn('[PapoPay Visual Receipt] Non-fatal render error:', err);
   }
   return verifyUrl;
 }

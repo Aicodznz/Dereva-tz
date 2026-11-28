@@ -9,7 +9,7 @@ import {
   getPapoPayTreasurySettings,
   normalizeMobileMoneyNetwork,
 } from './payoutProviders.js';
-import { deriveCanonicalWalletId, lookupP2PRecipientVerified } from './walletEngine.js';
+import { deriveCanonicalWalletId, getUserWalletTransactions, lookupP2PRecipientVerified } from './walletEngine.js';
 
 export interface WhatsAppFlowsConfig {
   enableNativeFlows: boolean;
@@ -18,12 +18,42 @@ export interface WhatsAppFlowsConfig {
   checkoutFlowId: string;
   registerFlowId: string;
   rideFlowId: string;
+  foodFlowId: string;
   bookingFlowId: string;
   paymentConfigurationName: string;
   checkoutTemplateName: string;
   checkoutTemplateLanguage: string;
   dataEndpointUri: string;
   updatedAt?: string;
+}
+
+const FLOW_BANNER_CACHE = new Map<string, string>();
+function loadFlowBannerBase64(filename: 'hub_banner.jpg' | 'papopay_banner.jpg' | 'paporide_banner.jpg' | 'papofood_banner.jpg'): string {
+  if (FLOW_BANNER_CACHE.has(filename)) {
+    return FLOW_BANNER_CACHE.get(filename) || '';
+  }
+  try {
+    const filePath = path.join(process.cwd(), 'api', '_lib', 'flowBanners', filename);
+    if (fs.existsSync(filePath)) {
+      const b64 = fs.readFileSync(filePath).toString('base64');
+      FLOW_BANNER_CACHE.set(filename, b64);
+      return b64;
+    }
+  } catch {}
+  FLOW_BANNER_CACHE.set(filename, '');
+  return '';
+}
+
+function makeFlowBannerComponent(filename: 'hub_banner.jpg' | 'papopay_banner.jpg' | 'paporide_banner.jpg' | 'papofood_banner.jpg', altText: string, height = 112): Record<string, any> | null {
+  const b64 = loadFlowBannerBase64(filename);
+  if (!b64) return null;
+  return {
+    type: 'Image',
+    src: b64,
+    'scale-type': 'cover',
+    height,
+    'alt-text': altText,
+  };
 }
 
 export interface EnhancedPaymentLinkRecord {
@@ -138,6 +168,7 @@ export async function getWhatsAppFlowsConfig(dbAdmin?: any): Promise<WhatsAppFlo
     checkoutFlowId: pick('META_WHATSAPP_FLOW_ID_CHECKOUT', remote.checkoutFlowId, localFlows.checkoutFlowId || localFlowIds.checkout),
     registerFlowId: pick('META_WHATSAPP_FLOW_ID_REGISTER', remote.registerFlowId, localFlows.registerFlowId || localFlowIds.register),
     rideFlowId: pick('META_WHATSAPP_FLOW_ID_RIDE', remote.rideFlowId, localFlows.rideFlowId || localFlowIds.ride),
+    foodFlowId: pick('META_WHATSAPP_FLOW_ID_FOOD', remote.foodFlowId, localFlows.foodFlowId || localFlowIds.food),
     bookingFlowId: pick('META_WHATSAPP_FLOW_ID_BOOKING', remote.bookingFlowId, localFlows.bookingFlowId || localFlowIds.booking),
     paymentConfigurationName: pick('META_WHATSAPP_PAYMENT_CONFIGURATION', remote.paymentConfigurationName, localFlows.paymentConfigurationName),
     checkoutTemplateName: pick('META_WHATSAPP_CHECKOUT_TEMPLATE', remote.checkoutTemplateName, localFlows.checkoutTemplateName, 'papopay_order_checkout'),
@@ -162,6 +193,7 @@ export async function saveWhatsAppFlowsConfig(
     checkoutFlowId: patch.checkoutFlowId !== undefined ? String(patch.checkoutFlowId).trim() : current.checkoutFlowId,
     registerFlowId: patch.registerFlowId !== undefined ? String(patch.registerFlowId).trim() : current.registerFlowId,
     rideFlowId: patch.rideFlowId !== undefined ? String(patch.rideFlowId).trim() : current.rideFlowId,
+    foodFlowId: patch.foodFlowId !== undefined ? String(patch.foodFlowId).trim() : current.foodFlowId,
     bookingFlowId: patch.bookingFlowId !== undefined ? String(patch.bookingFlowId).trim() : current.bookingFlowId,
     paymentConfigurationName:
       patch.paymentConfigurationName !== undefined
@@ -190,6 +222,7 @@ export async function saveWhatsAppFlowsConfig(
       checkout: next.checkoutFlowId || undefined,
       register: next.registerFlowId || undefined,
       ride: next.rideFlowId || undefined,
+      food: next.foodFlowId || undefined,
       booking: next.bookingFlowId || undefined,
       default: next.hubFlowId || undefined,
     },
@@ -253,6 +286,9 @@ export function buildPapoHapoSuperHubFlowJson(dataEndpointUri?: string): Record<
         layout: {
           type: 'SingleColumnLayout',
           children: [
+            ...(makeFlowBannerComponent('hub_banner.jpg', 'Papo Hapo Super App', 108)
+              ? [makeFlowBannerComponent('hub_banner.jpg', 'Papo Hapo Super App', 108)!]
+              : []),
             { type: 'TextHeading', text: '${data.headline}' },
             { type: 'TextCaption', text: '${data.subheadline}' },
             {
@@ -308,6 +344,9 @@ export function buildPapoPayWalletFlowJson(dataEndpointUri?: string): Record<str
         layout: {
           type: 'SingleColumnLayout',
           children: [
+            ...(makeFlowBannerComponent('papopay_banner.jpg', 'Lipa popote kwa PapoPay', 110)
+              ? [makeFlowBannerComponent('papopay_banner.jpg', 'Lipa popote kwa PapoPay', 110)!]
+              : []),
             { type: 'TextHeading', text: 'Lipa popote kwa PapoPay' },
             { type: 'TextBody', text: '${data.wallet_banner}' },
             {
@@ -356,8 +395,23 @@ export function buildPapoPayWalletFlowJson(dataEndpointUri?: string): Record<str
           helper_text: { type: 'string', __example__: 'Weka @username, Wallet ID, namba ya simu au benki.' },
           show_channel: { type: 'boolean', __example__: true },
           show_recipient: { type: 'boolean', __example__: true },
+          show_recent_recipients: { type: 'boolean', __example__: true },
           show_amount: { type: 'boolean', __example__: true },
           recipient_label: { type: 'string', __example__: 'Mpokeaji (@username / Wallet ID / Simu)' },
+          recent_recipients: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                title: { type: 'string' },
+              },
+            },
+            __example__: [
+              { id: '@amourrashid', title: 'AMOUR RASHID (@amourrashid)' },
+              { id: '0712345678', title: 'Amina Hassan (0712345678)' },
+            ],
+          },
           channel_options: {
             type: 'array',
             items: {
@@ -394,10 +448,19 @@ export function buildPapoPayWalletFlowJson(dataEndpointUri?: string): Record<str
                   'data-source': '${data.channel_options}',
                 },
                 {
+                  type: 'Dropdown',
+                  name: 'recent_recipient_pick',
+                  label: 'Wapokeaji wa Haraka (Hiari)',
+                  required: false,
+                  visible: '${data.show_recent_recipients}',
+                  'data-source': '${data.recent_recipients}',
+                },
+                {
                   type: 'TextInput',
                   name: 'recipient_or_account',
                   label: '${data.recipient_label}',
                   'input-type': 'text',
+                  required: false,
                   visible: '${data.show_recipient}',
                 },
                 {
@@ -422,6 +485,7 @@ export function buildPapoPayWalletFlowJson(dataEndpointUri?: string): Record<str
                     payload: {
                       action_id: '${data.action_id}',
                       channel: '${form.channel}',
+                      recent_recipient_pick: '${form.recent_recipient_pick}',
                       recipient_or_account: '${form.recipient_or_account}',
                       amount: '${form.amount}',
                       note: '${form.note}',
@@ -572,6 +636,269 @@ export function buildPaymentLinkCheckoutFlowJson(dataEndpointUri?: string): Reco
   };
 }
 
+export function buildPapoRideFlowJson(dataEndpointUri?: string): Record<string, any> {
+  return {
+    version: '6.0',
+    ...(dataEndpointUri ? { data_api_version: '3.0', data_channel_uri: dataEndpointUri } : {}),
+    routing_model: {
+      RIDE_HOME: ['RIDE_SUMMARY'],
+      RIDE_SUMMARY: [],
+    },
+    screens: [
+      {
+        id: 'RIDE_HOME',
+        title: 'PapoRide — Usafiri',
+        data: {
+          driver_banner: { type: 'string', __example__: '🟢 Madereva wako Online karibu nawe.' },
+        },
+        layout: {
+          type: 'SingleColumnLayout',
+          children: [
+            ...(makeFlowBannerComponent('paporide_banner.jpg', 'PapoRide Usafiri wa Haraka', 110)
+              ? [makeFlowBannerComponent('paporide_banner.jpg', 'PapoRide Usafiri wa Haraka', 110)!]
+              : []),
+            { type: 'TextHeading', text: 'Agiza Usafiri wa PapoRide' },
+            { type: 'TextCaption', text: '${data.driver_banner}' },
+            {
+              type: 'Form',
+              name: 'ride_form',
+              children: [
+                {
+                  type: 'TextInput',
+                  name: 'pickup',
+                  label: 'Eneo la Kuanzia (Pickup)',
+                  'input-type': 'text',
+                  required: true,
+                },
+                {
+                  type: 'TextInput',
+                  name: 'destination',
+                  label: 'Unapokwenda (Destination)',
+                  'input-type': 'text',
+                  required: true,
+                },
+                {
+                  type: 'RadioButtonsGroup',
+                  name: 'vehicle_type',
+                  label: 'Chagua Aina ya Usafiri',
+                  required: true,
+                  'data-source': [
+                    { id: 'boda', title: '🏍️ Bodaboda (~TZS 3,500)', description: 'Haraka zaidi kwenye foleni' },
+                    { id: 'bajaji', title: '🛺 Bajaji (~TZS 5,500)', description: 'Nafuu kwa abiria 1–3' },
+                    { id: 'taxi', title: '🚕 Teksi / Car (~TZS 9,000)', description: 'Gari yenye AC na starehe' },
+                  ],
+                },
+                {
+                  type: 'Dropdown',
+                  name: 'payment_method',
+                  label: 'Njia ya Malipo',
+                  required: true,
+                  'data-source': [
+                    { id: 'cash', title: '💵 Cash (Taslimu)' },
+                    { id: 'papowallet', title: '💳 PapoPay Wallet (0% Ada)' },
+                    { id: 'mpesa', title: '📱 M-Pesa' },
+                    { id: 'tigopesa', title: '📱 Mixx / Tigo Pesa' },
+                    { id: 'airtel', title: '📱 Airtel Money' },
+                  ],
+                },
+                {
+                  type: 'Footer',
+                  label: 'Pata Makadirio ya Nauli',
+                  'on-click-action': {
+                    name: 'data_exchange',
+                    payload: {
+                      pickup: '${form.pickup}',
+                      destination: '${form.destination}',
+                      vehicle_type: '${form.vehicle_type}',
+                      payment_method: '${form.payment_method}',
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        id: 'RIDE_SUMMARY',
+        title: 'Thibitisha Safari',
+        terminal: true,
+        success: true,
+        data: {
+          pickup: { type: 'string', __example__: 'Mwenge' },
+          destination: { type: 'string', __example__: 'Posta Mpya' },
+          vehicle_type: { type: 'string', __example__: 'boda' },
+          payment_method: { type: 'string', __example__: 'cash' },
+          fare_tzs: { type: 'string', __example__: '3500' },
+          summary_text: { type: 'string', __example__: 'Mwenge -> Posta Mpya • Bodaboda • TZS 3,500' },
+        },
+        layout: {
+          type: 'SingleColumnLayout',
+          children: [
+            { type: 'TextHeading', text: 'Muhtasari wa PapoRide' },
+            { type: 'TextBody', text: '${data.summary_text}' },
+            {
+              type: 'Form',
+              name: 'ride_confirm_form',
+              children: [
+                {
+                  type: 'Footer',
+                  label: 'Ita Dereva Sasa',
+                  'on-click-action': {
+                    name: 'complete',
+                    payload: {
+                      flow_type: 'papo_ride',
+                      pickup: '${data.pickup}',
+                      destination: '${data.destination}',
+                      vehicle_type: '${data.vehicle_type}',
+                      payment_method: '${data.payment_method}',
+                      fare_tzs: '${data.fare_tzs}',
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  };
+}
+
+export function buildPapoFoodFlowJson(dataEndpointUri?: string): Record<string, any> {
+  return {
+    version: '6.0',
+    ...(dataEndpointUri ? { data_api_version: '3.0', data_channel_uri: dataEndpointUri } : {}),
+    routing_model: {
+      FOOD_HOME: ['FOOD_SUMMARY'],
+      FOOD_SUMMARY: [],
+    },
+    screens: [
+      {
+        id: 'FOOD_HOME',
+        title: 'PapoFood — Agiza Chakula',
+        data: {
+          kitchen_banner: { type: 'string', __example__: 'Chagua vyakula unavyopenda — moto kutoka jikoni.' },
+        },
+        layout: {
+          type: 'SingleColumnLayout',
+          children: [
+            ...(makeFlowBannerComponent('papofood_banner.jpg', 'PapoFood Chakula Moto', 110)
+              ? [makeFlowBannerComponent('papofood_banner.jpg', 'PapoFood Chakula Moto', 110)!]
+              : []),
+            { type: 'TextHeading', text: 'Menyu ya PapoFood' },
+            { type: 'TextCaption', text: '${data.kitchen_banner}' },
+            {
+              type: 'Form',
+              name: 'food_form',
+              children: [
+                {
+                  type: 'RadioButtonsGroup',
+                  name: 'order_mode',
+                  label: 'Aina ya Huduma',
+                  required: true,
+                  'data-source': [
+                    { id: 'delivery', title: '🛵 Niletewe (Delivery)', description: 'Tunakuletea mahali ulipo' },
+                    { id: 'takeaway', title: '🥡 Nitachukua (Takeaway)', description: 'Kuchukua kaunta bila kusubiri' },
+                    { id: 'table', title: '🪑 Weka Meza (Dine-In)', description: 'Kula mgahawani' },
+                  ],
+                },
+                {
+                  type: 'CheckboxGroup',
+                  name: 'menu_items',
+                  label: 'Chagua Vyakula (Unaweza kuchagua zaidi ya kimoja)',
+                  required: true,
+                  'data-source': [
+                    { id: 'biriani_kuku', title: '🍗 Biriani ya Kuku — TZS 10,000' },
+                    { id: 'chips_kuku', title: '🍟 Chips Kuku Choma — TZS 9,000' },
+                    { id: 'pilau_nyama', title: '🍛 Pilau ya Nyama — TZS 8,000' },
+                    { id: 'mishkaki_ndizi', title: '🍢 Mishkaki & Ndizi — TZS 7,500' },
+                    { id: 'juisi_embe', title: '🥭 Juisi Halisi ya Embe — TZS 3,000' },
+                  ],
+                },
+                {
+                  type: 'TextInput',
+                  name: 'delivery_address',
+                  label: 'Eneo la Kuletewa / Maelezo ya Meza',
+                  'input-type': 'text',
+                  required: true,
+                },
+                {
+                  type: 'Dropdown',
+                  name: 'payment_method',
+                  label: 'Njia ya Malipo',
+                  required: true,
+                  'data-source': [
+                    { id: 'papowallet', title: '💳 PapoPay Wallet (0% Ada)' },
+                    { id: 'mpesa', title: '📱 M-Pesa' },
+                    { id: 'tigopesa', title: '📱 Mixx / Tigo Pesa' },
+                    { id: 'cash', title: '💵 Cash Ukipokea' },
+                  ],
+                },
+                {
+                  type: 'Footer',
+                  label: 'Kagua Oda ya Chakula',
+                  'on-click-action': {
+                    name: 'data_exchange',
+                    payload: {
+                      order_mode: '${form.order_mode}',
+                      menu_items: '${form.menu_items}',
+                      delivery_address: '${form.delivery_address}',
+                      payment_method: '${form.payment_method}',
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        id: 'FOOD_SUMMARY',
+        title: 'Thibitisha Oda',
+        terminal: true,
+        success: true,
+        data: {
+          order_mode: { type: 'string', __example__: 'delivery' },
+          menu_items_csv: { type: 'string', __example__: 'biriani_kuku' },
+          delivery_address: { type: 'string', __example__: 'Mikocheni' },
+          payment_method: { type: 'string', __example__: 'papowallet' },
+          total_tzs: { type: 'string', __example__: '12000' },
+          summary_text: { type: 'string', __example__: 'Biriani ya Kuku • Jumla: TZS 12,000' },
+        },
+        layout: {
+          type: 'SingleColumnLayout',
+          children: [
+            { type: 'TextHeading', text: 'Muhtasari wa Oda' },
+            { type: 'TextBody', text: '${data.summary_text}' },
+            {
+              type: 'Form',
+              name: 'food_confirm_form',
+              children: [
+                {
+                  type: 'Footer',
+                  label: 'Tuma Oda Jikoni',
+                  'on-click-action': {
+                    name: 'complete',
+                    payload: {
+                      flow_type: 'papo_food',
+                      order_mode: '${data.order_mode}',
+                      menu_items: '${data.menu_items_csv}',
+                      delivery_address: '${data.delivery_address}',
+                      payment_method: '${data.payment_method}',
+                      total_tzs: '${data.total_tzs}',
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  };
+}
+
 // ============================================================================
 // 2. META FLOWS CRYPTOGRAPHY & DATA EXCHANGE ENDPOINT HANDLER
 // ============================================================================
@@ -690,6 +1017,67 @@ async function resolveUserWalletSummaryForFlow(dbAdmin: any, phoneOrToken?: stri
   return { found: false, balance: 0, points: 0, walletId: '', displayName: 'Mteja wa PapoPay', username: '' };
 }
 
+export interface RecentFlowRecipientItem {
+  id: string;
+  title: string;
+  displayName: string;
+  query: string;
+}
+
+export async function getRecentP2PRecipientsForFlow(
+  dbAdmin: any,
+  phoneOrUid?: string
+): Promise<RecentFlowRecipientItem[]> {
+  if (!dbAdmin || !phoneOrUid) return [];
+  try {
+    const clean = String(phoneOrUid).trim();
+    const isPhone = clean.replace(/\D/g, '').length >= 9;
+    const txs = await getUserWalletTransactions(dbAdmin, {
+      ...(isPhone ? { phone: clean } : { uid: clean }),
+      limit: 30,
+    }).catch(() => []);
+
+    const out: RecentFlowRecipientItem[] = [];
+    const seen = new Set<string>();
+    for (const tx of txs || []) {
+      if (tx.direction !== 'debit') continue;
+      if (tx.type !== 'MONEY_SENT' && tx.type !== 'MOBILE_MONEY_WITHDRAWAL') continue;
+      const rawRec = String(tx.recipient || '').trim();
+      if (!rawRec || rawRec === '-' || /papopay|wallet|bank/i.test(rawRec)) continue;
+      const handleMatch = rawRec.match(/@[a-zA-Z0-9_.-]{2,32}/);
+      const phoneMatch = rawRec.match(/(?:\+?255|0)[67]\d{8}/);
+      const query = handleMatch ? handleMatch[0] : phoneMatch ? phoneMatch[0] : rawRec;
+      const dedupeKey = query.toLowerCase();
+      if (!query || seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push({
+        id: query,
+        title: rawRec.length > 36 ? `${rawRec.slice(0, 34)}..` : rawRec,
+        displayName: rawRec,
+        query,
+      });
+      if (out.length >= 5) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export const PAPO_FOOD_CATALOG_PRICES: Record<string, { name: string; price: number }> = {
+  biriani_kuku: { name: 'Biriani ya Kuku', price: 10000 },
+  chips_kuku: { name: 'Chips Kuku Choma', price: 9000 },
+  pilau_nyama: { name: 'Pilau ya Nyama', price: 8000 },
+  mishkaki_ndizi: { name: 'Mishkaki & Ndizi', price: 7500 },
+  juisi_embe: { name: 'Juisi Halisi ya Embe', price: 3000 },
+};
+
+export const PAPO_RIDE_ESTIMATES: Record<string, { label: string; fare: number }> = {
+  boda: { label: 'Bodaboda', fare: 3500 },
+  bajaji: { label: 'Bajaji', fare: 5500 },
+  taxi: { label: 'Teksi / Car', fare: 9000 },
+};
+
 export async function handleWhatsAppFlowDataExchange(
   dbAdmin: any,
   rawPayload: Record<string, any>
@@ -776,12 +1164,94 @@ export async function handleWhatsAppFlowDataExchange(
         },
       });
     }
+    if (flowToken.includes('ride')) {
+      return sendResponse({
+        screen: 'RIDE_HOME',
+        data: {
+          driver_banner: '🟢 Madereva wa Bodaboda, Bajaji & Teksi wako Online tayari.',
+        },
+      });
+    }
+    if (flowToken.includes('food')) {
+      return sendResponse({
+        screen: 'FOOD_HOME',
+        data: {
+          kitchen_banner: 'Chagua vyakula moto kutoka migahawa ya PapoFood.',
+        },
+      });
+    }
     return sendResponse({
       screen: 'HUB_HOME',
       data: {
         headline: 'Huduma zote, papo hapo!',
         subheadline: 'Chagua huduma unayotaka.',
         services: servicesList,
+      },
+    });
+  }
+
+  if (screen === 'RIDE_HOME') {
+    const pickup = String(data.pickup || 'Eneo Lako').trim();
+    const destination = String(data.destination || 'Kituoni').trim();
+    const vehicleType = String(data.vehicle_type || 'boda').toLowerCase();
+    const payMethod = String(data.payment_method || 'cash').toLowerCase();
+    const est = PAPO_RIDE_ESTIMATES[vehicleType] || PAPO_RIDE_ESTIMATES.boda;
+    return sendResponse({
+      screen: 'RIDE_SUMMARY',
+      data: {
+        pickup,
+        destination,
+        vehicle_type: vehicleType,
+        payment_method: payMethod,
+        fare_tzs: String(est.fare),
+        summary_text:
+          `🚖 Kutoka: ${pickup}\n` +
+          `📍 Kwenda: ${destination}\n` +
+          `🛵 Usafiri: ${est.label}\n` +
+          `💰 Makadirio ya Nauli: TZS ${est.fare.toLocaleString()}/=\n` +
+          `💳 Malipo: ${payMethod.toUpperCase()}`,
+      },
+    });
+  }
+
+  if (screen === 'FOOD_HOME') {
+    const orderMode = String(data.order_mode || 'delivery').toLowerCase();
+    const rawItems = Array.isArray(data.menu_items)
+      ? data.menu_items.map((x: any) => String(x))
+      : String(data.menu_items || 'biriani_kuku')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+    const address = String(data.delivery_address || 'Dar es Salaam').trim();
+    const payMethod = String(data.payment_method || 'papowallet').toLowerCase();
+    let subtotal = 0;
+    const itemLines: string[] = [];
+    for (const itemId of rawItems) {
+      const item = PAPO_FOOD_CATALOG_PRICES[itemId];
+      if (item) {
+        subtotal += item.price;
+        itemLines.push(`• ${item.name} — TZS ${item.price.toLocaleString()}`);
+      }
+    }
+    if (subtotal === 0) {
+      subtotal = 10000;
+      itemLines.push('• Biriani ya Kuku — TZS 10,000');
+    }
+    const deliveryFee = orderMode === 'delivery' ? 2000 : 0;
+    const total = subtotal + deliveryFee;
+    return sendResponse({
+      screen: 'FOOD_SUMMARY',
+      data: {
+        order_mode: orderMode,
+        menu_items_csv: rawItems.join(','),
+        delivery_address: address,
+        payment_method: payMethod,
+        total_tzs: String(total),
+        summary_text:
+          `${itemLines.join('\n')}\n` +
+          `📦 Huduma: ${orderMode.toUpperCase()}${deliveryFee ? ` (+TZS ${deliveryFee.toLocaleString()} usafiri)` : ''}\n` +
+          `📍 Eneo: ${address}\n` +
+          `💰 Jumla: TZS ${total.toLocaleString()}/=`,
       },
     });
   }
@@ -924,6 +1394,10 @@ export async function handleWhatsAppFlowDataExchange(
     };
 
     const cfg = inputConfigs[pickedAction] || inputConfigs.send_p2p;
+    const recentRecs =
+      pickedAction === 'send_p2p' || pickedAction === 'pay_target'
+        ? await getRecentP2PRecipientsForFlow(dbAdmin, phoneHint)
+        : [];
     return sendResponse({
       screen: 'PAPOPAY_INPUTS',
       data: {
@@ -932,6 +1406,11 @@ export async function handleWhatsAppFlowDataExchange(
         helper_text: cfg.helper,
         show_channel: cfg.showChannel,
         show_recipient: cfg.showRecipient,
+        show_recent_recipients: recentRecs.length > 0,
+        recent_recipients:
+          recentRecs.length > 0
+            ? recentRecs.map((r) => ({ id: r.id, title: r.title }))
+            : [{ id: '', title: 'Hakuna mpokeaji wa karibuni' }],
         show_amount: cfg.showAmount,
         recipient_label: cfg.recipientLabel,
         channel_options: cfg.channels,
@@ -942,7 +1421,7 @@ export async function handleWhatsAppFlowDataExchange(
   if (screen === 'PAPOPAY_INPUTS') {
     const actionId = String(data.action_id || 'send_p2p');
     const channel = String(data.channel || 'PAPOWALLET').toUpperCase();
-    const recRaw = String(data.recipient_or_account || '').trim();
+    const recRaw = String(data.recipient_or_account || data.recent_recipient_pick || '').trim();
     const amountNum = Math.max(0, Math.round(Number(String(data.amount || '0').replace(/\D/g, '')) || 0));
     const note = String(data.note || '').trim();
 
@@ -998,7 +1477,7 @@ export async function handleWhatsAppFlowDataExchange(
 // ============================================================================
 
 export async function publishWhatsAppFlowToMeta(params: {
-  flowKey: 'hub' | 'papopay' | 'checkout';
+  flowKey: 'hub' | 'papopay' | 'checkout' | 'ride' | 'food';
   wabaId?: string;
   accessToken?: string;
   dataEndpointUri?: string;
@@ -1033,6 +1512,10 @@ export async function publishWhatsAppFlowToMeta(params: {
       ? buildPapoPayWalletFlowJson(endpointUri)
       : params.flowKey === 'checkout'
       ? buildPaymentLinkCheckoutFlowJson(endpointUri)
+      : params.flowKey === 'ride'
+      ? buildPapoRideFlowJson(endpointUri)
+      : params.flowKey === 'food'
+      ? buildPapoFoodFlowJson(endpointUri)
       : buildPapoHapoSuperHubFlowJson(endpointUri);
 
   const flowName =
@@ -1040,6 +1523,10 @@ export async function publishWhatsAppFlowToMeta(params: {
       ? `papopay_wallet_${Date.now()}`
       : params.flowKey === 'checkout'
       ? `papopay_checkout_${Date.now()}`
+      : params.flowKey === 'ride'
+      ? `paporide_trip_${Date.now()}`
+      : params.flowKey === 'food'
+      ? `papofood_order_${Date.now()}`
       : `papohapo_hub_${Date.now()}`;
 
   const createRes = await fetch(`https://graph.facebook.com/v21.0/${wabaId}/flows`, {
@@ -1099,6 +1586,10 @@ export async function publishWhatsAppFlowToMeta(params: {
       ? { papopayFlowId: flowId }
       : params.flowKey === 'checkout'
       ? { checkoutFlowId: flowId }
+      : params.flowKey === 'ride'
+      ? { rideFlowId: flowId }
+      : params.flowKey === 'food'
+      ? { foodFlowId: flowId }
       : { hubFlowId: flowId };
   await saveWhatsAppFlowsConfig(patch, params.dbAdmin);
 

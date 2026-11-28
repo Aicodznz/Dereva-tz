@@ -180,6 +180,27 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
   const [regPhone, setRegPhone] = useState<string>(defaultPhone || '');
   const [regLang, setRegLang] = useState<'sw' | 'en'>('sw');
 
+  // Recent PapoPay recipients ("Wapokeaji wa Haraka")
+  const [recentRecipients, setRecentRecipients] = useState<
+    Array<{ id: string; title: string; displayName: string; query: string }>
+  >([]);
+
+  // Dedicated PapoRide Flow state (RIDE_HOME -> RIDE_SUMMARY)
+  const [rideScreen, setRideScreen] = useState<'home' | 'summary'>('home');
+  const [ridePickup, setRidePickup] = useState<string>('');
+  const [rideDestination, setRideDestination] = useState<string>('');
+  const [rideVehicle, setRideVehicle] = useState<'boda' | 'bajaji' | 'taxi'>('boda');
+  const [ridePayment, setRidePayment] = useState<'cash' | 'papowallet' | 'mpesa' | 'tigopesa' | 'airtel'>('papowallet');
+  const [rideError, setRideError] = useState<string>('');
+
+  // Dedicated PapoFood Flow state (FOOD_HOME -> FOOD_SUMMARY)
+  const [foodScreen, setFoodScreen] = useState<'home' | 'summary'>('home');
+  const [foodMode, setFoodMode] = useState<'delivery' | 'takeaway' | 'table'>('delivery');
+  const [foodItems, setFoodItems] = useState<string[]>(['biriani_kuku']);
+  const [foodAddress, setFoodAddress] = useState<string>('');
+  const [foodPayment, setFoodPayment] = useState<'papowallet' | 'mpesa' | 'tigopesa' | 'cash'>('papowallet');
+  const [foodError, setFoodError] = useState<string>('');
+
   useEffect(() => {
     if (defaultPhone && (!payerPhone || payerPhone === '0712345678')) {
       setPayerPhone(defaultPhone);
@@ -224,6 +245,7 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
   if (!interactive || typeof interactive !== 'object') return null;
 
   const openWhatsAppFlowDrawer = (payload: any) => {
+    const savedLoc = String(payload?.papopayFlowMeta?.savedLocation || '').trim();
     setFlowScreen('home');
     setFlowActionId('send_p2p');
     setFlowChannel('PAPOWALLET');
@@ -233,6 +255,18 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
     setFlowPin('');
     setFlowError('');
     setFlowVerifiedProfile(null);
+    setRideScreen('home');
+    setRidePickup(savedLoc);
+    setRideDestination('');
+    setRideVehicle('boda');
+    setRidePayment('papowallet');
+    setRideError('');
+    setFoodScreen('home');
+    setFoodMode('delivery');
+    setFoodItems(['biriani_kuku']);
+    setFoodAddress(savedLoc);
+    setFoodPayment('papowallet');
+    setFoodError('');
     setSheet({ kind: 'flow', payload });
 
     const phoneLookup = payload?.papopayFlowMeta?.walletSummary?.phone || defaultPhone || '';
@@ -245,6 +279,18 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
           }
         })
         .catch(() => {});
+      fetch(`/api/payments/papopay-recent-recipients?phone=${encodeURIComponent(phoneLookup)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && Array.isArray(d.recipients)) {
+            setRecentRecipients(d.recipients);
+          } else {
+            setRecentRecipients([]);
+          }
+        })
+        .catch(() => setRecentRecipients([]));
+    } else {
+      setRecentRecipients([]);
     }
   };
 
@@ -860,31 +906,43 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
                     </div>
 
                     <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-                      {/* Illustrated Super App Top Banner matching Papo Hapo Hub */}
-                      <div className="rounded-2xl bg-gradient-to-r from-[#f59e0b] via-[#fbbf24] to-[#10b981] p-3 flex items-center justify-between gap-2 text-slate-950 shadow-sm overflow-hidden">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-11 h-11 rounded-2xl bg-white/95 shadow-sm flex items-center justify-center text-[#f59e0b] shrink-0">
-                            <Car className="w-6 h-6" />
+                      {/* Branded Super App Hub Banner (falls back cleanly to vector layout) */}
+                      {!brokenImages['hub-banner'] ? (
+                        <div className="rounded-2xl overflow-hidden shadow-sm border border-white/10 bg-[#1c2a33]">
+                          <img
+                            src="/src/assets/images/papo_hub_banner_1795895712015.jpg"
+                            alt="Papo Hapo Super App Hub"
+                            className="w-full h-28 object-cover"
+                            referrerPolicy="no-referrer"
+                            onError={() => setBrokenImages((prev) => ({ ...prev, 'hub-banner': true }))}
+                          />
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl bg-gradient-to-r from-[#f59e0b] via-[#fbbf24] to-[#10b981] p-3 flex items-center justify-between gap-2 text-slate-950 shadow-sm overflow-hidden">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-11 h-11 rounded-2xl bg-white/95 shadow-sm flex items-center justify-center text-[#f59e0b] shrink-0">
+                              <Car className="w-6 h-6" />
+                            </div>
+                            <div className="px-2.5 py-1.5 rounded-xl bg-white/95 shadow-sm flex items-center gap-1.5 shrink-0">
+                              <span className="w-5 h-5 rounded-md bg-[#f97316] text-white font-black text-[11px] flex items-center justify-center">
+                                P
+                              </span>
+                              <span className="text-[11px] font-black text-slate-900">Papo Hapo</span>
+                            </div>
                           </div>
-                          <div className="px-2.5 py-1.5 rounded-xl bg-white/95 shadow-sm flex items-center gap-1.5 shrink-0">
-                            <span className="w-5 h-5 rounded-md bg-[#f97316] text-white font-black text-[11px] flex items-center justify-center">
-                              P
-                            </span>
-                            <span className="text-[11px] font-black text-slate-900">Papo Hapo</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="w-9 h-9 rounded-xl bg-white/90 flex items-center justify-center text-[#d97706]">
+                              <Utensils className="w-4 h-4" />
+                            </div>
+                            <div className="w-9 h-9 rounded-xl bg-white/90 flex items-center justify-center text-[#b45309]">
+                              <Package className="w-4 h-4" />
+                            </div>
+                            <div className="w-9 h-9 rounded-xl bg-[#1fa855] text-white flex items-center justify-center shadow-xs">
+                              <Wallet className="w-4 h-4" />
+                            </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <div className="w-9 h-9 rounded-xl bg-white/90 flex items-center justify-center text-[#d97706]">
-                            <Utensils className="w-4 h-4" />
-                          </div>
-                          <div className="w-9 h-9 rounded-xl bg-white/90 flex items-center justify-center text-[#b45309]">
-                            <Package className="w-4 h-4" />
-                          </div>
-                          <div className="w-9 h-9 rounded-xl bg-[#1fa855] text-white flex items-center justify-center shadow-xs">
-                            <Wallet className="w-4 h-4" />
-                          </div>
-                        </div>
-                      </div>
+                      )}
 
                       <div className="text-center pb-1">
                         <h5 className="text-lg font-extrabold tracking-tight text-white">Huduma zote, papo hapo!</h5>
@@ -1013,30 +1071,42 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
                     {/* SCREEN 1: PAPOPAY HOME (Screenshot 1) */}
                     {flowScreen === 'home' && (
                       <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4">
-                        {/* Hero Illustration & Subtext matching PapoPay WhatsApp Flow */}
+                        {/* Branded Hero Illustration & Subtext matching PapoPay WhatsApp Flow */}
                         <div className="text-center space-y-2.5">
-                          <div className="relative mx-auto w-full max-w-[270px] h-24 rounded-2xl bg-gradient-to-b from-emerald-50/90 to-[#f7f9f8] flex items-center justify-center overflow-hidden">
-                            {/* Subtle Skyline Silhouette */}
-                            <svg viewBox="0 0 260 64" className="absolute bottom-0 inset-x-0 w-full h-14 text-emerald-200/70" fill="currentColor" aria-hidden="true">
-                              <path d="M0 64V44h18v-8h14v28h8V32h12v32h10V24h16v40h12V40h10v24h18V20h14v44h16V36h12v28h14V26h18v38h10V42h14v22h18V34h14v30h16V46h10v18H0z" />
-                            </svg>
-                            {/* Center Smartphone + Green Wallet + Gold TSh Coin + WhatsApp Badge */}
-                            <div className="relative z-10 flex items-center gap-3">
-                              <div className="w-16 h-20 rounded-xl bg-slate-900 p-1 shadow-md border border-slate-700 -rotate-3 flex items-center justify-center">
-                                <div className="w-full h-full rounded-lg bg-emerald-50 flex flex-col items-center justify-center relative">
-                                  <div className="w-6 h-6 rounded-full bg-amber-400 border-2 border-amber-300 text-amber-950 font-black text-[8px] flex items-center justify-center shadow-xs -mb-1 z-10">
-                                    TSh
-                                  </div>
-                                  <div className="w-11 h-8 rounded-lg bg-[#1fa855] flex items-center justify-center shadow-xs">
-                                    <Wallet className="w-4 h-4 text-white" />
+                          {!brokenImages['papopay-banner'] ? (
+                            <div className="mx-auto w-full rounded-2xl overflow-hidden border border-emerald-200/80 shadow-xs bg-emerald-50">
+                              <img
+                                src="/src/assets/images/papopay_hero_banner_1795895711895.jpg"
+                                alt="PapoPay Wallet"
+                                className="w-full h-28 object-cover"
+                                referrerPolicy="no-referrer"
+                                onError={() => setBrokenImages((prev) => ({ ...prev, 'papopay-banner': true }))}
+                              />
+                            </div>
+                          ) : (
+                            <div className="relative mx-auto w-full max-w-[270px] h-24 rounded-2xl bg-gradient-to-b from-emerald-50/90 to-[#f7f9f8] flex items-center justify-center overflow-hidden">
+                              {/* Subtle Skyline Silhouette */}
+                              <svg viewBox="0 0 260 64" className="absolute bottom-0 inset-x-0 w-full h-14 text-emerald-200/70" fill="currentColor" aria-hidden="true">
+                                <path d="M0 64V44h18v-8h14v28h8V32h12v32h10V24h16v40h12V40h10v24h18V20h14v44h16V36h12v28h14V26h18v38h10V42h14v22h18V34h14v30h16V46h10v18H0z" />
+                              </svg>
+                              {/* Center Smartphone + Green Wallet + Gold TSh Coin + WhatsApp Badge */}
+                              <div className="relative z-10 flex items-center gap-3">
+                                <div className="w-16 h-20 rounded-xl bg-slate-900 p-1 shadow-md border border-slate-700 -rotate-3 flex items-center justify-center">
+                                  <div className="w-full h-full rounded-lg bg-emerald-50 flex flex-col items-center justify-center relative">
+                                    <div className="w-6 h-6 rounded-full bg-amber-400 border-2 border-amber-300 text-amber-950 font-black text-[8px] flex items-center justify-center shadow-xs -mb-1 z-10">
+                                      TSh
+                                    </div>
+                                    <div className="w-11 h-8 rounded-lg bg-[#1fa855] flex items-center justify-center shadow-xs">
+                                      <Wallet className="w-4 h-4 text-white" />
+                                    </div>
                                   </div>
                                 </div>
-                              </div>
-                              <div className="w-9 h-9 rounded-full bg-[#25d366] text-white flex items-center justify-center shadow-md border-2 border-white">
-                                <Phone className="w-4 h-4" />
+                                <div className="w-9 h-9 rounded-full bg-[#25d366] text-white flex items-center justify-center shadow-md border-2 border-white">
+                                  <Phone className="w-4 h-4" />
+                                </div>
                               </div>
                             </div>
-                          </div>
+                          )}
                           <div>
                             <h5 className="text-lg font-black tracking-tight text-slate-950">
                               Lipa popote kwa PapoPay
@@ -1313,6 +1383,36 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
                             </div>
                           )}
 
+                          {/* Quick Repeat Recipients ("Wapokeaji wa Haraka") */}
+                          {(flowActionId === 'send_p2p' || flowActionId === 'pay_target') &&
+                            recentRecipients.length > 0 && (
+                              <div className="space-y-1.5">
+                                <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1">
+                                  <Users className="w-3.5 h-3.5 text-[#1fa855]" />
+                                  <span>Wapokeaji wa Haraka (Gusa kuchagua)</span>
+                                </label>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {recentRecipients.map((r) => (
+                                    <button
+                                      key={r.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setFlowRecipient(r.query);
+                                        setFlowError('');
+                                      }}
+                                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer ${
+                                        flowRecipient.trim() === r.query
+                                          ? 'bg-[#1fa855] text-white border-[#1fa855]'
+                                          : 'bg-white text-slate-800 border-slate-200 hover:border-[#1fa855]'
+                                      }`}
+                                    >
+                                      <span className="truncate max-w-[160px]">{r.title}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
                           {/* Target / Recipient / Account / Count Field */}
                           <div className="space-y-1.5">
                             <label className="text-xs font-bold text-slate-700 block">
@@ -1564,6 +1664,496 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
                             className="w-full min-h-[46px] rounded-full bg-[#1fa855] hover:bg-[#199349] text-white font-bold text-sm shadow-sm cursor-pointer"
                           >
                             Thibitisha & Tuma
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              }
+
+              // FLOW 2B: PAPORIDE DEDICATED MULTI-SCREEN FLOW
+              if (flowKind === 'papo_ride') {
+                const rideVehicles: Array<{
+                  id: 'boda' | 'bajaji' | 'taxi';
+                  label: string;
+                  desc: string;
+                  fare: number;
+                }> = [
+                  { id: 'boda', label: 'Bodaboda', desc: 'Kasi zaidi • Dakika 3', fare: 3000 },
+                  { id: 'bajaji', label: 'Bajaji', desc: 'Bora kwa watu 3 • Dakika 5', fare: 5500 },
+                  { id: 'taxi', label: 'Taxi / Gari', desc: 'AC • Starehe • Dakika 6', fare: 10000 },
+                ];
+                const pickedVehicle = rideVehicles.find((v) => v.id === rideVehicle) || rideVehicles[0];
+
+                return (
+                  <div className="flex flex-col max-h-[90vh] bg-[#f7f9f8] text-slate-900">
+                    <div className="px-4 py-3 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0">
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => (rideScreen === 'summary' ? setRideScreen('home') : setSheet(null))}
+                          className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
+                          aria-label="Rudi nyuma"
+                        >
+                          <ArrowLeft className="w-5 h-5" />
+                        </button>
+                        <div>
+                          <h4 className="font-bold text-base text-slate-950 leading-tight">PapoRide Safari</h4>
+                          <p className="text-[11px] text-amber-600 font-semibold">
+                            {rideScreen === 'home' ? 'Chagua njia na usafiri' : 'Thibitisha safari yako'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSheet(null)}
+                        className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {rideScreen === 'home' ? (
+                      <>
+                        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+                          {!brokenImages['ride-banner'] ? (
+                            <div className="rounded-2xl overflow-hidden border border-amber-200/80 shadow-xs bg-amber-50">
+                              <img
+                                src="/src/assets/images/paporide_banner_1795895713275.jpg"
+                                alt="PapoRide Usafiri wa Haraka"
+                                className="w-full h-24 object-cover"
+                                referrerPolicy="no-referrer"
+                                onError={() => setBrokenImages((prev) => ({ ...prev, 'ride-banner': true }))}
+                              />
+                            </div>
+                          ) : (
+                            <div className="rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white p-3.5 flex items-center gap-3">
+                              <Car className="w-7 h-7 shrink-0" />
+                              <div>
+                                <p className="text-sm font-black">Ita Usafiri Papo Hapo</p>
+                                <p className="text-[11px] text-amber-100">Bodaboda, Bajaji na Taxi karibu nawe</p>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold text-slate-700">Eneo la Kuchukuliwa (Pickup)</label>
+                            <input
+                              type="text"
+                              value={ridePickup}
+                              onChange={(e) => {
+                                setRidePickup(e.target.value);
+                                setRideError('');
+                              }}
+                              placeholder="Mf. Kariakoo Sokoni / Sinza Mori"
+                              className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#1fa855]"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold text-slate-700">Unakoenda (Destination)</label>
+                            <input
+                              type="text"
+                              value={rideDestination}
+                              onChange={(e) => {
+                                setRideDestination(e.target.value);
+                                setRideError('');
+                              }}
+                              placeholder="Mf. Posta Mpya / Mlimani City"
+                              className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#1fa855]"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-slate-700">Chagua Usafiri &amp; Kadirio la Nauli</label>
+                            <div className="grid grid-cols-1 gap-2">
+                              {rideVehicles.map((v) => (
+                                <button
+                                  key={v.id}
+                                  type="button"
+                                  onClick={() => setRideVehicle(v.id)}
+                                  className={`p-3 rounded-xl border text-left flex items-center justify-between transition-colors cursor-pointer ${
+                                    rideVehicle === v.id
+                                      ? 'bg-emerald-50 border-[#1fa855] ring-1 ring-[#1fa855]'
+                                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <div>
+                                    <p className="text-xs font-extrabold text-slate-900">{v.label}</p>
+                                    <p className="text-[11px] text-slate-500">{v.desc}</p>
+                                  </div>
+                                  <span className="text-xs font-black text-[#1fa855] tabular-nums">
+                                    TZS {v.fare.toLocaleString()}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-slate-700">Njia ya Malipo</label>
+                            <div className="grid grid-cols-2 gap-2">
+                              {[
+                                { id: 'papowallet', label: 'PapoWallet' },
+                                { id: 'mpesa', label: 'M-Pesa' },
+                                { id: 'tigopesa', label: 'Tigo Pesa' },
+                                { id: 'cash', label: 'Taslimu (Cash)' },
+                              ].map((pm) => (
+                                <button
+                                  key={pm.id}
+                                  type="button"
+                                  onClick={() => setRidePayment(pm.id as any)}
+                                  className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                                    ridePayment === pm.id
+                                      ? 'bg-[#1fa855] text-white border-[#1fa855]'
+                                      : 'bg-white text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  {pm.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {rideError && (
+                            <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                              {rideError}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="p-4 bg-white border-t border-slate-200 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!ridePickup.trim() || !rideDestination.trim()) {
+                                setRideError('Tafadhali jaza eneo la kuchukuliwa na unakoenda.');
+                                return;
+                              }
+                              setRideError('');
+                              setRideScreen('summary');
+                            }}
+                            className="w-full min-h-[44px] rounded-full bg-[#1fa855] hover:bg-[#199349] text-white font-bold text-sm cursor-pointer"
+                          >
+                            Endelea • TZS {pickedVehicle.fare.toLocaleString()}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                          <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5 text-xs">
+                            <h6 className="font-black text-sm text-slate-950 pb-2 border-b border-slate-100">
+                              Muhtasari wa Safari
+                            </h6>
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-500">Pickup</span>
+                              <span className="font-bold text-slate-900 text-right">{ridePickup}</span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-500">Unakoenda</span>
+                              <span className="font-bold text-slate-900 text-right">{rideDestination}</span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-500">Usafiri</span>
+                              <span className="font-bold text-slate-900">{pickedVehicle.label}</span>
+                            </div>
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-500">Malipo</span>
+                              <span className="font-bold text-slate-900 uppercase">{ridePayment}</span>
+                            </div>
+                            <div className="pt-2 border-t border-slate-100 flex justify-between text-sm">
+                              <span className="font-black text-slate-900">Kadirio la Nauli</span>
+                              <span className="font-black text-[#1fa855] tabular-nums">
+                                TZS {pickedVehicle.fare.toLocaleString()}/=
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="p-4 bg-white border-t border-slate-200 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              submitInstantPapoPayFlow(
+                                {
+                                  flow_type: 'papo_ride',
+                                  pickup: ridePickup.trim(),
+                                  destination: rideDestination.trim(),
+                                  vehicle_type: pickedVehicle.id,
+                                  payment_method: ridePayment,
+                                  fare_tzs: pickedVehicle.fare,
+                                },
+                                `PapoRide: ${pickedVehicle.label} -> ${rideDestination.trim()}`
+                              )
+                            }
+                            className="w-full min-h-[46px] rounded-full bg-[#1fa855] hover:bg-[#199349] text-white font-bold text-sm shadow-sm cursor-pointer"
+                          >
+                            Ita {pickedVehicle.label} Sasa
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              }
+
+              // FLOW 2C: PAPOFOOD DEDICATED MULTI-SCREEN FLOW
+              if (flowKind === 'papo_food') {
+                const foodCatalog: Array<{ id: string; name: string; price: number }> = [
+                  { id: 'biriani_kuku', name: 'Biriani ya Kuku', price: 10000 },
+                  { id: 'chips_kuku', name: 'Chips Kuku', price: 9000 },
+                  { id: 'pilau_nyama', name: 'Pilau Nyama', price: 8000 },
+                  { id: 'mishkaki_ndizi', name: 'Mishkaki & Ndizi Choma', price: 7500 },
+                  { id: 'juisi_embe', name: 'Juisi ya Embe Halisi', price: 3000 },
+                ];
+                const foodSubtotal = foodItems.reduce((sum, id) => {
+                  const found = foodCatalog.find((f) => f.id === id);
+                  return sum + (found ? found.price : 0);
+                }, 0);
+                const deliveryFee = foodMode === 'delivery' ? 2000 : 0;
+                const foodTotal = (foodSubtotal > 0 ? foodSubtotal : 10000) + deliveryFee;
+
+                const toggleFoodItem = (id: string) => {
+                  setFoodItems((prev) =>
+                    prev.includes(id) ? (prev.length > 1 ? prev.filter((x) => x !== id) : prev) : [...prev, id]
+                  );
+                  setFoodError('');
+                };
+
+                return (
+                  <div className="flex flex-col max-h-[90vh] bg-[#f7f9f8] text-slate-900">
+                    <div className="px-4 py-3 bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0">
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => (foodScreen === 'summary' ? setFoodScreen('home') : setSheet(null))}
+                          className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
+                          aria-label="Rudi nyuma"
+                        >
+                          <ArrowLeft className="w-5 h-5" />
+                        </button>
+                        <div>
+                          <h4 className="font-bold text-base text-slate-950 leading-tight">PapoFood Express</h4>
+                          <p className="text-[11px] text-rose-600 font-semibold">
+                            {foodScreen === 'home' ? 'Chagua chakula na njia ya kupokea' : 'Kagua oda yako'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSheet(null)}
+                        className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {foodScreen === 'home' ? (
+                      <>
+                        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+                          {!brokenImages['food-banner'] ? (
+                            <div className="rounded-2xl overflow-hidden border border-rose-200/80 shadow-xs bg-rose-50">
+                              <img
+                                src="/src/assets/images/papofood_banner_1795895714375.jpg"
+                                alt="PapoFood Chakula Moto"
+                                className="w-full h-24 object-cover"
+                                referrerPolicy="no-referrer"
+                                onError={() => setBrokenImages((prev) => ({ ...prev, 'food-banner': true }))}
+                              />
+                            </div>
+                          ) : (
+                            <div className="rounded-2xl bg-gradient-to-r from-rose-500 to-orange-500 text-white p-3.5 flex items-center gap-3">
+                              <Utensils className="w-7 h-7 shrink-0" />
+                              <div>
+                                <p className="text-sm font-black">Agiza Chakula Moto</p>
+                                <p className="text-[11px] text-rose-100">Delivery, Takeaway au Meza</p>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-slate-700">Aina ya Huduma</label>
+                            <div className="grid grid-cols-3 gap-2">
+                              {[
+                                { id: 'delivery', label: 'Delivery' },
+                                { id: 'takeaway', label: 'Takeaway' },
+                                { id: 'table', label: 'Meza (Dine-in)' },
+                              ].map((m) => (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() => setFoodMode(m.id as any)}
+                                  className={`py-2 px-2 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                                    foodMode === m.id
+                                      ? 'bg-[#1fa855] text-white border-[#1fa855]'
+                                      : 'bg-white text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  {m.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-slate-700">Chagua Vyakula (Gusa kuongeza)</label>
+                            <div className="space-y-1.5">
+                              {foodCatalog.map((item) => {
+                                const selected = foodItems.includes(item.id);
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    onClick={() => toggleFoodItem(item.id)}
+                                    className={`w-full p-2.5 rounded-xl border flex items-center justify-between text-left transition-colors cursor-pointer ${
+                                      selected
+                                        ? 'bg-emerald-50 border-[#1fa855]'
+                                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <div
+                                        className={`w-4 h-4 rounded flex items-center justify-center text-white text-[10px] ${
+                                          selected ? 'bg-[#1fa855]' : 'border border-slate-300 bg-white'
+                                        }`}
+                                      >
+                                        {selected && <Check className="w-3 h-3" />}
+                                      </div>
+                                      <span className="text-xs font-bold text-slate-900">{item.name}</span>
+                                    </div>
+                                    <span className="text-xs font-black text-[#1fa855] tabular-nums">
+                                      TZS {item.price.toLocaleString()}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold text-slate-700">
+                              {foodMode === 'delivery' ? 'Anwani ya Delivery / Eneo' : 'Mgahawa / Muda wa Kufika'}
+                            </label>
+                            <input
+                              type="text"
+                              value={foodAddress}
+                              onChange={(e) => {
+                                setFoodAddress(e.target.value);
+                                setFoodError('');
+                              }}
+                              placeholder={foodMode === 'delivery' ? 'Mf. Mikocheni B, Nyumba 14' : 'Mf. Saa 7:30 Mchana'}
+                              className="w-full min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#1fa855]"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-xs font-bold text-slate-700">Malipo</label>
+                            <div className="grid grid-cols-2 gap-2">
+                              {[
+                                { id: 'papowallet', label: 'PapoWallet' },
+                                { id: 'mpesa', label: 'M-Pesa' },
+                                { id: 'tigopesa', label: 'Tigo Pesa' },
+                                { id: 'cash', label: 'Cash (Ukifika)' },
+                              ].map((pm) => (
+                                <button
+                                  key={pm.id}
+                                  type="button"
+                                  onClick={() => setFoodPayment(pm.id as any)}
+                                  className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                                    foodPayment === pm.id
+                                      ? 'bg-[#1fa855] text-white border-[#1fa855]'
+                                      : 'bg-white text-slate-700 border-slate-200'
+                                  }`}
+                                >
+                                  {pm.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {foodError && (
+                            <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                              {foodError}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="p-4 bg-white border-t border-slate-200 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!foodAddress.trim() && foodMode === 'delivery') {
+                                setFoodError('Tafadhali weka anwani au eneo la kuletewa chakula.');
+                                return;
+                              }
+                              setFoodError('');
+                              setFoodScreen('summary');
+                            }}
+                            className="w-full min-h-[44px] rounded-full bg-[#1fa855] hover:bg-[#199349] text-white font-bold text-sm cursor-pointer"
+                          >
+                            Endelea • Jumla TZS {foodTotal.toLocaleString()}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                          <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2 text-xs">
+                            <h6 className="font-black text-sm text-slate-950 pb-2 border-b border-slate-100">
+                              Muhtasari wa Oda ya Chakula
+                            </h6>
+                            {foodItems.map((id) => {
+                              const item = foodCatalog.find((f) => f.id === id);
+                              if (!item) return null;
+                              return (
+                                <div key={id} className="flex justify-between gap-2">
+                                  <span className="text-slate-700 font-semibold">{item.name}</span>
+                                  <span className="font-bold text-slate-900 tabular-nums">
+                                    TZS {item.price.toLocaleString()}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                            {deliveryFee > 0 && (
+                              <div className="flex justify-between gap-2">
+                                <span className="text-slate-500">Usafiri (Delivery)</span>
+                                <span className="font-bold text-slate-900 tabular-nums">
+                                  TZS {deliveryFee.toLocaleString()}
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex justify-between gap-2">
+                              <span className="text-slate-500">Eneo / Maelezo</span>
+                              <span className="font-bold text-slate-900 text-right">{foodAddress || foodMode}</span>
+                            </div>
+                            <div className="pt-2 border-t border-slate-100 flex justify-between text-sm">
+                              <span className="font-black text-slate-900">Jumla Kuu</span>
+                              <span className="font-black text-[#1fa855] tabular-nums">
+                                TZS {foodTotal.toLocaleString()}/=
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="p-4 bg-white border-t border-slate-200 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              submitInstantPapoPayFlow(
+                                {
+                                  flow_type: 'papo_food',
+                                  order_mode: foodMode,
+                                  menu_items: foodItems.join(','),
+                                  delivery_address: foodAddress.trim() || 'Dar es Salaam',
+                                  payment_method: foodPayment,
+                                  total_tzs: foodTotal,
+                                },
+                                `Oda PapoFood • TZS ${foodTotal.toLocaleString()}`
+                              )
+                            }
+                            className="w-full min-h-[46px] rounded-full bg-[#1fa855] hover:bg-[#199349] text-white font-bold text-sm shadow-sm cursor-pointer"
+                          >
+                            Tuma Oda Sasa
                           </button>
                         </div>
                       </>

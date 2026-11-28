@@ -150,5 +150,14 @@
     "lang": "sw",
     "createdAt": 1795470538164,
     "updatedAt": 1795470538164
+  },
+  "whatsapp:255712000111": {
+    "senderId": "255712000111",
+    "channel": "whatsapp",
+    "name": "Juma Test",
+    "phone": "0712000111",
+    "lang": "sw",
+    "createdAt": 1795896253348,
+    "updatedAt": 1795896253348
   }
 }

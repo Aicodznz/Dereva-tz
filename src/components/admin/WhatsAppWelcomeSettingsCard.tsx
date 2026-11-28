@@ -48,17 +48,18 @@ const DEFAULT_SETTINGS: WhatsAppWelcomeSettings = {
   welcomeIntroEn:
     '👋 Welcome to *Papo Hapo*! Your instant super-app assistant.\nOrder Food 🍔, Rides 🚖, Hotels 🏨, Pharmacy 💊 or Tickets 🎟️ right here on WhatsApp.',
   iceBreakers: [
-    '📋 Menyu Kuu',
+    '💳 Tuma Pesa (PapoPay)',
+    '🚖 Ita Usafiri (PapoRide)',
+    '⚡ Lipa LUKU / Bili',
     '🍔 Agiza Chakula',
-    '🚖 Omba Usafiri',
-    '🏨 Booking ya Hoteli',
   ],
   commands: [
-    { command_name: 'menu', command_description: 'Fungua menyu kuu ya huduma zote za Papo Hapo' },
-    { command_name: 'chakula', command_description: 'Agiza chakula moto au weka meza ya mgahawa' },
+    { command_name: 'papopay', command_description: 'Fungua pochi ya PapoPay, tuma pesa au lipa bili' },
     { command_name: 'usafiri', command_description: 'Omba Boda, Bajaji au Taxi karibu nawe' },
-    { command_name: 'hoteli', command_description: 'Tafuta na uweke booking ya chumba cha hoteli' },
+    { command_name: 'luku', command_description: 'Lipa umeme LUKU au bili kwa haraka' },
+    { command_name: 'chakula', command_description: 'Agiza chakula moto au weka meza ya mgahawa' },
     { command_name: 'oda', command_description: 'Fuatilia hali ya oda au booking zako' },
+    { command_name: 'menu', command_description: 'Fungua menyu kuu ya huduma zote za Papo Hapo' },
   ],
 };
 

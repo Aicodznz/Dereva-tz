@@ -32,18 +32,22 @@ import {
 import { buildAdminOpsBriefing, dispatchOpsWebhookEvent, getOpsAutomationSettings, normalizeAdminPhoneForWhatsApp, pollRealtimeOpsEvents, processScheduledOpsBriefing, resolveWhatsAppPhoneNumberId, saveOpsAutomationSettings, verifyOpsOrAdminRequest } from "./api/_lib/opsBriefing";
 import {
   buildCheckoutButtonTemplateWirePayload,
+  buildPapoFoodFlowJson,
   buildPapoHapoSuperHubFlowJson,
   buildPapoPayWalletFlowJson,
+  buildPapoRideFlowJson,
   buildPaymentLinkCheckoutFlowJson,
   createEnhancedPaymentLink,
   getEnhancedPaymentLink,
   getPublicAppBaseUrl,
+  getRecentP2PRecipientsForFlow,
   getWhatsAppFlowsConfig,
   handleWhatsAppFlowDataExchange,
   publishWhatsAppFlowToMeta,
   saveWhatsAppFlowsConfig,
   verifyMetaXHubSignature,
 } from "./api/_lib/whatsappFlows";
+import { renderPapoPayVisualReceiptPngBuffer } from "./api/_lib/papoPngRenderer";
 
 dotenv.config();
 
@@ -948,6 +952,8 @@ async function startServer() {
         schemas: {
           hub: buildPapoHapoSuperHubFlowJson(dataEndpointUri),
           papopay: buildPapoPayWalletFlowJson(dataEndpointUri),
+          ride: buildPapoRideFlowJson(dataEndpointUri),
+          food: buildPapoFoodFlowJson(dataEndpointUri),
           checkout: buildPaymentLinkCheckoutFlowJson(dataEndpointUri),
         },
       });
@@ -967,8 +973,11 @@ async function startServer() {
 
   app.post("/api/meta/flows/publish", async (req, res) => {
     try {
-      const flowKey =
-        req.body?.flowKey === "papopay" || req.body?.flowKey === "checkout" ? req.body.flowKey : "hub";
+      const rawKey = String(req.body?.flowKey || "hub").trim().toLowerCase();
+      const flowKey: "hub" | "papopay" | "checkout" | "ride" | "food" =
+        rawKey === "papopay" || rawKey === "checkout" || rawKey === "ride" || rawKey === "food"
+          ? rawKey
+          : "hub";
       const result = await publishWhatsAppFlowToMeta({
         flowKey,
         wabaId: req.body?.wabaId,
@@ -1739,6 +1748,54 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         verified: false,
         transactions: [],
       });
+    }
+  });
+
+  // Recent PapoPay P2P recipients for 1-tap quick repeat transfers inside WhatsApp Flows & drawer
+  app.get("/api/payments/papopay-recent-recipients", async (req, res) => {
+    try {
+      const phone = String(req.query.phone || "").trim();
+      const uid = String(req.query.uid || "").trim();
+      const recipients = await getRecentP2PRecipientsForFlow(dbAdmin, phone || uid);
+      return res.json({ ok: true, recipients });
+    } catch {
+      return res.json({ ok: true, recipients: [] });
+    }
+  });
+
+  // Branded Visual PapoPay E-Receipt PNG Card for WhatsApp & receipt verification
+  app.get("/api/meta/receipt-card/:ref.png", async (req, res) => {
+    try {
+      const refCode = String(req.params.ref || "PAPOPAY").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "PAPOPAY";
+      const amountTzs = Math.max(0, Math.round(Number(req.query.amount || 0)));
+      const feeTzs = Math.max(0, Math.round(Number(req.query.fee || 0)));
+      const title = String(req.query.title || "Malipo ya PapoPay").slice(0, 48);
+      const recipientLabel = String(req.query.recipient || "Mteja wa PapoPay").slice(0, 48);
+      const senderLabel = req.query.sender ? String(req.query.sender).slice(0, 48) : undefined;
+      const methodLabel = String(req.query.method || "PapoPay Wallet").slice(0, 40);
+      const token = req.query.token ? String(req.query.token).slice(0, 40) : null;
+      const statusText = String(req.query.status || "PAID").toUpperCase().slice(0, 12);
+      const verifyUrl = `${getPublicAppBaseUrl()}/pay?ref=${encodeURIComponent(refCode)}`;
+
+      const pngBuffer = await renderPapoPayVisualReceiptPngBuffer({
+        refCode,
+        title,
+        amountTzs,
+        feeTzs,
+        recipientLabel,
+        senderLabel,
+        methodLabel,
+        verifyUrl,
+        token,
+        statusText,
+      });
+
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      return res.status(200).send(pngBuffer);
+    } catch (err: any) {
+      console.error("[Meta Receipt Card PNG] Error:", err);
+      return res.status(500).json({ error: err?.message || "Failed to generate receipt card" });
     }
   });
 
