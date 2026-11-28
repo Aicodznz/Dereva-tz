@@ -1495,7 +1495,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         purpose: body.purpose || "payment_request",
         items: Array.isArray(body.items) ? body.items : undefined,
         paymentType: body.paymentType || "payment_link",
-        paymentConfiguration: body.paymentConfiguration || flowsCfg?.paymentConfiguration || undefined,
+        paymentConfiguration: body.paymentConfiguration || flowsCfg?.paymentConfigurationName || undefined,
         expiresInHours: body.expiresInHours,
       });
 
@@ -1607,6 +1607,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const languageCode = String(body.languageCode || "sw").trim();
       const mode = body.mode === "order_details" ? "order_details" : "url_button";
 
+      const flowsCfg = await getWhatsAppFlowsConfig(dbAdmin).catch(() => null);
       const link = await createEnhancedPaymentLink(dbAdmin, {
         refCode: body.refCode,
         title: itemTitle,
@@ -1614,7 +1615,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         merchantName,
         merchantPhone: body.merchantPhone,
         purpose: body.purpose || "payment_request",
-        paymentConfiguration: body.paymentConfiguration,
+        paymentConfiguration: body.paymentConfiguration || flowsCfg?.paymentConfigurationName || undefined,
       });
 
       const wireTemplate = buildCheckoutButtonTemplateWirePayload({

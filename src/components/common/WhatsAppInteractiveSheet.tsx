@@ -860,27 +860,28 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
                     </div>
 
                     <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
-                      {/* Illustrated Super App Top Banner */}
-                      <div className="rounded-2xl bg-gradient-to-r from-[#f59e0b] via-[#fbbf24] to-[#10b981] p-3.5 flex items-center justify-between gap-3 text-slate-950 shadow-sm overflow-hidden">
+                      {/* Illustrated Super App Top Banner matching Papo Hapo Hub */}
+                      <div className="rounded-2xl bg-gradient-to-r from-[#f59e0b] via-[#fbbf24] to-[#10b981] p-3 flex items-center justify-between gap-2 text-slate-950 shadow-sm overflow-hidden">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-11 h-11 rounded-2xl bg-white/95 shadow-sm flex items-center justify-center text-[#f97316] shrink-0">
+                          <div className="w-11 h-11 rounded-2xl bg-white/95 shadow-sm flex items-center justify-center text-[#f59e0b] shrink-0">
                             <Car className="w-6 h-6" />
                           </div>
-                          <div className="min-w-0">
-                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-800 block">
-                              Papo Hapo Super App
+                          <div className="px-2.5 py-1.5 rounded-xl bg-white/95 shadow-sm flex items-center gap-1.5 shrink-0">
+                            <span className="w-5 h-5 rounded-md bg-[#f97316] text-white font-black text-[11px] flex items-center justify-center">
+                              P
                             </span>
-                            <p className="text-sm font-black leading-tight text-slate-950 truncate">
-                              Huduma zote, papo hapo!
-                            </p>
+                            <span className="text-[11px] font-black text-slate-900">Papo Hapo</span>
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <div className="w-9 h-9 rounded-xl bg-white/90 flex items-center justify-center text-[#1fa855]">
-                            <Wallet className="w-5 h-5" />
+                          <div className="w-9 h-9 rounded-xl bg-white/90 flex items-center justify-center text-[#d97706]">
+                            <Utensils className="w-4 h-4" />
                           </div>
-                          <div className="w-9 h-9 rounded-xl bg-white/90 flex items-center justify-center text-[#ea580c]">
-                            <Package className="w-5 h-5" />
+                          <div className="w-9 h-9 rounded-xl bg-white/90 flex items-center justify-center text-[#b45309]">
+                            <Package className="w-4 h-4" />
+                          </div>
+                          <div className="w-9 h-9 rounded-xl bg-[#1fa855] text-white flex items-center justify-center shadow-xs">
+                            <Wallet className="w-4 h-4" />
                           </div>
                         </div>
                       </div>
@@ -1012,14 +1013,28 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
                     {/* SCREEN 1: PAPOPAY HOME (Screenshot 1) */}
                     {flowScreen === 'home' && (
                       <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-4">
-                        {/* Hero Illustration & Subtext */}
+                        {/* Hero Illustration & Subtext matching PapoPay WhatsApp Flow */}
                         <div className="text-center space-y-2.5">
-                          <div className="mx-auto w-24 h-16 rounded-2xl bg-gradient-to-br from-emerald-50 to-emerald-100/80 border border-emerald-200/60 flex items-center justify-center gap-2 shadow-2xs">
-                            <div className="w-10 h-10 rounded-xl bg-[#1fa855] text-white flex items-center justify-center shadow-xs">
-                              <Wallet className="w-5 h-5" />
-                            </div>
-                            <div className="w-7 h-7 rounded-full bg-amber-400 text-amber-950 font-black text-[9px] flex items-center justify-center border border-amber-300">
-                              TSh
+                          <div className="relative mx-auto w-full max-w-[270px] h-24 rounded-2xl bg-gradient-to-b from-emerald-50/90 to-[#f7f9f8] flex items-center justify-center overflow-hidden">
+                            {/* Subtle Skyline Silhouette */}
+                            <svg viewBox="0 0 260 64" className="absolute bottom-0 inset-x-0 w-full h-14 text-emerald-200/70" fill="currentColor" aria-hidden="true">
+                              <path d="M0 64V44h18v-8h14v28h8V32h12v32h10V24h16v40h12V40h10v24h18V20h14v44h16V36h12v28h14V26h18v38h10V42h14v22h18V34h14v30h16V46h10v18H0z" />
+                            </svg>
+                            {/* Center Smartphone + Green Wallet + Gold TSh Coin + WhatsApp Badge */}
+                            <div className="relative z-10 flex items-center gap-3">
+                              <div className="w-16 h-20 rounded-xl bg-slate-900 p-1 shadow-md border border-slate-700 -rotate-3 flex items-center justify-center">
+                                <div className="w-full h-full rounded-lg bg-emerald-50 flex flex-col items-center justify-center relative">
+                                  <div className="w-6 h-6 rounded-full bg-amber-400 border-2 border-amber-300 text-amber-950 font-black text-[8px] flex items-center justify-center shadow-xs -mb-1 z-10">
+                                    TSh
+                                  </div>
+                                  <div className="w-11 h-8 rounded-lg bg-[#1fa855] flex items-center justify-center shadow-xs">
+                                    <Wallet className="w-4 h-4 text-white" />
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="w-9 h-9 rounded-full bg-[#25d366] text-white flex items-center justify-center shadow-md border-2 border-white">
+                                <Phone className="w-4 h-4" />
+                              </div>
                             </div>
                           </div>
                           <div>
@@ -1172,6 +1187,9 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
                             </button>
                           </div>
                         </div>
+                        <p className="text-center text-[10.5px] text-slate-400 pt-1 pb-2">
+                          Managed by <span className="font-semibold text-slate-600">Papo Hapo</span> · WhatsApp Flows
+                        </p>
                       </div>
                     )}
 

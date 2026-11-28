@@ -81,7 +81,9 @@ import {
 } from './whatsappAdvancedFeatures.js';
 import {
   createEnhancedPaymentLink,
+  getEnhancedPaymentLink,
   getPublicAppBaseUrl,
+  getWhatsAppFlowsConfig,
 } from './whatsappFlows.js';
 export {
   notifyPartnerApprovedToWhatsApp,
@@ -6372,12 +6374,15 @@ async function processMetaInputCore(
         } else if (actId === 'create_link') {
           const linkTitle = recOrAcc || noteStr || 'Malipo ya PapoPay';
           const linkAmt = Math.max(100, amtNum || 5000);
+          const flowsCfg = await getWhatsAppFlowsConfig(dbAdmin).catch(() => null);
+          const pgConfigName = flowsCfg?.paymentConfigurationName || undefined;
           const createdLink = await createEnhancedPaymentLink(dbAdmin, {
             title: linkTitle,
             amount: linkAmt,
             merchantName: custName,
             merchantPhone: custPhone,
             purpose: 'payment_request',
+            paymentConfiguration: pgConfigName,
           });
           session.step = 'START';
           delete session.service;
@@ -6397,7 +6402,9 @@ async function processMetaInputCore(
                 parameters: {
                   reference_id: createdLink.refCode,
                   type: 'digital-goods',
-                  payment_settings: [{ type: 'payment_link', payment_link: { uri: createdLink.checkoutUrl } }],
+                  ...(pgConfigName
+                    ? { payment_configuration: pgConfigName }
+                    : { payment_settings: [{ type: 'payment_link', payment_link: { uri: createdLink.checkoutUrl } }] }),
                   currency: 'TZS',
                   total_amount: { value: createdLink.amount, offset: 1 },
                   order: {
@@ -6418,6 +6425,23 @@ async function processMetaInputCore(
                 checkoutUrl: createdLink.checkoutUrl,
                 payerPhone: custPhone,
               },
+              fallbackInteractive: {
+                type: 'cta_url',
+                body: {
+                  text:
+                    `💳 *${createdLink.merchantName}* — Ombi la Malipo\n` +
+                    `📦 *${createdLink.title}*\n` +
+                    `💰 Jumla: *TZS ${createdLink.amount.toLocaleString()}/=*\n` +
+                    `🔖 Rejea: *#${createdLink.refCode}*`,
+                },
+                action: {
+                  name: 'cta_url',
+                  parameters: {
+                    display_text: '💳 Lipa Sasa',
+                    url: createdLink.checkoutUrl,
+                  },
+                },
+              },
             },
           };
           await saveMetaSession(session, dbAdmin);
@@ -6433,6 +6457,8 @@ async function processMetaInputCore(
           const totalBill = Math.max(1000, amtNum || 10000);
           const perPerson = Math.ceil(totalBill / peopleCount);
           const splitRef = `SPL-${Math.floor(1000 + Math.random() * 9000)}`;
+          const flowsCfg = await getWhatsAppFlowsConfig(dbAdmin).catch(() => null);
+          const pgConfigName = flowsCfg?.paymentConfigurationName || undefined;
           const splitLink = await createEnhancedPaymentLink(dbAdmin, {
             refCode: splitRef,
             title: `Gawana Bili (${peopleCount} watu)`,
@@ -6440,10 +6466,66 @@ async function processMetaInputCore(
             merchantName: custName,
             merchantPhone: custPhone,
             purpose: 'split_bill',
+            paymentConfiguration: pgConfigName,
           });
           session.step = 'START';
           delete session.service;
-          session.details = preserveCustomerFields(session.details, session.details?.lang);
+          session.details = {
+            ...preserveCustomerFields(session.details, session.details?.lang),
+            pendingOrderDetails: {
+              type: 'order_details',
+              body: {
+                text:
+                  `🤝 *Gawana Bili (${peopleCount} watu)*\n` +
+                  `💰 Mchango wa Kila Mtu: *TZS ${perPerson.toLocaleString()}/=*\n` +
+                  `🧾 Jumla ya Bili: TZS ${totalBill.toLocaleString()}/=`,
+              },
+              footer: { text: `PapoPay Split • #${splitRef}` },
+              action: {
+                name: 'review_and_pay',
+                parameters: {
+                  reference_id: splitRef,
+                  type: 'digital-goods',
+                  ...(pgConfigName
+                    ? { payment_configuration: pgConfigName }
+                    : { payment_settings: [{ type: 'payment_link', payment_link: { uri: splitLink.checkoutUrl } }] }),
+                  currency: 'TZS',
+                  total_amount: { value: perPerson, offset: 1 },
+                  order: {
+                    status: 'pending',
+                    items: [{ retailer_id: splitRef, name: splitLink.title, amount: { value: perPerson, offset: 1 }, quantity: 1 }],
+                    subtotal: { value: perPerson, offset: 1 },
+                  },
+                },
+              },
+              papopayMeta: {
+                orderId: splitRef,
+                referenceId: splitRef,
+                merchantName: custName,
+                merchantPhone: custPhone,
+                itemTitle: splitLink.title,
+                amount: perPerson,
+                purpose: 'split_bill',
+                checkoutUrl: splitLink.checkoutUrl,
+                payerPhone: custPhone,
+              },
+              fallbackInteractive: {
+                type: 'cta_url',
+                body: {
+                  text:
+                    `🤝 *Gawana Bili (${peopleCount} watu)*\n` +
+                    `💰 Mchango wako: *TZS ${perPerson.toLocaleString()}/=*`,
+                },
+                action: {
+                  name: 'cta_url',
+                  parameters: {
+                    display_text: '💳 Changia Sasa',
+                    url: splitLink.checkoutUrl,
+                  },
+                },
+              },
+            },
+          };
           await saveMetaSession(session, dbAdmin);
           return (
             `🤝 *GAWANA BILI TAYARI!* (#${splitRef})\n\n` +
@@ -6625,13 +6707,134 @@ async function processMetaInputCore(
           session.step = 'PAPOPAY_BULK_INPUT';
           cleanInput = targets.map((t) => `${t} ${amtNum}`).join('\n');
           cleanedLower = cleanInput.toLowerCase();
-        } else if (actId === 'bill_luku' || actId === 'pay_target') {
-          const billPrefix = actId === 'bill_luku' ? `${actChannel.toLowerCase()} ${amtNum} ${recOrAcc}`.trim() : '4';
+        } else if (actId === 'bill_luku') {
+          const billMap: Record<string, { billType: 'luku' | 'dawasa' | 'tv' | 'vocha'; provider: string }> = {
+            LUKU: { billType: 'luku', provider: 'LUKU (TANESCO)' },
+            MAJI: { billType: 'dawasa', provider: 'DAWASA Maji' },
+            DAWASA: { billType: 'dawasa', provider: 'DAWASA Maji' },
+            AIRTIME: { billType: 'vocha', provider: 'Vocha & Vifurushi (Mitandao Yote)' },
+            VOCHA: { billType: 'vocha', provider: 'Vocha & Vifurushi (Mitandao Yote)' },
+            TV: { billType: 'tv', provider: "King'amuzi (AzamTV / DStv / StarTimes)" },
+            CARD: { billType: 'tv', provider: "King'amuzi / Kadi ya Bili" },
+          };
+          const pickedBill = billMap[actChannel] || billMap.LUKU;
           session.service = 'papopay';
-          session.step = 'PAPOPAY_MENU';
-          cleanInput = billPrefix;
-          cleanedLower = billPrefix.toLowerCase();
+          if (recOrAcc.length >= 4 && amtNum >= 500) {
+            const targetLabel = `${pickedBill.provider} (${recOrAcc})`;
+            session.details.billMeta = {
+              billType: pickedBill.billType,
+              provider: pickedBill.provider,
+              account: recOrAcc,
+              amount: amtNum,
+            };
+            session.details.payTarget = targetLabel;
+            session.details.resolvedPayee = {
+              kind: 'bill',
+              targetUid: null,
+              vendorId: null,
+              displayName: targetLabel,
+              phone: '',
+              subtitle: `Bili ya ${pickedBill.provider}`,
+            };
+            session.step = 'PAPOPAY_BILL_AMOUNT';
+            cleanInput = String(amtNum);
+            cleanedLower = cleanInput;
+          } else {
+            session.step = 'PAPOPAY_MENU';
+            cleanInput = '3';
+            cleanedLower = '3';
+          }
+        } else if (actId === 'pay_target') {
+          session.service = 'papopay';
+          delete session.details.billMeta;
+          if (recOrAcc && amtNum >= 100) {
+            const resolved = await resolvePayeeTarget(dbAdmin, recOrAcc);
+            session.details.payTarget = resolved.displayName;
+            session.details.resolvedPayee = resolved;
+            session.step = 'PAPOPAY_PAY_AMOUNT';
+            cleanInput = String(amtNum);
+            cleanedLower = cleanInput;
+          } else if (recOrAcc) {
+            session.step = 'PAPOPAY_PAY_TARGET';
+            cleanInput = recOrAcc;
+            cleanedLower = recOrAcc.toLowerCase();
+          } else {
+            session.step = 'PAPOPAY_MENU';
+            cleanInput = '4';
+            cleanedLower = '4';
+          }
         }
+      } else if (flowType === 'checkout_link') {
+        session.details.welcomedFirstOpen = true;
+        const refId = String(flowJson.reference_id || '').trim();
+        const payMethod = String(flowJson.payment_method || 'papowallet').trim().toLowerCase();
+        const buyerPhoneInput = String(flowJson.buyer_phone || session.details?.phone || defaultWaPhone || '').trim();
+        const pinInput = String(flowJson.pin || '').trim();
+        const linkRecord = refId ? await getEnhancedPaymentLink(dbAdmin, refId).catch(() => null) : null;
+        if (!linkRecord) {
+          return `⚠️ Ombi la malipo *#${refId || 'N/A'}* halikupatikana au limekwisha muda wake.`;
+        }
+        const { processPapoPayWhatsAppCheckout } = await import('./papopayWhatsAppCheckout.js');
+        const checkoutRes = await processPapoPayWhatsAppCheckout(dbAdmin, {
+          amount: linkRecord.amount,
+          method: payMethod,
+          buyerPhone: buyerPhoneInput,
+          payerName: session.details?.customerName || 'Mteja wa PapoPay',
+          recipientName: linkRecord.merchantName,
+          recipientPhone: linkRecord.merchantPhone,
+          title: linkRecord.title,
+          purpose: linkRecord.purpose || 'payment_request',
+          orderId: linkRecord.orderId || linkRecord.refCode,
+          referenceId: linkRecord.refCode,
+          pin: pinInput || undefined,
+        });
+        session.step = 'START';
+        delete session.service;
+        session.details = preserveCustomerFields(session.details, session.details?.lang);
+        if (checkoutRes.statusCode >= 400 || !checkoutRes.payload?.ok) {
+          await saveMetaSession(session, dbAdmin);
+          return `⚠️ Imeshindikana kukamilisha malipo: ${checkoutRes.payload?.error || 'Jaribu tena.'}`;
+        }
+        if (checkoutRes.payload?.status === 'paid') {
+          session.details.paidOrderStatus = {
+            type: 'order_status',
+            body: {
+              text: `💚 Imelipwa Kwenda ${linkRecord.merchantName} • TZS ${linkRecord.amount.toLocaleString()}/=`,
+            },
+            action: {
+              name: 'send_order_status',
+              parameters: {
+                reference_id: linkRecord.refCode,
+                order: {
+                  status: 'completed',
+                  description: `${linkRecord.title} — TZS ${linkRecord.amount.toLocaleString()}`,
+                },
+              },
+            },
+            papopayMeta: {
+              orderId: linkRecord.refCode,
+              referenceId: linkRecord.refCode,
+              merchantName: linkRecord.merchantName,
+              itemTitle: linkRecord.title,
+              amount: linkRecord.amount,
+              methodLabel: checkoutRes.payload?.methodLabel || 'PapoPay',
+              newBalance: checkoutRes.payload?.newBalance,
+              token: checkoutRes.payload?.token || null,
+              cashbackPoints: checkoutRes.payload?.cashbackPoints || 0,
+            },
+          };
+        }
+        await saveMetaSession(session, dbAdmin);
+        return (
+          `${checkoutRes.payload?.status === 'paid' ? '✅ *MALIPO YAMEKAMILIKA!* 💚' : '📲 *OMBI LA MALIPO LIMETUMWA!*'}\n` +
+          `🔖 Rejea: *#${linkRecord.refCode}*\n` +
+          `• Mpokeaji: *${linkRecord.merchantName}*\n` +
+          `• Huduma: *${linkRecord.title}*\n` +
+          `• Kiasi: *TZS ${linkRecord.amount.toLocaleString()}/=*\n` +
+          `• Njia: *${checkoutRes.payload?.methodLabel || payMethod}*\n` +
+          (checkoutRes.payload?.token ? `⚡ Tokeni ya LUKU: *${checkoutRes.payload.token}*\n` : '') +
+          `${checkoutRes.payload?.message || ''}`
+        );
       } else {
         // C. Registration / Taxi Quick Flow
         const fName = String(flowJson.name || flowJson.full_name || '').trim();

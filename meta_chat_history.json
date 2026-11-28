@@ -1,5 +1,13 @@
 [
   {
+    "id": "m-mem-1795878937086-92ql",
+    "channel": "whatsapp",
+    "senderId": "+255712888777",
+    "message": "__FLOW_DATA__:{\"flow_type\":\"papo_hub\",\"selected_service\":\"papopay\"}",
+    "reply": "💳 *PapoPay — Digital Wallet & Lipa WhatsApp*\n\nChagua huduma unayohitaji:\n\n1. 💰 *Salio, PapoPoints & Historia ya Miamala*\n2. 📥 *Weka Pesa PapoWallet (Mongike Push)*\n7. 💸 *Tuma Pesa (PapoWallet 0% • Mitandao ya Simu • Benki)*\n12. 👥 *Tuma Kwa Namba Nyingi Kwa Pamoja (Bulk Pay)*\n8. 🏧 *Toa Pesa kwa Wakala (Ada 0.2%) & Tafuta Wakala*\n3. ⚡ *Bili: LUKU, DAWASA, TV & Vocha (+5% Pointi)*\n4. 📲 *Lipa Dereva / Mgahawa / Duka*\n9. 🎓 *Kadi ya Mwanafunzi (NFC) & Virtual Mastercard*\n10. 🤝 *Gawana Bili / Nauli (Split Bill)*\n11. 🔗 *Tengeneza Kadi / Link ya Kudai Malipo*\n\nAndika namba (*1–12*, *00* Menyu Kuu) au tuma moja kwa moja (Mfano: *LUKU 10000 14285930219*):\n\n_(0. Rudi nyuma • 00. Anza upya)_",
+    "timestamp": "2026-11-28T15:15:37.086Z"
+  },
+  {
     "id": "m-mem-1795878140511-zbs2",
     "channel": "whatsapp",
     "senderId": "+255712000999",
@@ -390,13 +398,5 @@
     "message": "ALIKA PAPO8531",
     "reply": "🤝 *KODI YA MUALIKO IMETUMIKA: PAPO8531!*\n\n🎁 Umepata *+20 Pointi* za ukaribisho sasa hivi!\nUkikamilisha oda au safari yako inayofuata, wewe na *Mteja wa Papo Hapo* mtapata *+50 Pointi* za nyongeza!",
     "timestamp": "2026-11-22T01:59:34.305Z"
-  },
-  {
-    "id": "m-mem-1795312770702-lqmw",
-    "channel": "whatsapp",
-    "senderId": "255700978531",
-    "message": "Alika Rafiki",
-    "reply": "🤝 *ALIKA RAFIKI — PATA TZS 1,000+ BURE!*\n\n🔖 *Kodi Yako ya Mualiko:* *PAPO8531*\n👥 *Marafiki Waliojiunga:* 0\n\n📣 *Jinsi Inavyofanya Kazi:*\n1. Mtumie rafiki yako kodi *PAPO8531* au kiungo chako.\n2. Akijiunga na kuandika *ALIKA PAPO8531* kisha akaagiza mara ya kwanza, nyote wawili mnapata *+50 Pointi (TZS 1,000)*!\n\n🔗 *Kiungo cha Kushea:* https://wa.me/255775985358?text=ALIKA%20PAPO8531",
-    "timestamp": "2026-11-22T01:59:30.702Z"
   }
 ]
