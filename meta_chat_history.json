@@ -1,5 +1,13 @@
 [
   {
+    "id": "m-mem-1795878140511-zbs2",
+    "channel": "whatsapp",
+    "senderId": "+255712000999",
+    "message": "PapoPay",
+    "reply": "👋 Karibu *Papo Hapo* (🟢 WhatsApp)!\n\nAndika *jina lako kamili* kuanza (mf. *Juma Hassan*):",
+    "timestamp": "2026-11-28T15:02:20.511Z"
+  },
+  {
     "id": "m-mem-1795525013095-s2tu",
     "channel": "whatsapp",
     "senderId": "255712345678",
@@ -390,13 +398,5 @@
     "message": "Alika Rafiki",
     "reply": "🤝 *ALIKA RAFIKI — PATA TZS 1,000+ BURE!*\n\n🔖 *Kodi Yako ya Mualiko:* *PAPO8531*\n👥 *Marafiki Waliojiunga:* 0\n\n📣 *Jinsi Inavyofanya Kazi:*\n1. Mtumie rafiki yako kodi *PAPO8531* au kiungo chako.\n2. Akijiunga na kuandika *ALIKA PAPO8531* kisha akaagiza mara ya kwanza, nyote wawili mnapata *+50 Pointi (TZS 1,000)*!\n\n🔗 *Kiungo cha Kushea:* https://wa.me/255775985358?text=ALIKA%20PAPO8531",
     "timestamp": "2026-11-22T01:59:30.702Z"
-  },
-  {
-    "id": "m-mem-1795312729332-e49z",
-    "channel": "whatsapp",
-    "senderId": "255700908103",
-    "message": "Ongea na Mhudumu",
-    "reply": "🎧 *UMEUNGANISHWA NA HUDUMA KWA WATEJA*\n\nAndika tatizo lako, namba ya oda au tuma picha hapa — mhudumu wa Papo Hapo atapokea na kukujibu moja kwa moja hapa WhatsApp.\n\n_(Andika *Menu* au bonyeza *Rudi kwa Boti* muda wowote kurudi kwenye boti.)_",
-    "timestamp": "2026-11-22T01:58:49.332Z"
   }
 ]

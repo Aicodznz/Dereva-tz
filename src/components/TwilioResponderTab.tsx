@@ -50,8 +50,6 @@ import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { Sparkles } from 'lucide-react';
 import { AutomationStudioTabs } from './AutomationStudioTabs';
 import { WhatsAppWelcomeSettingsCard } from './admin/WhatsAppWelcomeSettingsCard';
-import { handleMetaInput } from '../lib/metaBot';
-import { handleSMSInput } from '../lib/smsBot';
 import { WhatsAppInteractiveMessageView } from './common/WhatsAppInteractiveSheet';
 
 interface Message {
@@ -1068,13 +1066,17 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
         if (response.ok) {
           const data = await response.json();
           replyText = data.reply;
+        } else {
+          const errData = await response.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${response.status}`);
         }
-      } catch (err) {
-        console.warn("Server twilio simulate API not reached, using local fallback:", err);
+      } catch (err: any) {
+        console.warn("Server twilio simulate API error:", err);
+        throw new Error(err?.message || "Seva ya majaribio ya SMS haikupatikana.");
       }
 
       if (!replyText) {
-        replyText = await handleSMSInput(testPhoneNumber, text, null);
+        replyText = "Samahani, hakuna jibu lililorudishwa kutoka kwa seva ya SMS.";
       }
 
       const botMsg: Message = {
@@ -1405,13 +1407,17 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
           replyText = data.reply;
           replyMedia = Array.isArray(data.media) ? data.media : undefined;
           replyInteractive = data.interactive || undefined;
+        } else {
+          const errData = await response.json().catch(() => ({}));
+          throw new Error(errData.error || `HTTP ${response.status}`);
         }
-      } catch (e) {
-        console.warn("Server meta simulate API not reached, using local fallback:", e);
+      } catch (e: any) {
+        console.warn("Server meta simulate API error:", e);
+        throw new Error(e?.message || "Seva ya majaribio ya Meta/WhatsApp haikupatikana.");
       }
 
       if (!replyText) {
-        replyText = await handleMetaInput(metaSenderId, text, metaChannel, null);
+        replyText = "Samahani, hakuna jibu lililorudishwa kutoka kwa seva ya WhatsApp.";
       }
 
       const botMsg: Message = {

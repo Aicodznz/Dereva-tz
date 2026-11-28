@@ -3,8 +3,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import fs from "fs";
-import { handleSMSInput, getSession, saveSession } from "./src/lib/smsBot";
-import { handleMetaInputWithMedia, sendMetaOutboundMessage, sendWhatsAppReadAndTyping, notifyRideStatusToMeta, notifyVendorNewOrderToWhatsApp, notifyCustomerOrderStatusToMeta, notifyMongikePaymentPaidToWhatsApp, notifyPartnerApprovedToWhatsApp, notifyDriversNewJobToWhatsApp, notifyFundisNewJobToWhatsApp, processDueScheduledBookings, sendWhatsAppPromoBroadcast, generateVisualReceiptQrBuffer, clearMetaHumanHandoverState, extractMetaWebhookMessages, claimMetaWebhookMessage, enqueueMetaSenderTask, lookupCustomerAllTrackables, recordInboundMetaPhoneNumberId, getMetaWelcomeSettings, saveMetaWelcomeSettings, syncMetaConversationalAutomation, getMetaConversationalAutomationStatus, listMetaCustomersForAdmin, setMetaCustomerBlockedState, deleteMetaCustomerCompletely, processAbandonedSessionsRecovery, listSosAlerts, resolveSosAlert, getMetaTemplateSettings, saveMetaTemplateSettings } from "./src/lib/metaBot";
+import { handleSMSInput, getSession, saveSession } from "./api/_lib/smsBot";
+import { handleMetaInputWithMedia, sendMetaOutboundMessage, sendWhatsAppReadAndTyping, notifyRideStatusToMeta, notifyVendorNewOrderToWhatsApp, notifyCustomerOrderStatusToMeta, notifyMongikePaymentPaidToWhatsApp, notifyPartnerApprovedToWhatsApp, notifyDriversNewJobToWhatsApp, notifyFundisNewJobToWhatsApp, processDueScheduledBookings, sendWhatsAppPromoBroadcast, generateVisualReceiptQrBuffer, clearMetaHumanHandoverState, extractMetaWebhookMessages, claimMetaWebhookMessage, enqueueMetaSenderTask, lookupCustomerAllTrackables, recordInboundMetaPhoneNumberId, getMetaWelcomeSettings, saveMetaWelcomeSettings, syncMetaConversationalAutomation, getMetaConversationalAutomationStatus, listMetaCustomersForAdmin, setMetaCustomerBlockedState, deleteMetaCustomerCompletely, processAbandonedSessionsRecovery, listSosAlerts, resolveSosAlert, getMetaTemplateSettings, saveMetaTemplateSettings } from "./api/_lib/metaBot";
 import { getFirestoreDb, subscribeCollectionChanges } from "./api/_lib/getFirestoreDb";
 import { getHistory, addMessageToHistory, clearHistory } from "./api/_lib/historyStore";
 import { initiateMongikePayment, isMongikeLiveConfigured, MONGIKE_TANZANIA_MOMO_ENDPOINT, PAPO_LIPA_NAMBA, processMongikeWebhook, confirmManualOrderPayment } from "./api/_lib/mongike";
@@ -171,7 +171,7 @@ async function startServer() {
       const replyMessage = await handleSMSInput(fromPhone, textBody, dbAdmin, vendorId);
 
       // 2. Send the reply back to the user via Africa's Talking
-      const { sendAfricaTalkingSMS } = await import("./src/lib/smsBot.js");
+      const { sendAfricaTalkingSMS } = await import("./api/_lib/smsBot.js");
       const result = await sendAfricaTalkingSMS(fromPhone, replyMessage, dbAdmin, vendorId);
 
       if (result.success) {
@@ -921,8 +921,8 @@ async function startServer() {
   app.post("/api/meta/flows/data", async (req: any, res) => {
     try {
       const sig = String(req.headers["x-hub-signature-256"] || "");
-      const hasSecret = Boolean(String(process.env.META_APP_SECRET || "").trim());
-      if (hasSecret && sig && req.rawBody && !verifyMetaXHubSignature(req.rawBody, sig)) {
+      const appSecret = String(process.env.META_APP_SECRET || "").trim();
+      if (appSecret && sig && req.rawBody && !verifyMetaXHubSignature(req.rawBody, sig, appSecret)) {
         return res.status(432).json({ error: "Invalid X-Hub-Signature-256" });
       }
       const result = await handleWhatsAppFlowDataExchange(dbAdmin, req.body || {});

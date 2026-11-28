@@ -194,8 +194,8 @@ export async function processPapoPayWhatsAppCheckout(
       const pinCheck = verifyTransactionPinRecord(payerUser.data, cleanPin);
       if (!pinCheck.ok) {
         return {
-          statusCode: 401,
-          payload: { ok: false, error: pinCheck.error || 'PIN ya PapoPay uliyoingiza si sahihi.' },
+          statusCode: pinCheck.code === 'LOCKED' ? 429 : 401,
+          payload: { ok: false, error: pinCheck.reason || 'PIN ya PapoPay uliyoingiza si sahihi.' },
         };
       }
     }
