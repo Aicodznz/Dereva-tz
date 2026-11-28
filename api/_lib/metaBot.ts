@@ -6886,6 +6886,25 @@ async function processMetaInputCore(
     }
   }
 
+  if (cleanInput.startsWith('__WA_CONTACT__:')) {
+    const rawContact = cleanInput.slice('__WA_CONTACT__:'.length);
+    const [rawPhone, rawName] = rawContact.split('|');
+    const cleanContactPhone = String(rawPhone || '').trim();
+    const cleanContactName = String(rawName || '').trim();
+    if (cleanContactPhone.replace(/\D/g, '').length >= 9) {
+      session.details.welcomedFirstOpen = true;
+      session.service = 'papopay';
+      session.step = 'PAPOPAY_TRANSFER_TARGET';
+      if (cleanContactName) {
+        session.details.sharedContactName = cleanContactName;
+      }
+      cleanInput = cleanContactPhone;
+      cleanedLower = cleanContactPhone.toLowerCase();
+    } else {
+      return `⚠️ Kadi ya mawasiliano iliyotumwa haina namba sahihi ya simu. Tuma Contact nyingine, *@username*, au *Wallet ID*.`;
+    }
+  }
+
   // --- 0V. VENDOR WHATSAPP ORDER ACCEPT / REJECT HANDLER ---
   const vendorDecisionReply = await handleVendorWhatsAppOrderDecision(senderId, cleanInput, channel, dbAdmin, session);
   if (vendorDecisionReply) {
@@ -12629,7 +12648,7 @@ async function routeToServiceFlow(
       await saveMetaSession(session, dbAdmin);
       return (
         `💸 *Tuma Pesa kwa Mtumiaji wa PapoPay*\n\n` +
-        `Andika *@username* ya mpokeaji (mfano: *@amourrashid*), *Wallet ID* (mfano: *PP4225358*), au *namba ya simu* (mfano: *0712345678*):\n\n` +
+        `Andika *@username* ya mpokeaji (mfano: *@amourrashid*), *Wallet ID* (mfano: *PP4225358*), au *tuma Contact Card (📎 → Contact)* — au andika namba yake ya simu:\n\n` +
         `_Au bonyeza *🏦 Kwenda Benki* kutuma kwenda CRDB/NMB/NBC, au *👥 Namba Nyingi* kulipa hadi watu 20 kwa pamoja!_`
       );
     };
@@ -13037,9 +13056,18 @@ async function routeToServiceFlow(
         // If user entered a valid phone number not yet registered on PapoPay, allow mobile-network send preview
         if (!compact.startsWith('@') && !/^PP/i.test(compact) && digitCount >= 9 && /^\+?\d[\d\s-]{7,}$/.test(targetRaw)) {
           const fallbackRec = await resolveP2PRecipient(dbAdmin, targetRaw);
-          const netLabel = fallbackRec.phone ? formatMobileNetworkDisplay(fallbackRec.phone) : '';
+          const sharedName = String(session.details?.sharedContactName || '').trim();
+          delete session.details?.sharedContactName;
+          const resolvedPhone = fallbackRec.phone || targetRaw;
+          const displayTargetName =
+            sharedName && (!fallbackRec.displayName || /^[\d+\s-]+$/.test(fallbackRec.displayName))
+              ? sharedName
+              : fallbackRec.displayName;
+          const netLabel = resolvedPhone ? formatMobileNetworkDisplay(resolvedPhone) : '';
           session.details.transferTarget = {
             ...fallbackRec,
+            phone: resolvedPhone,
+            displayName: displayTargetName,
             found: false,
             username: null,
             maskedWalletId: null,
@@ -13049,7 +13077,7 @@ async function routeToServiceFlow(
           session.step = 'PAPOPAY_TRANSFER_AMOUNT';
           await saveMetaSession(session, dbAdmin);
           return (
-            `👤 Mpokeaji wa Simu: *${fallbackRec.displayName}* (${fallbackRec.phone}${netLabel ? ` • ${netLabel}` : ''})\n` +
+            `👤 Mpokeaji wa Simu: *${displayTargetName}* (${resolvedPhone}${netLabel ? ` • ${netLabel}` : ''})\n` +
             `_Kumbuka: Namba hii haina akaunti ya PapoPay bado — utaweza kutuma kwenda ${netLabel || 'mtandao wa simu'}._\n\n` +
             `💰 Andika *kiasi cha TZS* unachotuma (Mfano: *10000*):`
           );
@@ -17615,6 +17643,20 @@ export function extractMetaWebhookMessages(body: any): ExtractedMetaWebhookMessa
               })),
             };
             mediaOrOrderText = `__WA_CATALOG_ORDER__:${JSON.stringify(catalogOrder)}`;
+          } else if (Array.isArray(message?.contacts) && message.contacts.length > 0) {
+            const firstContact = message.contacts[0] || {};
+            const phoneEntry = Array.isArray(firstContact.phones) ? firstContact.phones[0] : null;
+            const sharedPhone = String(phoneEntry?.wa_id || phoneEntry?.phone || '').trim();
+            const sharedName = String(
+              firstContact?.name?.formatted_name ||
+                [firstContact?.name?.first_name, firstContact?.name?.last_name].filter(Boolean).join(' ') ||
+                ''
+            )
+              .replace(/\|/g, ' ')
+              .trim();
+            if (sharedPhone) {
+              mediaOrOrderText = `__WA_CONTACT__:${sharedPhone}|${sharedName}`;
+            }
           }
 
           const rawTextOrInteractive = String(
