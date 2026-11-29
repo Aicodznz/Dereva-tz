@@ -22,10 +22,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(405).json({ message: 'Method Not Allowed' });
     }
 
-    const { senderId, message, channel, audioBase64, imageBase64, mimeType, caption, catalogOrder } = req.body || {};
+    const { senderId, message, channel, audioBase64, imageBase64, videoBase64, mimeType, caption, catalogOrder } = req.body || {};
     const effectiveMessage =
       message ||
       (audioBase64 ? '__WA_VOICE_NOTE__' : '') ||
+      (videoBase64 ? (caption ? `__WA_VIDEO__:${caption}` : '__WA_VIDEO__') : '') ||
       (imageBase64 ? (caption ? `__WA_IMAGE__:${caption}` : '__WA_IMAGE__') : '') ||
       (catalogOrder ? `__WA_CATALOG_ORDER__:${JSON.stringify(catalogOrder)}` : '');
 
@@ -39,7 +40,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       effectiveMessage,
       channel,
       dbAdmin,
-      { audioBase64, imageBase64, mimeType, caption, catalogOrder }
+      { audioBase64, imageBase64, videoBase64, mimeType, caption, catalogOrder }
     );
 
     addMessageToHistory(channel, senderId, effectiveMessage, reply);

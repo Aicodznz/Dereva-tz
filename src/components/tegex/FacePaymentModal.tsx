@@ -33,9 +33,26 @@ import { toast } from 'sonner';
 interface FacePaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (receiptData: { txId: string; method: string; amount: number; time: string; faceScore: number }) => void;
+  onSuccess: (receiptData: {
+    txId: string;
+    method: string;
+    amount: number;
+    time: string;
+    faceScore: number;
+    matchedCustomer?: {
+      id: string;
+      name: string;
+      phone: string;
+      faceEmbeddingId?: string;
+    };
+  }) => void;
   amount: number;
   recipientName?: string;
+  recipientPhone?: string;
+  refCode?: string;
+  orderId?: string;
+  whatsappPhone?: string;
+  initialPhone?: string;
   serviceTitle?: string;
   payerName?: string;
   isRegistered?: boolean;
@@ -59,7 +76,9 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
   amount,
   recipientName = 'PapoPay Merchant',
   serviceTitle = 'Malipo ya Papo Hapo',
-  payerName = 'Baraka Juma',
+  payerName = 'Mteja wa PapoPay',
+  initialPhone = '',
+  whatsappPhone = '',
   isRegistered = true
 }) => {
   const [phase, setPhase] = useState<LivenessPhase>('initializing');
@@ -262,7 +281,13 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
           method: `Face Payment (${verifiedCustomer.name})`,
           amount,
           time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-          faceScore: finalScore
+          faceScore: finalScore,
+          matchedCustomer: {
+            id: verifiedCustomer.id,
+            name: verifiedCustomer.name,
+            phone: verifiedCustomer.phone,
+            faceEmbeddingId: verifiedCustomer.faceEmbeddingId
+          }
         });
         onClose();
       }, 1450);
@@ -298,10 +323,22 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
     try {
       if (mediaStreamRef.current) stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
-        audio: false
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
+          audio: false
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: false
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      }
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -318,7 +355,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       );
       enrolledPoolRef.current = enrolled;
 
-      if (!isRegisteredUser || enrolled.length === 0) {
+      if (enrolled.length === 0) {
         const tUnreg = setTimeout(() => triggerUnregisteredFaceTest(), 1200);
         timersRef.current.push(tUnreg);
         return;
@@ -590,7 +627,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                 videoRef={videoRef}
                 onFaceTracked={handleFaceTracked}
                 phase={phase}
-                isUnregistered={!isRegisteredUser || phase === 'unregistered'}
+                isUnregistered={phase === 'unregistered'}
                 hudMode={hudMode}
                 faceConfidence={faceConfidence}
                 blinkCount={blinkCount}
@@ -810,7 +847,8 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         <FaceRegistrationModal
           isOpen={isEnrollModalOpen}
           onClose={() => setIsEnrollModalOpen(false)}
-          initialName={payerName}
+          initialName={payerName !== 'Mteja wa PapoPay' ? payerName : ''}
+          initialPhone={initialPhone || whatsappPhone}
           onSuccess={(registeredData) => {
             setIsRegisteredUser(true);
             toast.success(`Uso wa ${registeredData.name} umesajiliwa kikamilifu! Sasa unaweza kulipa.`);

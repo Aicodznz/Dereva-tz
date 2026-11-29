@@ -11,6 +11,7 @@ import { initiateMongikePayment, isMongikeLiveConfigured, MONGIKE_TANZANIA_MOMO_
 import { getDaliPayConfig, getPublicWebhookCallbackUrl, processDaliPayWebhook, verifyDaliPaySignature } from "./api/_lib/dalipay";
 import { verifyAdminRequest } from "./api/_lib/adminAuth";
 import { processPapoPayWhatsAppCheckout } from "./api/_lib/papopayWhatsAppCheckout";
+import { processWhatsAppFaceCheckoutFromWeb } from "./api/_lib/whatsappFacePay";
 import { findOrEnsureWalletUser, getPapoWalletSummaryAndStatement } from "./api/_lib/papoWalletSettlement";
 import { verifyUserBearerToken } from "./api/_lib/userAuth";
 import {
@@ -453,14 +454,15 @@ async function startServer() {
 
   // Meta Omni-Channel Simulator endpoint for front-end testing
   app.post("/api/meta/simulate", async (req, res) => {
-    const { senderId, message, channel, audioBase64, imageBase64, mimeType, caption, catalogOrder } = req.body || {};
+    const { senderId, message, channel, audioBase64, imageBase64, videoBase64, mimeType, caption, catalogOrder } = req.body || {};
     const effectiveMessage =
       message ||
       (audioBase64 ? "__WA_VOICE_NOTE__" : "") ||
+      (videoBase64 ? (caption ? `__WA_VIDEO__:${caption}` : "__WA_VIDEO__") : "") ||
       (imageBase64 ? (caption ? `__WA_IMAGE__:${caption}` : "__WA_IMAGE__") : "") ||
       (catalogOrder ? `__WA_CATALOG_ORDER__:${JSON.stringify(catalogOrder)}` : "");
     if (!senderId || !effectiveMessage || !channel) {
-      return res.status(400).json({ error: "senderId, channel, and message (or audio/image/catalog payload) are required parameters." });
+      return res.status(400).json({ error: "senderId, channel, and message (or audio/image/video/catalog payload) are required parameters." });
     }
     
     console.log(`[Meta Simulator] Received simulated message from ${channel}:${senderId}: "${effectiveMessage}"`);
@@ -471,7 +473,7 @@ async function startServer() {
         effectiveMessage,
         channel,
         dbAdmin,
-        { audioBase64, imageBase64, mimeType, caption, catalogOrder }
+        { audioBase64, imageBase64, videoBase64, mimeType, caption, catalogOrder }
       );
       
       recordMetaChatInMemory(channel, senderId, effectiveMessage, reply);
@@ -1519,6 +1521,26 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     } catch (err: any) {
       console.error("[PapoPay WhatsApp Checkout] Error:", err);
       return res.status(500).json({ ok: false, error: "Hitilafu ya mfumo wakati wa kuchakata malipo." });
+    }
+  });
+
+  // PapoPay Biometric Face Payment Settlement (triggered from WhatsApp 1-tap Face Pay link or /pay?mode=face)
+  app.post("/api/payments/papopay-face-checkout", async (req, res) => {
+    try {
+      const { statusCode, payload } = await processWhatsAppFaceCheckoutFromWeb(
+        dbAdmin,
+        req.body || {},
+        async (recipientDigits, text) =>
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: recipientDigits,
+            text,
+          })
+      );
+      return res.status(statusCode).json(payload);
+    } catch (err: any) {
+      console.error("[PapoPay Face Checkout] Error:", err);
+      return res.status(500).json({ ok: false, error: "Hitilafu ya mfumo wakati wa kukamilisha malipo ya uso." });
     }
   });
 

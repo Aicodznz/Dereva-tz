@@ -490,10 +490,42 @@ export default function PapoPayHome() {
     const titleParam = (searchParams.get('title') || '').trim();
     const purposeParam = (searchParams.get('purpose') || '').trim();
     const modeParam = (searchParams.get('mode') || '').trim();
+    const facePayParam = searchParams.get('facePay') === '1' || modeParam === 'face';
+    const registerFaceParam = searchParams.get('registerFace') === '1';
+    const waPhoneParam = (searchParams.get('whatsappPhone') || searchParams.get('phone') || '').trim();
 
     let cancelled = false;
 
-    if (
+    if (waPhoneParam && !expressBuyerPhone) {
+      setExpressBuyerPhone(waPhoneParam);
+    }
+
+    if (registerFaceParam) {
+      setWhatsappFaceMeta((prev) => ({
+        ...prev,
+        whatsappPhone: waPhoneParam || prev.whatsappPhone,
+      }));
+      setIsFaceRegisterModalOpen(true);
+    } else if (facePayParam) {
+      const targetAmt = Number.isFinite(amountRaw) && amountRaw >= 100 ? Math.round(amountRaw) : 5000;
+      const targetName = nameParam || toParam || 'PapoPay Merchant';
+      const targetRef = refParam || `PPF-${Math.floor(100000 + Math.random() * 899999)}`;
+      setWhatsappFaceMeta({
+        active: true,
+        recipientPhone: toParam,
+        refCode: targetRef,
+        orderId: orderIdParam,
+        purpose: purposeParam || 'pay_vendor',
+        whatsappPhone: waPhoneParam,
+      });
+      setFacePayTarget({
+        amount: targetAmt,
+        recipient: targetName,
+        service: titleParam || `Malipo kwenda ${targetName}`,
+      });
+      setExpressCheckoutOpen(false);
+      setIsFacePayModalOpen(true);
+    } else if (
       Number.isFinite(amountRaw) &&
       amountRaw >= 100 &&
       (toParam || nameParam || refParam || modeParam === 'whatsapp')
@@ -519,6 +551,24 @@ export default function PapoPayHome() {
         .then((data) => {
           if (cancelled || !data?.ok || !data?.link) return;
           const link = data.link;
+          if (facePayParam && link.status !== 'paid') {
+            setWhatsappFaceMeta({
+              active: true,
+              recipientPhone: link.merchantPhone || toParam || '',
+              refCode: link.refCode || refParam,
+              orderId: link.orderId || orderIdParam || '',
+              purpose: link.purpose || purposeParam || 'payment_request',
+              whatsappPhone: waPhoneParam,
+            });
+            setFacePayTarget({
+              amount: Number(link.amount || amountRaw || 5000),
+              recipient: link.merchantName || nameParam || 'PapoPay Merchant',
+              service: link.title || titleParam || 'Malipo ya PapoPay',
+            });
+            setExpressCheckoutOpen(false);
+            setIsFacePayModalOpen(true);
+            return;
+          }
           setExpressAmount(Number(link.amount || amountRaw || 0));
           setExpressRecipientPhone(link.merchantPhone || toParam || '');
           setExpressRecipientName(link.merchantName || nameParam || 'PapoPay Merchant');
@@ -528,6 +578,7 @@ export default function PapoPayHome() {
           setExpressPurpose(link.purpose || purposeParam || 'payment_request');
           setExpressError('');
           if (link.status === 'paid') {
+            setIsFacePayModalOpen(false);
             setExpressReceipt({
               referenceId: link.refCode || refParam,
               amount: Number(link.amount || 0),
@@ -741,6 +792,21 @@ export default function PapoPayHome() {
     recipient: 'Papo Hapo Ocean View Grill',
     service: 'Meza No. 04 - Chakula'
   });
+  const [whatsappFaceMeta, setWhatsappFaceMeta] = useState<{
+    active: boolean;
+    recipientPhone: string;
+    refCode: string;
+    orderId: string;
+    purpose: string;
+    whatsappPhone: string;
+  }>({
+    active: false,
+    recipientPhone: '',
+    refCode: '',
+    orderId: '',
+    purpose: 'pay_vendor',
+    whatsappPhone: '',
+  });
 
   const speakVoicePrompt = (text: string) => {
     if (typeof window === 'undefined') return;
@@ -756,13 +822,15 @@ export default function PapoPayHome() {
   };
 
   const handleTriggerFacePayment = (target: { amount: number; recipient: string; service: string }) => {
+    setWhatsappFaceMeta({
+      active: false,
+      recipientPhone: '',
+      refCode: '',
+      orderId: '',
+      purpose: 'pay_vendor',
+      whatsappPhone: profile?.phoneNumber || profile?.phone || '',
+    });
     setFacePayTarget(target);
-    if (!isFaceRegistered) {
-      speakVoicePrompt("Uso wako haujasajiliwa kwenye PapoPay. Tafadhali jisajili uso wako kwanza.");
-      toast.error("Uso haujasajiliwa! Tafadhali sajili uso wako kwenye PapoPay kwanza ili kulipa.", { icon: '⚠️' });
-      setIsFaceRegisterModalOpen(true);
-      return;
-    }
     setIsFacePayModalOpen(true);
   };
   const [isNfcPayingRestaurant, setIsNfcPayingRestaurant] = useState(false);
@@ -5448,6 +5516,32 @@ export default function PapoPayHome() {
                           : `Tuma Push ya TZS ${expressAmount.toLocaleString()}`}
                       </span>
                     </button>
+
+                    <button
+                      type="button"
+                      disabled={expressSubmitting}
+                      onClick={() => {
+                        setWhatsappFaceMeta({
+                          active: true,
+                          recipientPhone: expressRecipientPhone,
+                          refCode: expressRef,
+                          orderId: expressOrderId,
+                          purpose: expressPurpose || 'pay_vendor',
+                          whatsappPhone: expressBuyerPhone,
+                        });
+                        setFacePayTarget({
+                          amount: expressAmount,
+                          recipient: expressRecipientName,
+                          service: expressTitle || `Malipo #${expressRef}`,
+                        });
+                        setExpressCheckoutOpen(false);
+                        setIsFacePayModalOpen(true);
+                      }}
+                      className="w-full min-h-[48px] py-3 rounded-2xl bg-cyan-600 hover:bg-cyan-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-colors"
+                    >
+                      <ScanFace className="w-4 h-4" />
+                      <span>Lipa kwa Uso (Face Pay + Anti-Spoof)</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -5597,14 +5691,72 @@ export default function PapoPayHome() {
         isOpen={isFacePayModalOpen}
         amount={facePayTarget.amount}
         recipientName={facePayTarget.recipient}
+        recipientPhone={whatsappFaceMeta.recipientPhone}
+        refCode={whatsappFaceMeta.refCode}
+        orderId={whatsappFaceMeta.orderId}
+        whatsappPhone={whatsappFaceMeta.whatsappPhone}
+        initialPhone={whatsappFaceMeta.whatsappPhone || profile?.phoneNumber || profile?.phone || expressBuyerPhone}
+        payerName={profile?.displayName || (profile as any)?.name || 'Mteja wa PapoPay'}
         serviceTitle={facePayTarget.service}
         isRegistered={isFaceRegistered}
         onClose={() => setIsFacePayModalOpen(false)}
-        onSuccess={(receipt) => {
+        onSuccess={async (receipt) => {
           setIsFacePayModalOpen(false);
           const val = receipt.amount;
-          setBalanceTZS(prev => Math.max(0, prev - val));
-          
+          let finalRefCode = whatsappFaceMeta.refCode || receipt.txId;
+          let settledRemotely = false;
+
+          if (whatsappFaceMeta.active || receipt.matchedCustomer?.phone || receipt.matchedCustomer?.id) {
+            try {
+              const resp = await fetch('/api/payments/papopay-face-checkout', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  amount: val,
+                  payerPhone:
+                    receipt.matchedCustomer?.phone ||
+                    whatsappFaceMeta.whatsappPhone ||
+                    expressBuyerPhone ||
+                    profile?.phoneNumber ||
+                    '',
+                  payerUid: receipt.matchedCustomer?.id || profile?.uid || '',
+                  payerName: receipt.matchedCustomer?.name || profile?.displayName || '',
+                  recipientName: facePayTarget.recipient,
+                  recipientPhone: whatsappFaceMeta.recipientPhone,
+                  title: facePayTarget.service,
+                  purpose: whatsappFaceMeta.purpose || 'pay_vendor',
+                  orderId: whatsappFaceMeta.orderId,
+                  referenceId: finalRefCode,
+                  faceScore: receipt.faceScore,
+                  whatsappPhone: whatsappFaceMeta.whatsappPhone || receipt.matchedCustomer?.phone || '',
+                }),
+              });
+              const data = await resp.json().catch(() => ({}));
+              if (resp.ok && data?.ok) {
+                settledRemotely = true;
+                finalRefCode = data.referenceId || finalRefCode;
+                if (typeof data.newBalance === 'number') {
+                  setBalanceTZS(data.newBalance);
+                } else {
+                  setBalanceTZS((prev) => Math.max(0, prev - val));
+                }
+                toast.success('Malipo ya Face Pay yamekamilika & risiti imetumwa WhatsApp!');
+              } else if (whatsappFaceMeta.active || resp.status === 402) {
+                toast.error(data?.error || 'Imeshindikana kukamilisha malipo ya PapoWallet.');
+                return;
+              }
+            } catch {
+              if (whatsappFaceMeta.active) {
+                toast.error('Hitilafu ya mtandao wakati wa kukamilisha malipo.');
+                return;
+              }
+            }
+          }
+
+          if (!settledRemotely) {
+            setBalanceTZS((prev) => Math.max(0, prev - val));
+          }
+
           const newTx: TransactionItem = {
             id: `tx_${Date.now()}`,
             title: `Malipo ya Uso (Face Pay) - ${facePayTarget.recipient}`,
@@ -5614,7 +5766,7 @@ export default function PapoPayHome() {
             category: 'merchant',
             date: 'Leo',
             time: receipt.time,
-            refCode: `TRX: ${receipt.txId}`,
+            refCode: `TRX: ${finalRefCode}`,
             status: 'completed'
           };
 
@@ -5675,8 +5827,8 @@ export default function PapoPayHome() {
       <FaceRegistrationModal
         isOpen={isFaceRegisterModalOpen}
         onClose={() => setIsFaceRegisterModalOpen(false)}
-        initialName={profile?.displayName || (profile as any)?.name || 'Baraka Juma'}
-        initialPhone={profile?.phoneNumber || '0754 123 456'}
+        initialName={profile?.displayName || (profile as any)?.name || ''}
+        initialPhone={whatsappFaceMeta.whatsappPhone || profile?.phoneNumber || profile?.phone || expressBuyerPhone || ''}
         onSuccess={(regData) => {
           setIsFaceRegistered(true);
           toast.success(`Uso wa ${regData.name} umesajiliwa kikamilifu! Sasa unaweza kulipa kwa uso.`);

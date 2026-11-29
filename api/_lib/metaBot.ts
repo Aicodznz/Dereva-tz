@@ -90,6 +90,15 @@ import {
   PAPO_RIDE_ESTIMATES,
 } from './whatsappFlows.js';
 import { renderPapoPayVisualReceiptDataUrl } from './papoPngRenderer.js';
+import {
+  findWhatsAppFaceProfile,
+  getChallengePromptSw,
+  normalizeTzPhoneServer,
+  pickRandomFaceChallenge,
+  saveWhatsAppFaceEnrollment,
+  verifyWhatsAppFaceMedia,
+  type FaceChallengeKind,
+} from './whatsappFacePay.js';
 export {
   notifyPartnerApprovedToWhatsApp,
   notifyDriversNewJobToWhatsApp,
@@ -196,6 +205,11 @@ export interface MetaSession {
     | 'PAPOPAY_LINK_TITLE'
     | 'PAPOPAY_LINK_AMOUNT'
     | 'PAPOPAY_WAIT_PUSH'
+    | 'PAPOPAY_FACE_MENU'
+    | 'PAPOPAY_FACE_ENROLL_SELFIE'
+    | 'PAPOPAY_FACE_PAY_TARGET'
+    | 'PAPOPAY_FACE_PAY_AMOUNT'
+    | 'PAPOPAY_FACE_PAY_SELFIE'
     | 'MED_CLINIC_MODE'
     | 'MED_CLINIC_SLOT'
     | 'MED_CLINIC_PHONE'
@@ -501,6 +515,7 @@ export interface MetaExtraInputPayload {
   mediaAttachment?: ExtractedMetaWebhookMessage['mediaAttachment'];
   audioBase64?: string;
   imageBase64?: string;
+  videoBase64?: string;
   mimeType?: string;
   caption?: string;
   catalogOrder?: ExtractedMetaWebhookMessage['catalogOrder'];
@@ -531,6 +546,7 @@ export interface MetaCustomerProfile {
 // In-memory fallbacks
 const metaSessions = new Map<string, MetaSession>();
 const metaCustomers = new Map<string, MetaCustomerProfile>();
+const pendingWhatsAppFaceMedia = new Map<string, { base64Data: string; mimeType: string; ts: number }>();
 
 // Lazy initialization of GoogleGenAI to prevent startup crash if GEMINI_API_KEY is not defined
 let aiClient: any = null;
@@ -5049,6 +5065,7 @@ export function buildWhatsAppInteractive(
               { id: '9', title: isEn ? '🎓 Student & Virtual Card' : '🎓 Kadi Mwanafunzi & Card', description: isEn ? 'Top up NFC or freeze card' : 'Kadi ya shule & Virtual Mastercard' },
               { id: '10', title: isEn ? '🤝 Split Bill / Fare' : '🤝 Gawana Bili / Nauli', description: isEn ? 'Split & send WhatsApp links' : 'Gawa bili na tuma WhatsApp' },
               { id: '11', title: isEn ? '🔗 Create Pay Link' : '🔗 Tengeneza Link Malipo', description: isEn ? 'WhatsApp Review & Pay card' : 'Kadi ya kudai malipo WhatsApp' },
+              { id: '13', title: isEn ? '😎 Face Pay & Enroll' : '😎 Lipa & Sajili Uso', description: isEn ? 'Selfie / 3D Camera + Anti-Spoof' : 'Selfie WhatsApp / Kamera 3D' },
             ],
           },
         ],
@@ -5336,6 +5353,7 @@ export function buildWhatsAppInteractive(
           {
             title: isEn ? 'Payment Options' : 'Njia za Malipo',
             rows: [
+              { id: '5', title: isEn ? '😎 Face Pay (Anti-Spoof)' : '😎 Lipa kwa Uso (Face Pay)', description: isEn ? 'Selfie challenge or 3D camera' : 'Selfie WhatsApp au Kamera ya 3D' },
               { id: '4', title: `🏪 Lipa Namba ${PAPO_LIPA_NAMBA}`, description: `${PAPO_LIPA_NAMBA_NAME} (Admin Confirm)` },
               { id: '1', title: '📱 Simu (Mongike Push)', description: 'M-Pesa / Mixx by Yas / Airtel' },
               { id: '2', title: '💰 PapoWallet Salio', description: 'Lipa papo hapo +5% PapoPoints' },
@@ -5343,6 +5361,50 @@ export function buildWhatsAppInteractive(
             ],
           },
         ],
+      },
+    });
+  }
+
+  if (session?.step === 'PAPOPAY_FACE_MENU') {
+    return sanitizeWhatsAppInteractivePayload({
+      type: 'button',
+      body: { text: rawStripped },
+      action: {
+        buttons: [
+          { type: 'reply', reply: { id: 'CMD:WA_FACE_PAY_START', title: isEn ? '😎 Pay by Face' : '😎 Lipa kwa Uso' } },
+          { type: 'reply', reply: { id: 'CMD:WA_FACE_ENROLL_START', title: isEn ? '📸 Enroll Face' : '📸 Sajili Uso Hapa' } },
+          { type: 'reply', reply: { id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' } },
+        ],
+      },
+    });
+  }
+
+  if (session?.step === 'PAPOPAY_FACE_PAY_SELFIE' && session?.details?.facePayCameraUrl) {
+    return sanitizeWhatsAppInteractivePayload({
+      type: 'cta_url',
+      body: { text: rawStripped },
+      footer: { text: 'Au tuma Selfie / Video fupi hapa hapa WhatsApp' },
+      action: {
+        name: 'cta_url',
+        parameters: {
+          display_text: isEn ? '😎 Open 3D Face Pay' : '😎 Fungua Kamera 3D',
+          url: String(session.details.facePayCameraUrl),
+        },
+      },
+    });
+  }
+
+  if (session?.step === 'PAPOPAY_FACE_ENROLL_SELFIE' && session?.details?.faceEnrollCameraUrl) {
+    return sanitizeWhatsAppInteractivePayload({
+      type: 'cta_url',
+      body: { text: rawStripped },
+      footer: { text: 'Au piga Selfie moja hapa hapa WhatsApp' },
+      action: {
+        name: 'cta_url',
+        parameters: {
+          display_text: isEn ? '📸 Enroll via 3D Camera' : '📸 Sajili Kamera 3D',
+          url: String(session.details.faceEnrollCameraUrl),
+        },
       },
     });
   }
@@ -6197,21 +6259,27 @@ export async function handleMetaInputWithMedia(
         : `🎙️ *Ujumbe wa Sauti:* _"${transcript}"_\n\n`;
   }
 
-  // 3. Handle Image / Document (__WA_IMAGE__ or imageBase64) via Gemini 4 Hydrogen Multimodal
+  // 3. Handle Image / Video / Document (__WA_IMAGE__ / __WA_VIDEO__ or imageBase64) via Gemini 4 Hydrogen Multimodal
   const isImagePayload =
     effectiveInput.startsWith('__WA_IMAGE__') ||
+    effectiveInput.startsWith('__WA_VIDEO__') ||
     effectiveInput.startsWith('__WA_DOCUMENT__') ||
     extra?.mediaAttachment?.kind === 'image' ||
+    extra?.mediaAttachment?.kind === 'video' ||
     extra?.mediaAttachment?.kind === 'document' ||
-    Boolean(extra?.imageBase64);
+    Boolean(extra?.imageBase64) ||
+    Boolean(extra?.videoBase64);
 
   if (isImagePayload) {
     const caption =
       extra?.caption ||
       extra?.mediaAttachment?.caption ||
       (effectiveInput.includes(':') ? effectiveInput.split(':').slice(1).join(':').trim() : '');
-    let base64Data = extra?.imageBase64 || '';
-    let mimeType = extra?.mimeType || extra?.mediaAttachment?.mimeType || 'image/jpeg';
+    let base64Data = extra?.imageBase64 || extra?.videoBase64 || '';
+    let mimeType =
+      extra?.mimeType ||
+      extra?.mediaAttachment?.mimeType ||
+      (extra?.videoBase64 || extra?.mediaAttachment?.kind === 'video' ? 'video/mp4' : 'image/jpeg');
     if (!base64Data && extra?.mediaAttachment?.mediaId) {
       const downloaded = await downloadWhatsAppMediaAsBase64(extra.mediaAttachment.mediaId, mimeType);
       if (downloaded) {
@@ -6220,8 +6288,23 @@ export async function handleMetaInputWithMedia(
       }
     }
 
-    // Intercept photo uploads during Partner Product Add, Driver License/NIDA Onboarding, or Delivery Proof-of-Delivery (POD)
+    // Intercept Face Pay & Face Registration selfies/videos on WhatsApp
     if (
+      initialSession.step === 'PAPOPAY_FACE_PAY_SELFIE' ||
+      initialSession.step === 'PAPOPAY_FACE_ENROLL_SELFIE'
+    ) {
+      const mediaKey = `${channel}:${senderId}`;
+      if (base64Data) {
+        pendingWhatsAppFaceMedia.set(mediaKey, {
+          base64Data,
+          mimeType,
+          ts: Date.now(),
+        });
+      }
+      effectiveInput = '__WA_FACE_MEDIA__';
+    }
+    // Intercept photo uploads during Partner Product Add, Driver License/NIDA Onboarding, or Delivery Proof-of-Delivery (POD)
+    else if (
       initialSession.step === 'VENDOR_ADD_PROD_PHOTO' ||
       initialSession.step === 'DRV_REG_DOC' ||
       initialSession.step === 'DRV_POD_PHOTO'
@@ -12339,6 +12422,11 @@ async function routeToServiceFlow(
       'PAPOPAY_LINK_TITLE',
       'PAPOPAY_LINK_AMOUNT',
       'PAPOPAY_WAIT_PUSH',
+      'PAPOPAY_FACE_MENU',
+      'PAPOPAY_FACE_ENROLL_SELFIE',
+      'PAPOPAY_FACE_PAY_TARGET',
+      'PAPOPAY_FACE_PAY_AMOUNT',
+      'PAPOPAY_FACE_PAY_SELFIE',
       'COLLECTING_PHONE',
     ].includes(session.step);
 
@@ -13158,8 +13246,9 @@ async function routeToServiceFlow(
         `1. 📱 *Lipa kwa Simu (Mongike USSD Push)* — M-Pesa / Mixx by Yas / Airtel Money\n` +
         `2. 💰 *Lipa Kutoka PapoWallet* (Salio lako: *TZS ${walletBal.toLocaleString()}* • +5% Pointi)\n` +
         `3. 🧾 *Fungua Kadi ya Checkout WhatsApp (Review & Pay)*\n` +
-        `4. 🏪 *Lipa Namba ${PAPO_LIPA_NAMBA}* (*${PAPO_LIPA_NAMBA_NAME}*) — Admin Athibitishe\n\n` +
-        `Chagua kwenye menyu au andika *1*, *2*, *3* au *4*:`
+        `4. 🏪 *Lipa Namba ${PAPO_LIPA_NAMBA}* (*${PAPO_LIPA_NAMBA_NAME}*) — Admin Athibitishe\n` +
+        `5. 😎 *Lipa kwa Uso (Face Pay + Anti-Spoof)* — Selfie WhatsApp au Kamera 3D\n\n` +
+        `Chagua kwenye menyu au andika *1*, *2*, *3*, *4* au *5*:`
       );
     };
 
@@ -13353,6 +13442,107 @@ async function routeToServiceFlow(
       );
     };
 
+    const buildFaceUrl = (mode: 'facePay' | 'registerFace', extraParams?: Record<string, string>) => {
+      const pDigits = String(knownPhone || session.details.phone || (waDigitsFallback.length >= 9 ? waDigitsFallback : ''))
+        .replace(/\D/g, '');
+      const qs = new URLSearchParams();
+      qs.set(mode, '1');
+      if (pDigits.length >= 9) {
+        qs.set('phone', pDigits);
+        qs.set('whatsappPhone', pDigits);
+      }
+      if (extraParams) {
+        Object.entries(extraParams).forEach(([k, v]) => {
+          if (v) qs.set(k, v);
+        });
+      }
+      return `${publicBaseUrl}/papopay?${qs.toString()}`;
+    };
+
+    const startWhatsAppFaceChallenge = async (params: {
+      amt: number;
+      targetName: string;
+      payee: any;
+      billMeta?: any;
+    }) => {
+      const challenge = pickRandomFaceChallenge();
+      const lookupPhone = knownPhone || session.details.phone || (waDigitsFallback.length >= 9 ? `+${waDigitsFallback}` : '');
+      const profile = lookupPhone ? await findWhatsAppFaceProfile(dbAdmin, lookupPhone) : null;
+      const ppCode = `PPF-${Math.floor(100000 + Math.random() * 899999)}`;
+      const cameraUrl = buildFaceUrl('facePay', {
+        amount: String(params.amt),
+        to: String(params.payee?.phone || ''),
+        name: params.targetName,
+        ref: ppCode,
+        title: params.billMeta ? `${params.billMeta.provider} (${params.billMeta.account})` : `Malipo kwenda ${params.targetName}`,
+      });
+      session.step = 'PAPOPAY_FACE_PAY_SELFIE';
+      session.details.facePayChallenge = {
+        kind: challenge.kind,
+        promptSw: challenge.promptSw,
+        amt: params.amt,
+        targetName: params.targetName,
+        payee: params.payee,
+        billMeta: params.billMeta || null,
+        refCode: ppCode,
+      };
+      session.details.facePayCameraUrl = cameraUrl;
+      await saveMetaSession(session, dbAdmin);
+
+      if (!profile?.hasFaceEnrolled) {
+        const enrollCamUrl = buildFaceUrl('registerFace');
+        return (
+          `😎 *LIPA KWA USO (FACE PAY + ANTI-SPOOF)*\n` +
+          `💰 Kiasi: *TZS ${params.amt.toLocaleString()}/=* kwenda *${params.targetName}*\n\n` +
+          `⚠️ *Kumbuka:* Akaunti yako haina uso uliosajiliwa bado — ukipiga selfie hapa tutaangalia kama uso wako upo kwenye mfumo au kukupa chaguo la kusajili papo hapo!\n\n` +
+          `📸 *Njia 1 (Ndani ya WhatsApp):* Piga selfie sasa hivi ukifanya:\n` +
+          `👉 *${challenge.promptSw}*\n\n` +
+          `🎥 *Njia 2 (Kamera ya 3D):* Bonyeza *😎 Fungua Kamera 3D* hapa chini (au jisajili kwanza hapa: ${enrollCamUrl}).`
+        );
+      }
+
+      return (
+        `😎 *THIBITISHA MALIPO KWA USO (FACE PAY + ANTI-SPOOF)*\n` +
+        `💰 Kiasi: *TZS ${params.amt.toLocaleString()}/=* kwenda *${params.targetName}*\n` +
+        `💳 Salio lako: *TZS ${profile.walletBalance.toLocaleString()}/=*\n\n` +
+        `📸 *Njia 1 (Hapa WhatsApp):* Piga selfie ya kamera ya mbele (au video fupi) SASA HIVI ukifanya:\n` +
+        `👉 *${challenge.promptSw}*\n\n` +
+        `🛡️ _Mfumo utakagua uso wako, uhalisia (kuzuia picha za skrini/karatasi) na kulinganisha na uso wako uliosajiliwa._\n\n` +
+        `🎥 *Njia 2 (Kamera ya 3D):* Au bonyeza *😎 Fungua Kamera 3D* hapa chini.`
+      );
+    };
+
+    const openWhatsAppFaceMenu = async () => {
+      const lookupPhone = knownPhone || session.details.phone || (waDigitsFallback.length >= 9 ? `+${waDigitsFallback}` : '');
+      const profile = lookupPhone ? await findWhatsAppFaceProfile(dbAdmin, lookupPhone) : null;
+      session.step = 'PAPOPAY_FACE_MENU';
+      delete session.details.facePayCameraUrl;
+      delete session.details.faceEnrollCameraUrl;
+      await saveMetaSession(session, dbAdmin);
+
+      const camPayUrl = buildFaceUrl('facePay');
+      const camRegUrl = buildFaceUrl('registerFace');
+      if (profile?.hasFaceEnrolled) {
+        return (
+          `😎 *PAPOPAY FACE PAY & ANTI-SPOOF*\n\n` +
+          `✅ Hali ya Uso: *UMESAJILIWA* (*${profile.displayName}*)\n` +
+          `🆔 Biometric ID: *${profile.faceEmbeddingId}*\n` +
+          `💰 Salio la PapoWallet: *TZS ${profile.walletBalance.toLocaleString()}/=*\n\n` +
+          `Chagua unachotaka kufanya:\n` +
+          `• Bonyeza *😎 Lipa kwa Uso* kuanza malipo kwa selfie ya WhatsApp\n` +
+          `• Bonyeza *📸 Sajili Uso Hapa* kusasisha picha ya uso wako\n` +
+          `• Au tumia Kamera ya 3D: ${camPayUrl}`
+        );
+      }
+      return (
+        `😎 *PAPOPAY FACE PAY & USAJILI WA USO*\n\n` +
+        `⚠️ Hali ya Uso: *BADO HAJASAJILIWA*\n\n` +
+        `Sajili uso wako sasa ili ulipe dukani, kwa wakala au hapa WhatsApp bila kuandika PIN!\n\n` +
+        `1️⃣ Bonyeza *📸 Sajili Uso Hapa* na tuma selfie yako moja yenye mwanga mzuri\n` +
+        `2️⃣ Au fungua Kamera ya 3D (68-Landmark Mesh): ${camRegUrl}`
+      );
+    };
+
     const trimmedLower = input.trim().toLowerCase();
     const isPapoPayResetKeyword = /^(papopay|papo\s*pay|lipa\s*papo|wallet|pochi)$/i.test(trimmedLower);
     const allowGlobalShortcuts =
@@ -13416,6 +13606,9 @@ async function routeToServiceFlow(
         session.step = 'PAPOPAY_LINK_TITLE';
         await saveMetaSession(session, dbAdmin);
         return `🔗 *Tengeneza Kadi / Link ya Malipo*\n\n📝 Andika *maelezo ya malipo* (Mfano: *Bili ya Chakula*, *Nauli ya Safari*, au *Oda ya Viatu*):`;
+      }
+      if (/\b(face\s*pay|facepay|lipa\s*(?:kwa\s*)?uso|sajili\s*uso|usajili\s*wa\s*uso|face\s*id|tambua\s*uso)\b/i.test(trimmedLower)) {
+        return await openWhatsAppFaceMenu();
       }
 
       const parsedShortcut = buildBillMeta(input);
@@ -13482,8 +13675,9 @@ async function routeToServiceFlow(
           `4. 📲 *Lipa Dereva / Mgahawa / Duka*\n` +
           `9. 🎓 *Kadi ya Mwanafunzi (NFC) & Virtual Mastercard*\n` +
           `10. 🤝 *Gawana Bili / Nauli (Split Bill)*\n` +
-          `11. 🔗 *Tengeneza Kadi / Link ya Kudai Malipo*\n\n` +
-          `Andika namba (*1–12*, *00* Menyu Kuu) au tuma moja kwa moja (Mfano: *LUKU 10000 14285930219*):`
+          `11. 🔗 *Tengeneza Kadi / Link ya Kudai Malipo*\n` +
+          `13. 😎 *Lipa & Sajili Uso (Face Pay + Anti-Spoof)*\n\n` +
+          `Andika namba (*1–13*, *00* Menyu Kuu) au tuma moja kwa moja (Mfano: *LUKU 10000 14285930219*):`
         );
       }
     }
@@ -13561,8 +13755,351 @@ async function routeToServiceFlow(
         await saveMetaSession(session, dbAdmin);
         return `🔗 *Tengeneza Kadi / Link ya Malipo*\n\n📝 Andika *maelezo ya malipo* (Mfano: *Bili ya Chakula*, *Nauli ya Safari*, au *Oda ya Viatu*):`;
       }
+      if (choice === '13') {
+        return await openWhatsAppFaceMenu();
+      }
 
-      return `⚠️ Tafadhali chagua namba halali (*1–12* au *00* kurudi Menyu Kuu):`;
+      return `⚠️ Tafadhali chagua namba halali (*1–13* au *00* kurudi Menyu Kuu):`;
+    }
+
+    if (session.step === 'PAPOPAY_FACE_MENU') {
+      const cmd = input.trim().toUpperCase();
+      if (cmd === 'CMD:WA_FACE_ENROLL_START' || /^2$/.test(cmd) || /sajili/i.test(input)) {
+        session.step = 'PAPOPAY_FACE_ENROLL_SELFIE';
+        session.details.faceEnrollCameraUrl = buildFaceUrl('registerFace');
+        await saveMetaSession(session, dbAdmin);
+        return (
+          `📸 *USAJILI WA USO KUPITIA WHATSAPP*\n\n` +
+          `Tafadhali piga *selfie moja ya kamera ya mbele* SASA HIVI na utume hapa:\n` +
+          `• Hakikisha uko peke yako (mtu 1)\n` +
+          `• Mwanga uwe mzuri na usiwe na miwani myeusi au kofia\n` +
+          `• Usipige picha ya picha au skrini nyingine (Anti-Spoof iko macho 🛡️)\n\n` +
+          `🎥 Au bonyeza *📸 Sajili Kamera 3D* hapa chini.`
+        );
+      }
+      if (cmd === 'CMD:WA_FACE_PAY_START' || /^1$/.test(cmd) || /lipa/i.test(input)) {
+        session.step = 'PAPOPAY_FACE_PAY_TARGET';
+        await saveMetaSession(session, dbAdmin);
+        return `😎 *LIPA KWA USO (FACE PAY)*\n\nAndika *Jina au Namba ya Simu* ya duka, dereva au mtu unayemlipa (Mfano: *0712345678* au *Duka la Juma*):`;
+      }
+      return await openWhatsAppFaceMenu();
+    }
+
+    if (session.step === 'PAPOPAY_FACE_PAY_TARGET') {
+      const resolved = await resolvePayeeTarget(dbAdmin, input.trim());
+      session.details.payTarget = resolved.displayName;
+      session.details.resolvedPayee = resolved;
+      session.step = 'PAPOPAY_FACE_PAY_AMOUNT';
+      await saveMetaSession(session, dbAdmin);
+      return (
+        `✅ Mpokeaji: *${resolved.displayName}*\n\n` +
+        `💰 Andika *kiasi cha TZS* unacholipa kwa uso (Mfano: *5000* au *20000*):`
+      );
+    }
+
+    if (session.step === 'PAPOPAY_FACE_PAY_AMOUNT') {
+      const amt = parseInt(input.replace(/\D/g, ''), 10);
+      if (!amt || amt < 100) {
+        return `⚠️ Tafadhali weka kiasi sahihi kuanzia TZS 100 (Mfano: *5000*):`;
+      }
+      session.details.payAmount = amt;
+      return await startWhatsAppFaceChallenge({
+        amt,
+        targetName: session.details.payTarget || 'PapoPay Merchant',
+        payee: session.details.resolvedPayee || { displayName: 'PapoPay Merchant', phone: '' },
+        billMeta: session.details.billMeta || null,
+      });
+    }
+
+    if (session.step === 'PAPOPAY_FACE_ENROLL_SELFIE') {
+      const mediaKey = `${channel}:${senderId}`;
+      const mediaBuf = pendingWhatsAppFaceMedia.get(mediaKey);
+      pendingWhatsAppFaceMedia.delete(mediaKey);
+
+      if (input.trim().toUpperCase() === 'CMD:WA_FACE_ENROLL_START') {
+        session.details.faceEnrollCameraUrl = buildFaceUrl('registerFace');
+        await saveMetaSession(session, dbAdmin);
+        return `📸 Piga selfie ya moja kwa moja yenye mwanga mzuri na utume hapa sasa hivi (au bonyeza *📸 Sajili Kamera 3D*):`;
+      }
+
+      if (!mediaBuf?.base64Data) {
+        return `📸 Bado nasubiri picha yako ya uso (selfie). Bonyeza alama ya kamera 📷 chini, piga selfie na tuma hapa (au andika *00* kurudi Menyu):`;
+      }
+
+      const enrolPhone = knownPhone || session.details.phone || (waDigitsFallback.length >= 9 ? `+${waDigitsFallback}` : '');
+      const custName = session.details.customerName || 'Mteja wa PapoPay';
+
+      const check = await verifyWhatsAppFaceMedia({
+        dbAdmin,
+        probeBase64: mediaBuf.base64Data,
+        probeMimeType: mediaBuf.mimeType,
+        senderPhone: enrolPhone,
+        challengeKind: 'frontal_clear',
+        mode: 'enroll',
+      });
+
+      if (
+        check.status === 'no_face' ||
+        check.status === 'multiple_faces' ||
+        check.status === 'low_quality' ||
+        check.status === 'spoof_suspected' ||
+        check.status === 'ai_unavailable'
+      ) {
+        const icon = check.status === 'spoof_suspected' ? '🛡️' : '⚠️';
+        return `${icon} *${check.status === 'spoof_suspected' ? 'ANTI-SPOOFING IMESITISHA' : 'USAJILI HAUJAKAMILIKA'}*\n\n${check.messageSw}\n\n📸 Tafadhali piga selfie nyingine kwenye mwanga mzuri na utume hapa.`;
+      }
+
+      const enrolNorm = normalizeTzPhoneServer(enrolPhone);
+      if (
+        check.status === 'matched' &&
+        check.matchedCustomer &&
+        check.matchedCustomer.normalizedPhone &&
+        check.matchedCustomer.normalizedPhone !== enrolNorm
+      ) {
+        return (
+          `⚠️ *USO HUU TAYARI UMESAJILIWA!*\n\n` +
+          `Uso huu tayari unahusishwa na akaunti ya *${check.matchedCustomer.displayName}* (${check.matchedCustomer.phone}). Kila mtu anapaswa kusajili akaunti yake binafsi.`
+        );
+      }
+
+      const saved = await saveWhatsAppFaceEnrollment({
+        dbAdmin,
+        phone: enrolPhone,
+        displayName: custName,
+        base64Data: mediaBuf.base64Data,
+        mimeType: mediaBuf.mimeType,
+        antiSpoofScore: check.antiSpoofScore || 88,
+      });
+
+      if (!saved.ok || !saved.profile) {
+        return `⚠️ ${saved.error || 'Imeshindikana kuhifadhi usajili wa uso.'}\n\n🎥 Sajili kwa Kamera ya 3D hapa: ${buildFaceUrl('registerFace')}`;
+      }
+
+      // If they were in the middle of paying by face, resume payment immediately!
+      const pendingDraft = session.details.facePayChallenge;
+      if (pendingDraft?.amt >= 100) {
+        return (
+          `✅ *USO WAKO UMESAJILIWA KIKAMILIFU!* 😎\n` +
+          `🆔 Biometric ID: *${saved.profile.faceEmbeddingId}*\n\n` +
+          (await startWhatsAppFaceChallenge({
+            amt: Number(pendingDraft.amt),
+            targetName: String(pendingDraft.targetName || 'PapoPay Merchant'),
+            payee: pendingDraft.payee || { displayName: 'PapoPay Merchant', phone: '' },
+            billMeta: pendingDraft.billMeta || null,
+          }))
+        );
+      }
+
+      session.step = 'PAPOPAY_FACE_MENU';
+      delete session.details.faceEnrollCameraUrl;
+      await saveMetaSession(session, dbAdmin);
+      return (
+        `✅ *USO WAKO UMESAJILIWA KIKAMILIFU KWENYE PAPOPAY!* 😎💚\n\n` +
+        `• Jina: *${saved.profile.displayName}*\n` +
+        `• Biometric ID: *${saved.profile.faceEmbeddingId}*\n` +
+        `• Anti-Spoof Score: *${check.antiSpoofScore}%*\n\n` +
+        `Sasa unaweza kulipa kwa uso hapa WhatsApp, kwenye Vituo vya Wakala, au madukani bila kuandika PIN!\n\n` +
+        `👇 Bonyeza *😎 Lipa kwa Uso* kuanza malipo sasa.`
+      );
+    }
+
+    if (session.step === 'PAPOPAY_FACE_PAY_SELFIE') {
+      const mediaKey = `${channel}:${senderId}`;
+      const mediaBuf = pendingWhatsAppFaceMedia.get(mediaKey);
+      pendingWhatsAppFaceMedia.delete(mediaKey);
+
+      const cmd = input.trim().toUpperCase();
+      if (cmd === 'CMD:WA_FACE_ENROLL_START') {
+        session.step = 'PAPOPAY_FACE_ENROLL_SELFIE';
+        session.details.faceEnrollCameraUrl = buildFaceUrl('registerFace');
+        await saveMetaSession(session, dbAdmin);
+        return `📸 *Sajili Uso Wako Sasa*\n\nPiga selfie moja ya uso wako kwenye mwanga mzuri (ukiwa peke yako) na tuma hapa, ukikamilisha tutaendelea na malipo yako papo hapo!`;
+      }
+
+      const challengeInfo = session.details.facePayChallenge;
+      if (!challengeInfo?.amt) {
+        return await openWhatsAppFaceMenu();
+      }
+
+      if (!mediaBuf?.base64Data) {
+        return (
+          `📸 Bado nasubiri selfie/video yako kufanya:\n` +
+          `👉 *${challengeInfo.promptSw}*\n\n` +
+          `Tuma hapa (au bonyeza *😎 Fungua Kamera 3D*, au andika *00* kurudi Menyu).`
+        );
+      }
+
+      const payPhone = knownPhone || session.details.phone || (waDigitsFallback.length >= 9 ? `+${waDigitsFallback}` : '');
+      const verification = await verifyWhatsAppFaceMedia({
+        dbAdmin,
+        probeBase64: mediaBuf.base64Data,
+        probeMimeType: mediaBuf.mimeType,
+        senderPhone: payPhone,
+        challengeKind: (challengeInfo.kind || 'smile') as FaceChallengeKind,
+        mode: 'pay',
+      });
+
+      if (verification.status === 'unregistered') {
+        session.step = 'PAPOPAY_FACE_ENROLL_SELFIE';
+        session.details.faceEnrollCameraUrl = buildFaceUrl('registerFace');
+        await saveMetaSession(session, dbAdmin);
+        return (
+          `⚠️ *USO HAUJASAJILIWA BADO!*\n\n` +
+          `${verification.messageSw}\n\n` +
+          `📸 *Rahisi:* Tuma selfie yako moja safi hapa sasa hivi tukuunganishe papo hapo, kisha ukamilishe malipo ya *TZS ${Number(challengeInfo.amt).toLocaleString()}/=*!\n` +
+          `🎥 Au sajili kwa Kamera 3D: ${buildFaceUrl('registerFace')}`
+        );
+      }
+
+      if (verification.status === 'spoof_suspected') {
+        return (
+          `🛡️ *ULINZI WA ANTI-SPOOFING UMEZUIA MALIPO!*\n\n` +
+          `${verification.messageSw}\n\n` +
+          `👉 Jaribu tena kwa uso halisi ukifanya: *${challengeInfo.promptSw}*`
+        );
+      }
+
+      if (
+        verification.status === 'no_face' ||
+        verification.status === 'multiple_faces' ||
+        verification.status === 'low_quality' ||
+        verification.status === 'challenge_failed' ||
+        verification.status === 'mismatch' ||
+        verification.status === 'ai_unavailable' ||
+        !verification.matchedCustomer
+      ) {
+        return (
+          `⚠️ *UTHIBITISHO WA USO HAUJAFANIKIWA*\n\n` +
+          `${verification.messageSw}\n\n` +
+          `📸 Tafadhali jaribu tena ukifanya: *${challengeInfo.promptSw}*\n` +
+          `🎥 Au bonyeza *😎 Fungua Kamera 3D* hapo chini.`
+        );
+      }
+
+      const verifiedPayer = verification.matchedCustomer;
+      const amt = Number(challengeInfo.amt);
+      const targetName = String(challengeInfo.targetName || 'PapoPay Merchant');
+      const payee = challengeInfo.payee || { displayName: targetName, phone: '' };
+      const ppCode = String(challengeInfo.refCode || `PPF-${Math.floor(100000 + Math.random() * 899999)}`);
+
+      let createdOrderId = '';
+      if (dbAdmin) {
+        try {
+          const orderRef = await dbAdmin.collection('orders').add(
+            cleanUndefined({
+              bookingCode: ppCode,
+              vendorId: payee.vendorId || 'papopay-express',
+              vendorName: targetName,
+              service: 'PapoPay WhatsApp Face Pay',
+              items: [{ name: targetName, price: amt, quantity: 1 }],
+              totalAmount: amt,
+              total: amt,
+              customerPhone: verifiedPayer.phone,
+              customerName: verifiedPayer.displayName,
+              orderType: 'payment',
+              paymentPurpose: 'pay_vendor',
+              payeeUid: payee.targetUid || null,
+              payeeName: targetName,
+              payeePhone: payee.phone || '',
+              paymentMethod: 'papowallet_face',
+              paymentMethodLabel: `WhatsApp Face Pay (${verification.matchConfidencePct}%)`,
+              paymentStatus: 'pending',
+              status: 'pending',
+              sourceChannel: 'whatsapp_face_chat',
+              createdAt: new Date().toISOString(),
+              createdAtMs: Date.now(),
+            })
+          );
+          createdOrderId = orderRef.id;
+        } catch {}
+      }
+
+      const execRes = await executeDirectPapoWalletPayment(dbAdmin, {
+        payerUid: verifiedPayer.uid,
+        payerPhone: verifiedPayer.phone,
+        payerName: verifiedPayer.displayName,
+        amount: amt,
+        payee,
+        bookingCode: ppCode,
+        orderId: createdOrderId || ppCode,
+      });
+
+      if (!execRes.ok) {
+        if (/salio|halitoshi|insufficient/i.test(execRes.reason || '')) {
+          await setInsufficientBalanceQuickTopup();
+          return `⚠️ Uso wako umetambuliwa (*${verifiedPayer.displayName}*), lakini ${execRes.reason}\n\nBonyeza *📥 Weka Pesa* kuongeza salio lako.`;
+        }
+        return `⚠️ Malipo hayakufanikiwa: ${execRes.reason}`;
+      }
+
+      const cashbackPts = Math.max(5, Math.floor(amt / 1000) * 2);
+      if (dbAdmin && verifiedPayer.uid) {
+        try {
+          await dbAdmin.collection('users').doc(verifiedPayer.uid).set(
+            { points: Number(verifiedPayer.data?.points || 0) + cashbackPts, updatedAt: new Date().toISOString() },
+            { merge: true }
+          );
+        } catch {}
+      }
+
+      const paidCard = buildPaidOrderStatusPayload({
+        refCode: ppCode,
+        orderId: createdOrderId || ppCode,
+        merchantName: targetName,
+        itemTitle: `Face Pay - ${targetName}`,
+        amount: amt,
+        methodLabel: `Face Pay (${verification.matchConfidencePct}% Match)`,
+        newBalance: execRes.newPayerBalance,
+        cashbackPoints: cashbackPts,
+      });
+
+      session.step = 'START';
+      delete session.service;
+      delete session.details.facePayChallenge;
+      delete session.details.facePayCameraUrl;
+      session.details = {
+        ...preserveCustomerFields(session.details, lang),
+        paidOrderStatus: paidCard,
+      };
+      await saveMetaSession(session, dbAdmin);
+
+      await attachBrandedPapoPayReceiptMedia(mediaCollector, {
+        refCode: ppCode,
+        title: `Face Pay: ${targetName}`,
+        amountTzs: amt,
+        feeTzs: 0,
+        recipientLabel: targetName,
+        senderLabel: verifiedPayer.displayName,
+        methodLabel: `Face Pay (${verification.matchConfidencePct}%)`,
+        statusText: 'IMELIPWA KWA USO',
+      }).catch(() => {});
+
+      if (payee.phone && dbAdmin) {
+        const recDigits = String(payee.phone).replace(/\D/g, '');
+        if (recDigits.length >= 9) {
+          sendMetaOutboundMessage({
+            channel: 'whatsapp',
+            recipientId: recDigits,
+            text:
+              `💰 *UMEPOKEA MALIPO YA FACE PAY!*\n` +
+              `🔖 Rejea: *#${ppCode}*\n\n` +
+              `• Mteja: *${verifiedPayer.displayName}* (${verifiedPayer.phone})\n` +
+              `• Kiasi: *TZS ${amt.toLocaleString()}/=*\n` +
+              `• Uthibitisho: *WhatsApp Face Pay + Anti-Spoof ✅*`,
+          }).catch(() => {});
+        }
+      }
+
+      return (
+        `✅ *MALIPO YA FACE PAY YAMEKAMILIKA!* 😎💚\n` +
+        `🔖 Rejea: *#${ppCode}*\n\n` +
+        `• Mmiliki: *${verifiedPayer.displayName}* (*${verification.matchConfidencePct}% Match*)\n` +
+        `• Anti-Spoof: *${verification.antiSpoofScore}% Live Verified* 🛡️\n` +
+        `• Mpokeaji: *${targetName}*\n` +
+        `• Kiasi: *TZS ${amt.toLocaleString()}/=*\n` +
+        `• Salio Jipya: *TZS ${Number(execRes.newPayerBalance || 0).toLocaleString()}/=*\n` +
+        `🎁 *+${cashbackPts} PapoPoints*`
+      );
     }
 
     if (session.step === 'PAPOPAY_SET_PIN') {
@@ -15131,9 +15668,22 @@ async function routeToServiceFlow(
     if (session.step === 'PAPOPAY_PAY_METHOD') {
       const c = input.trim();
       const cLower = c.toLowerCase();
+      const isFacePick = c === '5' || /face\s*pay|lipa\s*(?:kwa\s*)?uso|\buso\b/i.test(cLower);
+      if (isFacePick) {
+        const amt = Number(session.details.payAmount || 0);
+        if (amt >= 100) {
+          return await startWhatsAppFaceChallenge({
+            amt,
+            targetName: session.details.payTarget || 'PapoPay Merchant',
+            payee: session.details.resolvedPayee || { displayName: session.details.payTarget || 'PapoPay Merchant', phone: '' },
+            billMeta: session.details.billMeta || null,
+          });
+        }
+        return await openWhatsAppFaceMenu();
+      }
       const isLipaPick = c === '4' || /lipa\s*namba|5656565/i.test(cLower);
       if (c !== '1' && c !== '2' && c !== '3' && !isLipaPick) {
-        return `⚠️ Tafadhali chagua *1* (Mongike Push), *2* (PapoWallet), *3* (Kadi Checkout), au *4* (*Lipa Namba ${PAPO_LIPA_NAMBA}*):`;
+        return `⚠️ Tafadhali chagua *1* (Mongike Push), *2* (PapoWallet), *3* (Kadi Checkout), *4* (*Lipa Namba ${PAPO_LIPA_NAMBA}*), au *5* (*Lipa kwa Uso*):`;
       }
       const mode: 'mongike' | 'papowallet' | 'checkout_card' | 'lipanamba' = isLipaPick
         ? 'lipanamba'
@@ -18113,7 +18663,7 @@ export interface ExtractedMetaWebhookMessage {
   messageId: string;
   senderName?: string;
   mediaAttachment?: {
-    kind: 'audio' | 'image' | 'document';
+    kind: 'audio' | 'image' | 'video' | 'document';
     mediaId: string;
     mimeType?: string;
     caption?: string;
@@ -18292,6 +18842,18 @@ export function extractMetaWebhookMessages(body: any): ExtractedMetaWebhookMessa
                 ...(caption ? { caption } : {}),
               };
               mediaOrOrderText = caption ? `__WA_IMAGE__:${caption}` : '__WA_IMAGE__';
+            }
+          } else if (message?.video?.id || msgType === 'video') {
+            const mediaId = String(message?.video?.id || '').trim();
+            if (mediaId) {
+              const caption = String(message?.video?.caption || '').trim();
+              mediaAttachment = {
+                kind: 'video',
+                mediaId,
+                mimeType: String(message?.video?.mime_type || 'video/mp4').split(';')[0].trim(),
+                ...(caption ? { caption } : {}),
+              };
+              mediaOrOrderText = caption ? `__WA_VIDEO__:${caption}` : '__WA_VIDEO__';
             }
           } else if (message?.document?.id || msgType === 'document') {
             const mediaId = String(message?.document?.id || '').trim();
