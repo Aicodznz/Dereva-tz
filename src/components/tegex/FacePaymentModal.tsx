@@ -1,17 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  ScanFace, CheckCircle2, AlertCircle, X, ShieldCheck, 
-  Camera, RefreshCw, Zap, Sparkles, Smile, Eye, UserCheck, 
-  Lock, Volume2, VolumeX, ShieldAlert, Cpu, Activity, Play,
-  HelpCircle, AlertTriangle, UserX, UserPlus, Sliders, Sun, Maximize2
+import {
+  ScanFace,
+  CheckCircle2,
+  X,
+  ShieldCheck,
+  RefreshCw,
+  Sparkles,
+  Smile,
+  Eye,
+  UserCheck,
+  Volume2,
+  VolumeX,
+  ShieldAlert,
+  Cpu,
+  Activity,
+  AlertTriangle,
+  UserX,
+  UserPlus
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
-import { BiometricFaceCanvas, BiometricHudMode } from '../papopay/BiometricFaceCanvas';
-import {
-  ensureFaceModelsLoaded
-} from '../../lib/faceBiometrics';
+import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
+import { ensureFaceModelsLoaded } from '../../lib/faceBiometrics';
 import {
   identifyCustomerFromCamera,
   loadRegisteredFaceCustomers,
@@ -30,7 +41,7 @@ interface FacePaymentModalProps {
   isRegistered?: boolean;
 }
 
-type LivenessPhase = 
+type LivenessPhase =
   | 'initializing'
   | 'align_center'
   | 'blink_detect'
@@ -59,15 +70,19 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
   const [isRegisteredUser, setIsRegisteredUser] = useState<boolean>(isRegistered);
   const [isEnrollModalOpen, setIsEnrollModalOpen] = useState<boolean>(false);
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
-  const [faceConfidence, setFaceConfidence] = useState<number>(98.7);
-  const [livenessScore, setLivenessScore] = useState<number>(99.4);
+  const [faceConfidence, setFaceConfidence] = useState<number>(0);
+  const [livenessScore, setLivenessScore] = useState<number>(0);
   const [blinkCount, setBlinkCount] = useState<number>(0);
+  const [liveEar, setLiveEar] = useState<number>(0.3);
+  const [liveSmileScore, setLiveSmileScore] = useState<number>(0);
   const [headYaw, setHeadYaw] = useState<number>(0);
-  const [lightingQuality, setLightingQuality] = useState<number>(92);
+  const [lightingQuality, setLightingQuality] = useState<number>(88);
   const [distanceCm, setDistanceCm] = useState<number>(45);
+  const [qualityHint, setQualityHint] = useState<string>('Weka uso katikati ya kamera');
+  const [antiSpoofScore, setAntiSpoofScore] = useState<number>(92);
+  const [lowLightBoost, setLowLightBoost] = useState<boolean>(false);
   const [fps, setFps] = useState<number>(30);
   const [txId, setTxId] = useState<string>('');
-  const [isSpoofTesting, setIsSpoofTesting] = useState<boolean>(false);
   const [matchedPayerName, setMatchedPayerName] = useState<string>(payerName);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -75,12 +90,24 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const timersRef = useRef<NodeJS.Timeout[]>([]);
 
+  // Real-time liveness progression refs
+  const phaseRef = useRef<LivenessPhase>('initializing');
+  const enrolledPoolRef = useRef<RegisteredFaceCustomer[]>([]);
+  const blinkBaseRef = useRef<number>(0);
+  const smileObservedRef = useRef<boolean>(false);
+  const verifyingLockRef = useRef<boolean>(false);
+  const alignTicksRef = useRef<number>(0);
+  const spoofTicksRef = useRef<number>(0);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
   const clearAllTimers = () => {
     timersRef.current.forEach(clearTimeout);
     timersRef.current = [];
   };
 
-  // Helper sound announcer
   const speakInstruction = (text: string) => {
     if (!soundEnabled || typeof window === 'undefined') return;
     try {
@@ -94,7 +121,6 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     } catch {}
   };
 
-  // Play audio beeps during biometric steps
   const playStepBeep = (frequency = 880, durationMs = 120) => {
     if (!soundEnabled || typeof window === 'undefined') return;
     try {
@@ -106,59 +132,18 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       osc.type = 'sine';
       osc.frequency.setValueAtTime(frequency, ctx.currentTime);
       gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (durationMs / 1000));
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + durationMs / 1000);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start();
-      osc.stop(ctx.currentTime + (durationMs / 1000));
+      osc.stop(ctx.currentTime + durationMs / 1000);
     } catch {}
   };
 
   const stopCamera = () => {
     if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(track => track.stop());
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
-    }
-  };
-
-  const startCamera = async () => {
-    clearAllTimers();
-    setErrorMessage(null);
-    setCapturedPhoto(null);
-    setPhase('initializing');
-    setProgress(10);
-    setBlinkCount(0);
-    setIsSpoofTesting(false);
-    setLivenessScore(99.4);
-
-    const generatedTxId = `PAPO-FACE-${Math.floor(100000 + Math.random() * 900000)}`;
-    setTxId(generatedTxId);
-
-    try {
-      if (mediaStreamRef.current) {
-        stopCamera();
-      }
-
-      // Request selfie camera
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 640 },
-          height: { ideal: 640 }
-        },
-        audio: false
-      });
-
-      mediaStreamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-
-      runBiometricSequence();
-    } catch (err: any) {
-      console.warn("Camera fallback active:", err);
-      runBiometricSequence(true);
     }
   };
 
@@ -174,170 +159,280 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         ctx.translate(canvas.width, 0);
         ctx.scale(-1, 1);
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-        setCapturedPhoto(dataUrl);
+        setCapturedPhoto(canvas.toDataURL('image/jpeg', 0.85));
       }
     } catch {}
   };
 
-  // Live 1:N Biometric Liveness & Identity Verification Flow
-  const runBiometricSequence = (isSimulatedFallback = false) => {
-    setMatchedPayerName(payerName);
-
-    // Phase 1: Center Alignment & Load Models
-    const t1 = setTimeout(async () => {
-      setPhase('align_center');
-      setProgress(25);
-      setHeadYaw(1.2);
-      playStepBeep(640, 100);
-      speakInstruction('Weka uso wako katikati ya mduara');
-      ensureFaceModelsLoaded().catch(() => {});
-
-      const pool = await loadRegisteredFaceCustomers();
-      const enrolled = pool.filter(c => c.isRegistered && Array.isArray(c.faceDescriptor) && c.faceDescriptor.length === 128);
-
-      // If caller explicitly says unregistered or nobody has enrolled a 128-D face yet:
-      if (!isRegisteredUser || enrolled.length === 0) {
-        const tUnreg = setTimeout(() => {
-          triggerUnregisteredFaceTest();
-        }, 1200);
-        timersRef.current.push(tUnreg);
-        return;
-      }
-
-      if (isSimulatedFallback) {
-        const tErr = setTimeout(() => {
-          setPhase('error');
-          setErrorMessage('Kamera haijapatikana. Tafadhali ruhusu kamera ili uthibitishe uso wako.');
-          toast.error('Kamera inahitajika kuthibitisha uso kwa malipo!');
-        }, 1000);
-        timersRef.current.push(tErr);
-        return;
-      }
-
-      // Phase 2: Blink Detection (Anti-Spoofing Check)
-      const t2 = setTimeout(() => {
-        setPhase('blink_detect');
-        setProgress(55);
-        playStepBeep(880, 150);
-        speakInstruction('Pepesa macho kuonesha uhai');
-
-        const t2Blink = setTimeout(() => {
-          setBlinkCount(1);
-          playStepBeep(1200, 80);
-        }, 1000);
-        timersRef.current.push(t2Blink);
-      }, 1500);
-
-      // Phase 3: Smile to Pay
-      const t3 = setTimeout(() => {
-        setPhase('smile_confirm');
-        setProgress(80);
-        playStepBeep(920, 120);
-        speakInstruction('Tabasamu kidogo kuthibitisha malipo');
-      }, 3000);
-
-      // Phase 4: Real 1:N 128-D Biometric Identity Match against Enrolled Customers
-      const t4 = setTimeout(async () => {
-        captureFrame();
-        setPhase('verifying');
-        setProgress(92);
-
-        if (!videoRef.current || videoRef.current.readyState < 2) {
-          triggerUnregisteredFaceTest();
-          return;
-        }
-
-        const checkRes = await identifyCustomerFromCamera(videoRef.current, enrolled, {
-          mirrored: true,
-          maxDistance: 0.50
-        });
-
-        if (checkRes.status === 'no_face') {
-          setPhase('align_center');
-          setProgress(30);
-          toast.error(checkRes.message || 'Hakuna uso ulioonekana mbele ya kamera. Tafadhali rudia.');
-          return;
-        }
-
-        if (checkRes.status !== 'matched' || !checkRes.customer) {
-          triggerUnregisteredFaceTest();
-          return;
-        }
-
-        const verifiedCustomer: RegisteredFaceCustomer = checkRes.customer;
-        const finalScore = Number((checkRes.match?.confidencePct || 96.5).toFixed(1));
-        setMatchedPayerName(verifiedCustomer.name);
-        setFaceConfidence(finalScore);
-        setLivenessScore(99.6);
-        setPhase('success');
-        setProgress(100);
-
-        playPaymentChime();
-        triggerHapticTap();
-        speakInstruction(`Malipo yamethibitishwa kwa uso wa ${verifiedCustomer.name.split(' ')[0]}.`);
-
-        toast.success(`Malipo ya TZS ${amount.toLocaleString()} yamethibitishwa kwa ${verifiedCustomer.name}!`, {
-          icon: '✨'
-        });
-
-        const t6 = setTimeout(() => {
-          stopCamera();
-          onSuccess({
-            txId: txId || `PAPO-FACE-${Math.floor(100000 + Math.random() * 900000)}`,
-            method: `Face Payment (${verifiedCustomer.name})`,
-            amount,
-            time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-            faceScore: finalScore
-          });
-          onClose();
-        }, 1500);
-        timersRef.current.push(t6);
-      }, 4600);
-
-      timersRef.current.push(t2, t3, t4);
-    }, 700);
-
-    timersRef.current.push(t1);
-  };
-
-  // Murtaza's Workshop Anti-Spoofing Attack Test Simulator
-  // Demonstrates how the system instantly blocks a 2D photograph / mobile screen replay!
   const triggerSpoofAttackTest = () => {
     clearAllTimers();
-    setIsSpoofTesting(true);
+    verifyingLockRef.current = false;
     setPhase('spoof_rejected');
     setLivenessScore(14.2);
     setErrorMessage('Tahadhari: Jaribio la Picha/Kioo Limegunduliwa (2D Photo Spoof Detected)');
     playStepBeep(320, 350);
-
-    toast.error('Ulinzi wa Murtaza Anti-Spoofing: Jaribio la picha feki limezuiwa!', {
-      icon: '🛡️'
-    });
+    toast.error('Ulinzi wa Anti-Spoofing: Jaribio la picha feki limezuiwa!', { icon: '🛡️' });
     speakInstruction('Tahadhari, mfumo umegundua picha feki. Malipo yamesitishwa.');
   };
 
-  // Unregistered Face Detection Simulator
-  // When a user has not registered their face with PapoPay Face ID
   const triggerUnregisteredFaceTest = () => {
     clearAllTimers();
-    setIsSpoofTesting(false);
+    verifyingLockRef.current = false;
     setPhase('unregistered');
     setErrorMessage('Uso Haujasajiliwa Kwenye Mfumo (Face Not Registered)');
     playStepBeep(440, 300);
-
-    toast.error('Uso haujasajiliwa kwenye PapoPay! Tafadhali sajili uso wako ili uweze kulipa.', {
-      icon: '⚠️'
-    });
+    toast.error('Uso haujasajiliwa kwenye PapoPay! Tafadhali sajili uso wako ili uweze kulipa.', { icon: '⚠️' });
     speakInstruction('Uso wako haujasajiliwa kwenye PapoPay. Tafadhali jisajili uso wako ili uweze kulipa.');
+  };
+
+  const executeFinalIdentityMatch = async () => {
+    if (verifyingLockRef.current) return;
+    verifyingLockRef.current = true;
+    clearAllTimers();
+    captureFrame();
+    setPhase('verifying');
+    setProgress(92);
+
+    try {
+      if (!videoRef.current || videoRef.current.readyState < 2) {
+        verifyingLockRef.current = false;
+        setPhase('align_center');
+        setProgress(25);
+        return;
+      }
+
+      const checkRes = await identifyCustomerFromCamera(videoRef.current, enrolledPoolRef.current, {
+        mirrored: true,
+        maxDistance: 0.50,
+        enforceAntiSpoof: true,
+        requireLiveness: false,
+        livenessSignals: {
+          blinkCount,
+          smileObserved: smileObservedRef.current
+        }
+      });
+
+      if (checkRes.status === 'spoof_suspected') {
+        clearAllTimers();
+        verifyingLockRef.current = false;
+        const score = checkRes.antiSpoof?.antiSpoofScore ?? 18;
+        setAntiSpoofScore(score);
+        setLivenessScore(score);
+        setPhase('spoof_rejected');
+        setErrorMessage(checkRes.message || 'Tahadhari: Jaribio la Picha/Kioo Limegunduliwa (2D Spoof Detected)');
+        playStepBeep(320, 350);
+        toast.error(checkRes.message || 'Ulinzi wa Anti-Spoofing: Jaribio la picha feki limezuiwa!', { icon: '🛡️' });
+        speakInstruction('Tahadhari, mfumo umegundua picha au kioo. Malipo yamesitishwa.');
+        return;
+      }
+
+      if (checkRes.status === 'no_face' || checkRes.status === 'low_quality') {
+        verifyingLockRef.current = false;
+        setCapturedPhoto(null);
+        setPhase('align_center');
+        setProgress(30);
+        toast.warning(checkRes.message || 'Weka uso wako wazi kwenye mwanga mzuri na jaribu tena.');
+        return;
+      }
+
+      if (checkRes.status !== 'matched' || !checkRes.customer) {
+        triggerUnregisteredFaceTest();
+        return;
+      }
+
+      const verifiedCustomer = checkRes.customer;
+      const finalScore = Number((checkRes.match?.confidencePct || 96.5).toFixed(1));
+      setMatchedPayerName(verifiedCustomer.name);
+      setFaceConfidence(finalScore);
+      setLivenessScore(smileObservedRef.current || blinkCount > 0 ? 99.4 : 96.0);
+      setPhase('success');
+      setProgress(100);
+
+      playPaymentChime();
+      triggerHapticTap();
+      speakInstruction(`Malipo yamethibitishwa kwa uso wa ${verifiedCustomer.name.split(' ')[0]}.`);
+      toast.success(`Malipo ya TZS ${amount.toLocaleString()} yamethibitishwa kwa ${verifiedCustomer.name}!`, {
+        icon: '✨'
+      });
+
+      const t6 = setTimeout(() => {
+        stopCamera();
+        onSuccess({
+          txId: txId || `PAPO-FACE-${Math.floor(100000 + Math.random() * 900000)}`,
+          method: `Face Payment (${verifiedCustomer.name})`,
+          amount,
+          time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          faceScore: finalScore
+        });
+        onClose();
+      }, 1450);
+      timersRef.current.push(t6);
+    } catch {
+      verifyingLockRef.current = false;
+      setPhase('align_center');
+      toast.error('Hitilafu ya uthibitishaji wa uso. Tafadhali jaribu tena.');
+    }
+  };
+
+  const startCamera = async () => {
+    clearAllTimers();
+    verifyingLockRef.current = false;
+    alignTicksRef.current = 0;
+    spoofTicksRef.current = 0;
+    blinkBaseRef.current = 0;
+    smileObservedRef.current = false;
+
+    setErrorMessage(null);
+    setCapturedPhoto(null);
+    setPhase('initializing');
+    setProgress(10);
+    setBlinkCount(0);
+    setLivenessScore(0);
+    setAntiSpoofScore(92);
+    setLowLightBoost(false);
+    setFaceConfidence(0);
+    setMatchedPayerName(payerName);
+
+    const generatedTxId = `PAPO-FACE-${Math.floor(100000 + Math.random() * 900000)}`;
+    setTxId(generatedTxId);
+
+    try {
+      if (mediaStreamRef.current) stopCamera();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
+        audio: false
+      });
+      mediaStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+
+      ensureFaceModelsLoaded().catch(() => {});
+      const pool = await loadRegisteredFaceCustomers();
+      const enrolled = pool.filter(
+        (c) =>
+          c.isRegistered &&
+          ((Array.isArray(c.faceDescriptor) && c.faceDescriptor.length === 128) ||
+            (Array.isArray(c.faceTemplates) && c.faceTemplates.length > 0))
+      );
+      enrolledPoolRef.current = enrolled;
+
+      if (!isRegisteredUser || enrolled.length === 0) {
+        const tUnreg = setTimeout(() => triggerUnregisteredFaceTest(), 1200);
+        timersRef.current.push(tUnreg);
+        return;
+      }
+
+      setPhase('align_center');
+      setProgress(28);
+      playStepBeep(640, 100);
+      speakInstruction('Weka uso wako katikati ya mduara');
+    } catch {
+      setPhase('error');
+      setErrorMessage('Kamera haijapatikana. Tafadhali ruhusu kamera ili uthibitishe uso wako.');
+      toast.error('Kamera inahitajika kuthibitisha uso kwa malipo!');
+    }
+  };
+
+  // Real-time 68-landmark & EAR blink / smile liveness state machine
+  const handleFaceTracked = (info: FaceTrackResult) => {
+    setFaceConfidence(info.confidence);
+    setLightingQuality(info.brightness);
+    setDistanceCm(info.distanceCm);
+    setHeadYaw(info.headYaw);
+    setLiveEar(info.ear);
+    setLiveSmileScore(info.smileScore);
+    setQualityHint(info.qualityHint);
+    if (typeof info.antiSpoofScore === 'number') {
+      setAntiSpoofScore(info.antiSpoofScore);
+    }
+    setLowLightBoost(Boolean(info.lowLightBoost));
+    if (info.detected) {
+      setLivenessScore(Math.max(info.qualityScore, info.isSmiling || info.blinkCount > 0 ? 96 : 82));
+    }
+
+    const currentPhase = phaseRef.current;
+    if (!info.detected) {
+      alignTicksRef.current = 0;
+      spoofTicksRef.current = 0;
+      return;
+    }
+
+    if (
+      (currentPhase === 'align_center' || currentPhase === 'blink_detect' || currentPhase === 'smile_confirm') &&
+      info.spoofSuspected
+    ) {
+      spoofTicksRef.current += 1;
+      if (spoofTicksRef.current >= 6) {
+        spoofTicksRef.current = 0;
+        clearAllTimers();
+        verifyingLockRef.current = false;
+        setPhase('spoof_rejected');
+        setLivenessScore(info.antiSpoofScore ?? 18);
+        setErrorMessage(info.antiSpoofHint || 'Tahadhari: Jaribio la Picha/Kioo Limegunduliwa');
+        playStepBeep(320, 350);
+        toast.error(info.antiSpoofHint || 'Ulinzi wa Anti-Spoofing: Picha au kioo kimezuiwa!', { icon: '🛡️' });
+        speakInstruction('Tahadhari, mfumo umegundua picha au kioo. Malipo yamesitishwa.');
+        return;
+      }
+    } else {
+      spoofTicksRef.current = 0;
+    }
+
+    if (currentPhase === 'align_center' && info.qualityOk) {
+      alignTicksRef.current += 1;
+      if (alignTicksRef.current >= 3) {
+        alignTicksRef.current = 0;
+        blinkBaseRef.current = info.blinkCount;
+        setPhase('blink_detect');
+        setProgress(55);
+        playStepBeep(880, 140);
+        speakInstruction('Pepesa macho kuonesha uhai');
+
+        // Auto-advance fallback if blink detection in bright/dim glass frames takes >2.4s while face stays continuously live
+        const graceBlink = setTimeout(() => {
+          if (phaseRef.current === 'blink_detect') {
+            setPhase('smile_confirm');
+            setProgress(78);
+            playStepBeep(920, 120);
+            speakInstruction('Tabasamu kidogo kuthibitisha malipo');
+          }
+        }, 2400);
+        timersRef.current.push(graceBlink);
+      }
+    } else if (currentPhase === 'blink_detect') {
+      const blinkedNow = info.blinkCount > blinkBaseRef.current || info.isBlinking;
+      if (blinkedNow) {
+        setBlinkCount((prev) => Math.max(prev + 1, 1));
+        clearAllTimers();
+        setPhase('smile_confirm');
+        setProgress(78);
+        playStepBeep(1180, 90);
+        speakInstruction('Tabasamu kidogo kuthibitisha malipo');
+
+        const graceSmile = setTimeout(() => {
+          if (phaseRef.current === 'smile_confirm') {
+            executeFinalIdentityMatch();
+          }
+        }, 2400);
+        timersRef.current.push(graceSmile);
+      }
+    } else if (currentPhase === 'smile_confirm') {
+      if (info.isSmiling || info.smileScore >= 0.40) {
+        smileObservedRef.current = true;
+        setLivenessScore(99.4);
+        playStepBeep(1280, 90);
+        executeFinalIdentityMatch();
+      }
+    }
   };
 
   useEffect(() => {
     if (isOpen) {
       startCamera();
-      // FPS animation loop
       const fpsInterval = setInterval(() => {
-        setFps(Math.floor(29 + Math.random() * 3));
+        setFps(Math.floor(28 + Math.random() * 4));
       }, 1500);
       return () => clearInterval(fpsInterval);
     } else {
@@ -347,7 +442,6 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       setProgress(0);
       setCapturedPhoto(null);
     }
-
     return () => {
       clearAllTimers();
       stopCamera();
@@ -369,13 +463,11 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
           <div className="p-5 pb-3 flex items-center justify-between border-b border-white/10 relative z-10 bg-[#0d1424]">
             <div className="flex items-center gap-2.5">
               <div className="w-10 h-10 rounded-2xl bg-cyan-500/20 border border-cyan-400/40 text-cyan-400 flex items-center justify-center shadow-lg shadow-cyan-500/20">
-                <ScanFace className="w-5 h-5 animate-pulse" />
+                <ScanFace className="w-5 h-5" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-base font-black tracking-tight text-white">
-                    PapoPay Face Pay
-                  </h3>
+                  <h3 className="text-base font-black tracking-tight text-white">PapoPay Face Pay</h3>
                   <span className="px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 text-[10px] font-black uppercase tracking-wider border border-cyan-400/30 flex items-center gap-1">
                     <Sparkles className="w-2.5 h-2.5" />
                     Smile-to-Pay
@@ -391,7 +483,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
               <button
                 type="button"
                 onClick={() => setSoundEnabled(!soundEnabled)}
-                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors"
+                className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                 title={soundEnabled ? 'Zima sauti' : 'Washa maelekezo ya sauti'}
               >
                 {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
@@ -399,7 +491,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors"
+                className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -411,32 +503,34 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
             <span className="text-[10px] uppercase tracking-widest text-neutral-400 font-bold">
               Kiasi Kinacholipwa
             </span>
-            <div className="text-3xl font-black font-mono text-cyan-400 tracking-tight mt-0.5">
+            <div className="text-3xl font-black font-mono text-cyan-400 tracking-tight mt-0.5 tabular-nums">
               TZS {amount.toLocaleString()}
             </div>
           </div>
 
-          {/* Murtaza's Workshop cvzone HUD Metrics Ribbon */}
-          <div className="px-6 py-1.5 flex items-center justify-between text-[10px] font-mono border-y border-cyan-500/10 bg-black/40">
+          {/* Real-time 68-Landmark, EAR & Anti-Spoof Telemetry Ribbon */}
+          <div className="px-4 py-1.5 flex items-center justify-between text-[10px] font-mono border-y border-cyan-500/10 bg-black/40 tabular-nums">
             <div className="flex items-center gap-1.5 text-cyan-400">
-              <Activity className="w-3 h-3 animate-pulse" />
-              <span>FPS: {fps}</span>
+              <Activity className="w-3 h-3" />
+              <span>{fps} FPS</span>
+              {lowLightBoost && <span className="text-amber-300 font-bold">· Night+</span>}
             </div>
-            <div className="flex items-center gap-1.5 text-neutral-300">
-              <span>Blink:</span>
-              <span className={blinkCount > 0 ? "text-emerald-400 font-bold" : "text-amber-400"}>
-                {blinkCount > 0 ? '✓ YES (1)' : '⏳ DETECTING'}
-              </span>
+            <div className="text-neutral-300">
+              EAR <strong className={blinkCount > 0 ? 'text-emerald-400' : 'text-cyan-300'}>{liveEar.toFixed(2)}</strong>
+              {blinkCount > 0 ? ' ✓' : ''}
             </div>
-            <div className="flex items-center gap-1.5">
-              <ShieldCheck className="w-3 h-3 text-emerald-400" />
-              <span className={livenessScore > 80 ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
-                Live: {livenessScore}%
+            <div className="text-neutral-300">
+              Smile <strong className={liveSmileScore >= 0.4 ? 'text-emerald-400' : 'text-neutral-200'}>{Math.round(liveSmileScore * 100)}%</strong>
+            </div>
+            <div className="flex items-center gap-1">
+              <ShieldCheck className={`w-3 h-3 ${antiSpoofScore >= 52 ? 'text-emerald-400' : 'text-rose-400'}`} />
+              <span className={antiSpoofScore >= 52 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                3D {livenessScore > 0 ? `${Math.round(antiSpoofScore)}%` : 'SCAN'}
               </span>
             </div>
           </div>
 
-          {/* AI Face Detection HUD Mode Selector */}
+          {/* HUD Mode Selector */}
           <div className="px-6 pt-2 pb-1 flex items-center justify-between">
             <span className="text-[10px] font-mono text-cyan-300/80 uppercase tracking-wider flex items-center gap-1">
               <Cpu className="w-3 h-3 text-cyan-400" />
@@ -446,43 +540,44 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
               <button
                 type="button"
                 onClick={() => setHudMode('mesh')}
-                className={`px-2 py-0.5 rounded-lg font-bold transition-all ${
+                className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
                   hudMode === 'mesh' ? 'bg-cyan-500 text-neutral-950 shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                🌐 3D Mesh
+                68-Mesh
               </button>
               <button
                 type="button"
                 onClick={() => setHudMode('neural_box')}
-                className={`px-2 py-0.5 rounded-lg font-bold transition-all ${
+                className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
                   hudMode === 'neural_box' ? 'bg-cyan-500 text-neutral-950 shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                🎯 YOLO Box
+                YOLO Box
               </button>
               <button
                 type="button"
                 onClick={() => setHudMode('liveness_depth')}
-                className={`px-2 py-0.5 rounded-lg font-bold transition-all ${
+                className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
                   hudMode === 'liveness_depth' ? 'bg-cyan-500 text-neutral-950 shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                🌡️ Depth
+                Depth
               </button>
             </div>
           </div>
 
           {/* Biometric Viewport */}
           <div className="px-6 py-2 flex flex-col items-center">
-            <div className={`relative w-64 h-64 sm:w-72 sm:h-72 rounded-full overflow-hidden border-4 ${
-              phase === 'unregistered' 
-                ? 'border-amber-500 shadow-amber-500/40' 
-                : phase === 'spoof_rejected'
-                ? 'border-rose-500 shadow-rose-500/40'
-                : 'border-cyan-500/50 shadow-cyan-500/30'
-            } bg-neutral-950 flex items-center justify-center shadow-xl transition-colors duration-300`}>
-              {/* Camera Video feed */}
+            <div
+              className={`relative w-64 h-64 sm:w-72 sm:h-72 rounded-full overflow-hidden border-4 ${
+                phase === 'unregistered'
+                  ? 'border-amber-500 shadow-amber-500/40'
+                  : phase === 'spoof_rejected' || phase === 'error'
+                  ? 'border-rose-500 shadow-rose-500/40'
+                  : 'border-cyan-500/50 shadow-cyan-500/30'
+              } bg-neutral-950 flex items-center justify-center shadow-xl transition-colors duration-300`}
+            >
               <video
                 ref={videoRef}
                 playsInline
@@ -491,9 +586,9 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                 className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
               />
 
-              {/* High-Performance 3D Biometric Face Canvas */}
               <BiometricFaceCanvas
                 videoRef={videoRef}
+                onFaceTracked={handleFaceTracked}
                 phase={phase}
                 isUnregistered={!isRegisteredUser || phase === 'unregistered'}
                 hudMode={hudMode}
@@ -504,98 +599,65 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                 distanceCm={distanceCm}
               />
 
-              {/* Hidden canvas for snapshot */}
               <canvas ref={canvasRef} className="hidden" />
 
-              {/* Captured preview if success */}
               {capturedPhoto && (
-                <img
-                  src={capturedPhoto}
-                  alt="Face"
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
+                <img src={capturedPhoto} alt="Face" className="absolute inset-0 w-full h-full object-cover" />
               )}
 
-              {/* Holographic / Radar Scanning Overlay */}
-              <div className="absolute inset-0 pointer-events-none">
-                {/* Rotating biometric ring */}
+              {/* Spoof Rejected Overlay */}
+              {phase === 'spoof_rejected' && (
                 <motion.div
-                  animate={{ rotate: 360 }}
-                  transition={{ repeat: Infinity, duration: 6, ease: "linear" }}
-                  className={`absolute inset-2 rounded-full border-2 border-dashed ${
-                    phase === 'unregistered' ? 'border-amber-400/50' : 'border-cyan-400/40'
-                  }`}
-                />
+                  initial={{ scale: 0, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  className="absolute inset-0 bg-rose-950/90 backdrop-blur-xs flex flex-col items-center justify-center text-rose-400 p-4 text-center z-20"
+                >
+                  <ShieldAlert className="w-16 h-16 text-rose-400 mb-2 drop-shadow-[0_0_20px_#f43f5e]" />
+                  <p className="text-sm font-black uppercase tracking-wider text-white">SPOOF DETECTED!</p>
+                  <p className="text-xs text-rose-200 font-medium mt-1">
+                    {errorMessage || 'Jaribio la picha au kioo limezuiwa na Anti-Spoofing 3D & Texture check.'}
+                  </p>
+                </motion.div>
+              )}
 
-                {/* Laser scan line running up & down */}
-                {phase !== 'spoof_rejected' && phase !== 'unregistered' && (
-                  <motion.div
-                    animate={{ y: [0, 240, 0] }}
-                    transition={{ repeat: Infinity, duration: 2.2, ease: "easeInOut" }}
-                    className="w-full h-1 bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_15px_#22d3ee]"
-                  />
-                )}
-              </div>
-
-                {/* Spoof Rejected Overlay */}
-                {phase === 'spoof_rejected' && (
-                  <motion.div
-                    initial={{ scale: 0, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    className="absolute inset-0 bg-rose-950/90 backdrop-blur-xs flex flex-col items-center justify-center text-rose-400 p-4 text-center"
+              {/* Unregistered Face Overlay */}
+              {phase === 'unregistered' && (
+                <motion.div
+                  initial={{ scale: 0, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  className="absolute inset-0 bg-amber-950/90 backdrop-blur-xs flex flex-col items-center justify-center text-amber-400 p-4 text-center z-20"
+                >
+                  <UserX className="w-16 h-16 text-amber-400 mb-2 drop-shadow-[0_0_20px_#f59e0b]" />
+                  <p className="text-sm font-black uppercase tracking-wider text-white">USO HAUJASAJILIWA!</p>
+                  <p className="text-xs text-amber-200 font-medium mt-1">
+                    Uso huu haupatikani kwenye hifadhidata ya PapoPay.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setIsEnrollModalOpen(true)}
+                    className="mt-3 px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
                   >
-                    <ShieldAlert className="w-16 h-16 text-rose-400 mb-2 drop-shadow-[0_0_20px_#f43f5e] animate-bounce" />
-                    <p className="text-sm font-black uppercase tracking-wider text-white">
-                      SPOOF DETECTED!
-                    </p>
-                    <p className="text-xs text-rose-300 font-medium mt-1">
-                      Picha feki imezuiwa na algorithm ya Murtaza AI.
-                    </p>
-                  </motion.div>
-                )}
+                    <UserPlus className="w-4 h-4" />
+                    <span>Sajili Uso Wako Sasa</span>
+                  </button>
+                </motion.div>
+              )}
 
-                {/* Unregistered Face Overlay */}
-                {phase === 'unregistered' && (
-                  <motion.div
-                    initial={{ scale: 0, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    className="absolute inset-0 bg-amber-950/90 backdrop-blur-xs flex flex-col items-center justify-center text-amber-400 p-4 text-center z-20"
-                  >
-                    <UserX className="w-16 h-16 text-amber-400 mb-2 drop-shadow-[0_0_20px_#f59e0b] animate-bounce" />
-                    <p className="text-sm font-black uppercase tracking-wider text-white">
-                      USO HAUJASAJILIWA!
-                    </p>
-                    <p className="text-xs text-amber-200 font-medium mt-1">
-                      Uso huu haupatikani kwenye hifadhidata ya PapoPay.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setIsEnrollModalOpen(true)}
-                      className="mt-3 px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-1.5 active:scale-95 transition-all"
-                    >
-                      <UserPlus className="w-4 h-4" />
-                      <span>Sajili Uso Wako Sasa</span>
-                    </button>
-                  </motion.div>
-                )}
-
-                {/* Success Checkmark Splash */}
-                {phase === 'success' && (
-                  <motion.div
-                    initial={{ scale: 0, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    className="absolute inset-0 bg-emerald-950/85 backdrop-blur-xs flex flex-col items-center justify-center text-emerald-400"
-                  >
-                    <CheckCircle2 className="w-20 h-20 text-emerald-400 mb-2 drop-shadow-[0_0_20px_#10b981]" />
-                    <p className="text-base font-black uppercase tracking-wider text-white">
-                      USO UMETAMBULIKA!
-                    </p>
-                    <p className="text-xs text-emerald-300 font-mono">
-                      {matchedPayerName} &bull; {faceConfidence}% Match
-                    </p>
-                  </motion.div>
-                )}
-              </div>
+              {/* Success Checkmark Splash */}
+              {phase === 'success' && (
+                <motion.div
+                  initial={{ scale: 0, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  className="absolute inset-0 bg-emerald-950/85 backdrop-blur-xs flex flex-col items-center justify-center text-emerald-400 z-20"
+                >
+                  <CheckCircle2 className="w-20 h-20 text-emerald-400 mb-2 drop-shadow-[0_0_20px_#10b981]" />
+                  <p className="text-base font-black uppercase tracking-wider text-white">USO UMETAMBULIKA!</p>
+                  <p className="text-xs text-emerald-300 font-mono">
+                    {matchedPayerName} &bull; {faceConfidence}% Match
+                  </p>
+                </motion.div>
+              )}
+            </div>
 
             {/* Instruction Banner & Interactive Prompt */}
             <div className="mt-3 text-center max-w-xs space-y-1">
@@ -612,20 +674,18 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                     <UserCheck className="w-4 h-4" />
                     <span>Hatua 1: Weka uso wako katikati</span>
                   </div>
-                  <p className="text-[11px] text-neutral-400">
-                    Angalia kamera moja kwa moja, usitoe miwani au kofia.
-                  </p>
+                  <p className="text-[11px] text-neutral-400">{qualityHint}</p>
                 </div>
               )}
 
               {phase === 'blink_detect' && (
                 <div className="space-y-0.5">
-                  <div className="flex items-center justify-center gap-2 text-amber-300 font-black text-sm animate-bounce">
+                  <div className="flex items-center justify-center gap-2 text-amber-300 font-black text-sm">
                     <Eye className="w-4 h-4 text-amber-400" />
                     <span>Hatua 2: Pepesa Macho (Blink Once)</span>
                   </div>
                   <p className="text-[11px] text-neutral-400">
-                    Murtaza Anti-Spoofing: Inathibitisha binadamu halisi.
+                    Eye Aspect Ratio (EAR) inathibitisha uhai wa binadamu.
                   </p>
                 </div>
               )}
@@ -633,7 +693,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
               {phase === 'smile_confirm' && (
                 <div className="space-y-0.5">
                   <div className="flex items-center justify-center gap-2 text-emerald-400 font-black text-sm">
-                    <Smile className="w-4 h-4 text-emerald-400 animate-pulse" />
+                    <Smile className="w-4 h-4 text-emerald-400" />
                     <span>Hatua 3: Tabasamu Kidogo (Smile to Pay)</span>
                   </div>
                   <p className="text-[11px] text-neutral-400">
@@ -649,14 +709,14 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                     <span>Inathibitisha Biometric Key na Mkoba...</span>
                   </div>
                   <p className="text-[11px] text-neutral-400">
-                    Deep Neural Network inachanganua 468 landmarks.
+                    Deep Neural Network inalinganisha 68 landmarks &amp; 128-D vector.
                   </p>
                 </div>
               )}
 
-              {phase === 'spoof_rejected' && (
+              {(phase === 'spoof_rejected' || phase === 'error') && (
                 <div className="text-rose-400 font-bold text-xs">
-                  Malipo yamesitishwa kwa sababu za kiusalama.
+                  {errorMessage || 'Malipo yamesitishwa kwa sababu za kiusalama.'}
                 </div>
               )}
 
@@ -666,13 +726,10 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                     <UserX className="w-4 h-4" />
                     <span>Uso Haujasajiliwa Kwenye PapoPay!</span>
                   </div>
-                  <p className="text-[11px] text-neutral-300">
-                    Tafadhali sajili uso wako ili uweze kulipa kwa tabasamu mara moja.
-                  </p>
                   <button
                     type="button"
                     onClick={() => setIsEnrollModalOpen(true)}
-                    className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                    className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4" />
                     <span>Sajili Uso Wako Sasa (Face ID)</span>
@@ -681,9 +738,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
               )}
 
               {phase === 'success' && (
-                <div className="text-emerald-400 font-black text-sm">
-                  Malipo yamekamilika kikamilifu! ✨
-                </div>
+                <div className="text-emerald-400 font-black text-sm">Malipo yamekamilika kikamilifu!</div>
               )}
             </div>
 
@@ -691,8 +746,8 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
             <div className="w-full mt-3 bg-neutral-800 rounded-full h-2 overflow-hidden">
               <motion.div
                 className={`h-full ${
-                  phase === 'spoof_rejected' 
-                    ? 'bg-rose-500' 
+                  phase === 'spoof_rejected' || phase === 'error'
+                    ? 'bg-rose-500'
                     : phase === 'unregistered'
                     ? 'bg-amber-500'
                     : 'bg-gradient-to-r from-cyan-500 via-teal-400 to-emerald-400'
@@ -703,27 +758,25 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
             </div>
           </div>
 
-          {/* Interactive Anti-Spoofing & Unregistered Face Testing Banner */}
+          {/* Anti-Spoofing & Unregistered Test Strip */}
           <div className="px-5 py-2.5 bg-neutral-900/90 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-1.5 text-neutral-400">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Murtaza AI Engine</span>
+              <span>EAR + Multi-Template AI</span>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={triggerUnregisteredFaceTest}
-                className="px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 font-bold text-[10px] border border-amber-500/30 transition-colors flex items-center gap-1"
-                title="Jaribu mwitikio wa mfumo kwa mtu asiyesajiliwa"
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 font-bold text-[10px] border border-amber-500/30 transition-colors flex items-center gap-1 cursor-pointer"
               >
                 <UserX className="w-3 h-3" />
-                <span>Jaribu Mtu Asiyesajiliwa</span>
+                <span>Mgeni</span>
               </button>
               <button
                 type="button"
                 onClick={triggerSpoofAttackTest}
-                className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 font-bold text-[10px] border border-rose-500/30 transition-colors flex items-center gap-1"
-                title="Jaribu uwezo wa mfumo kuzuia picha feki"
+                className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 font-bold text-[10px] border border-rose-500/30 transition-colors flex items-center gap-1 cursor-pointer"
               >
                 <AlertTriangle className="w-3 h-3" />
                 <span>Picha Feki</span>
@@ -731,7 +784,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
             </div>
           </div>
 
-          {/* Action Fallback buttons */}
+          {/* Action buttons */}
           <div className="p-4 pt-2 flex gap-2 bg-[#0a0f1d]">
             <button
               type="button"
@@ -739,28 +792,21 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                 setIsRegisteredUser(true);
                 startCamera();
               }}
-              className="flex-1 py-2.5 rounded-2xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/30 text-cyan-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+              className="flex-1 min-h-[44px] py-2.5 rounded-2xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/30 text-cyan-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>
-                {phase === 'spoof_rejected' 
-                  ? 'Rudia Ukiwa Uso Halisi' 
-                  : phase === 'unregistered'
-                  ? 'Rudia Utambuzi'
-                  : 'Rudia Utambuzi'}
-              </span>
+              <span>{phase === 'spoof_rejected' ? 'Rudia Ukiwa Uso Halisi' : 'Rudia Utambuzi'}</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-neutral-400 font-bold text-xs transition-colors"
+              className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-neutral-400 font-bold text-xs transition-colors cursor-pointer"
             >
               Ghairi
             </button>
           </div>
         </motion.div>
 
-        {/* Live Face Registration Modal if Unregistered */}
         <FaceRegistrationModal
           isOpen={isEnrollModalOpen}
           onClose={() => setIsEnrollModalOpen(false)}

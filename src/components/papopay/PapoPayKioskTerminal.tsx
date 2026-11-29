@@ -8,8 +8,9 @@ import {
   UserX, UserPlus
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
+import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from './BiometricFaceCanvas';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
-import { ensureFaceModelsLoaded, normalizeTzPhone } from '../../lib/faceBiometrics';
+import { ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
 import {
   subscribeEnrolledFaceCustomers,
   identifyCustomerFromCamera,
@@ -35,6 +36,7 @@ interface SimulatedCustomer {
   walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
+  faceTemplates?: FaceTemplateEntry[];
   avatar: string;
   category: string;
   isRegistered?: boolean;
@@ -98,6 +100,29 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
   const [isKioskEnrollOpen, setIsKioskEnrollOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [fps, setFps] = useState(30);
+  const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
+  const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(false);
+  const [liveTrack, setLiveTrack] = useState<FaceTrackResult>({
+    detected: false,
+    confidence: 0,
+    faceX: 0,
+    faceY: 0,
+    faceWidth: 0,
+    faceHeight: 0,
+    brightness: 85,
+    distanceCm: 45,
+    headYaw: 0,
+    sharpness: 65,
+    ear: 0.3,
+    isBlinking: false,
+    blinkCount: 0,
+    smileScore: 0,
+    isSmiling: false,
+    qualityOk: false,
+    qualityScore: 0,
+    qualityHint: 'Weka uso katikati ya kamera',
+    usingRealLandmarks: false
+  });
   const [recentTransactions, setRecentTransactions] = useState<Array<{
     id: string;
     customer: string;
@@ -207,6 +232,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
           walletBalance: c.walletBalance,
           faceEmbeddingId: c.faceEmbeddingId,
           faceDescriptor: c.faceDescriptor,
+          faceTemplates: c.faceTemplates,
           avatar: c.photoUrl,
           category: 'Mteja wa PapoPay (Live)',
           isRegistered: true,
@@ -256,7 +282,13 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
           return;
         }
         const livePool: RegisteredFaceCustomer[] = customersList
-          .filter((c) => c.isRegistered && c.source !== 'demo' && Array.isArray(c.faceDescriptor) && c.faceDescriptor.length === 128)
+          .filter(
+            (c) =>
+              c.isRegistered &&
+              c.source !== 'demo' &&
+              ((Array.isArray(c.faceDescriptor) && c.faceDescriptor.length === 128) ||
+                (Array.isArray(c.faceTemplates) && c.faceTemplates.length > 0))
+          )
           .map((c) => ({
             id: c.id,
             uid: c.uid,
@@ -266,6 +298,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             walletBalance: c.walletBalance,
             faceEmbeddingId: c.faceEmbeddingId,
             faceDescriptor: c.faceDescriptor,
+            faceTemplates: c.faceTemplates,
             photoUrl: c.avatar,
             isRegistered: true,
             source: c.source
@@ -273,11 +306,24 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
 
         const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
           mirrored: true,
-          maxDistance: 0.50
+          maxDistance: 0.50,
+          enforceQuality: true,
+          requireLiveness: requireSmileOrBlink,
+          livenessSignals: {
+            blinkCount: liveTrack.blinkCount,
+            isSmiling: liveTrack.isSmiling
+          }
         });
 
-        if (res.status === 'no_face') {
+        if (res.status === 'no_face' || res.status === 'low_quality') {
           toast.error(res.message || 'Hakuna uso ulioonekana mbele ya kamera.');
+          setIsScanning(false);
+          return;
+        }
+
+        if (res.status === 'spoof_suspected') {
+          toast.warning(res.message || 'Tafadhali tabasamu au pepesa macho kuthibitisha uhai.');
+          speak('Tafadhali tabasamu kidogo au pepesa macho.');
           setIsScanning(false);
           return;
         }
@@ -300,6 +346,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
           walletBalance: res.customer.walletBalance,
           faceEmbeddingId: res.customer.faceEmbeddingId,
           faceDescriptor: res.customer.faceDescriptor,
+          faceTemplates: res.customer.faceTemplates,
           avatar: res.customer.photoUrl,
           category: 'Mteja wa PapoPay (Live)',
           isRegistered: true,
@@ -493,58 +540,69 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                   className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
                 />
 
+                {/* Live 68-Landmark & YOLO Biometric HUD */}
+                <BiometricFaceCanvas
+                  videoRef={videoRef}
+                  onFaceTracked={setLiveTrack}
+                  phase={
+                    faceRecognitionStatus === 'unregistered'
+                      ? 'unregistered'
+                      : isGateOpen
+                      ? 'success'
+                      : isScanning
+                      ? 'verifying'
+                      : 'align_center'
+                  }
+                  isUnregistered={faceRecognitionStatus === 'unregistered'}
+                  hudMode={hudMode}
+                  faceConfidence={selectedCustomer?.matchConfidence ?? liveTrack.confidence}
+                  lightingQuality={liveTrack.brightness}
+                  distanceCm={liveTrack.distanceCm}
+                />
+
                 {/* HUD Top Bar */}
-                <div className="absolute top-3 left-3 right-3 flex items-center justify-between text-[11px] font-mono text-cyan-400 bg-black/60 px-3 py-1.5 rounded-2xl backdrop-blur-md border border-cyan-500/30">
+                <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono text-cyan-300 bg-black/70 px-3 py-1.5 rounded-2xl backdrop-blur-md border border-cyan-500/30 tabular-nums">
                   <div className="flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                    <span className="text-white font-bold">TERMINAL-CAM #01</span>
+                    <span className={`w-2 h-2 rounded-full ${liveTrack.detected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                    <span className="text-white font-bold">KIOSK-CAM</span>
+                    <span className="hidden sm:inline text-cyan-300">
+                      {liveTrack.detected ? `${fps} FPS · ${liveTrack.qualityHint}` : 'Inasubiri Uso'}
+                    </span>
                   </div>
-                  <div className="flex items-center gap-3">
-                    <span>FPS: {fps}</span>
-                    <span>LIVENESS: 99.8%</span>
+                  <div className="flex items-center gap-1 bg-black/60 p-0.5 rounded-lg border border-white/10">
+                    {(['mesh', 'neural_box', 'liveness_depth'] as BiometricHudMode[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setHudMode(m)}
+                        className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                          hudMode === m ? 'bg-cyan-500 text-neutral-950' : 'text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {m === 'mesh' ? '68-Mesh' : m === 'neural_box' ? 'YOLO' : 'Depth'}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                {/* Murtaza Face Detection Box Overlay */}
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="relative w-56 h-64 border-2 border-dashed border-cyan-400/70 rounded-3xl flex flex-col justify-between p-2 shadow-[0_0_25px_rgba(34,211,238,0.25)]">
-                    {/* Corner Reticles */}
-                    <div className="absolute -top-1 -left-1 w-5 h-5 border-t-4 border-l-4 border-cyan-400" />
-                    <div className="absolute -top-1 -right-1 w-5 h-5 border-t-4 border-r-4 border-cyan-400" />
-                    <div className="absolute -bottom-1 -left-1 w-5 h-5 border-b-4 border-l-4 border-cyan-400" />
-                    <div className="absolute -bottom-1 -right-1 w-5 h-5 border-b-4 border-r-4 border-cyan-400" />
-
-                    {/* Laser Scanner line */}
-                    {isScanning && (
-                      <motion.div
-                        animate={{ y: [0, 210, 0] }}
-                        transition={{ repeat: Infinity, duration: 1.2, ease: "linear" }}
-                        className="w-full h-1 bg-gradient-to-r from-transparent via-cyan-300 to-transparent shadow-[0_0_15px_#22d3ee]"
+                {/* Selected customer badge */}
+                {selectedCustomer && (
+                  <div className="absolute bottom-8 left-3 right-3 z-20 bg-black/85 backdrop-blur-md p-2.5 rounded-xl border border-cyan-500/40 flex items-center justify-between">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <img
+                        src={selectedCustomer.avatar}
+                        alt="Face"
+                        className="w-8 h-8 rounded-full object-cover border border-cyan-400 shrink-0"
                       />
-                    )}
-
-                    {/* Customer Tag Box below the face */}
-                    {selectedCustomer && (
-                      <div className="mt-auto bg-black/80 backdrop-blur-md p-2 rounded-xl border border-cyan-500/40 text-left pointer-events-auto">
-                        <div className="flex items-center gap-2">
-                          <img
-                            src={selectedCustomer.avatar}
-                            alt="Face"
-                            className="w-8 h-8 rounded-full object-cover border border-cyan-400"
-                          />
-                          <div className="leading-tight">
-                            <p className="text-xs font-black text-white truncate max-w-[140px]">
-                              {selectedCustomer.name}
-                            </p>
-                            <p className="text-[10px] text-cyan-300 font-mono">
-                              Match: {(selectedCustomer.matchConfidence ?? 99.4).toFixed(1)}% &bull; {scanMode === 'live' ? 'Live AI' : 'Demo'}
-                            </p>
-                          </div>
-                        </div>
+                      <div className="leading-tight min-w-0">
+                        <p className="text-xs font-black text-white truncate">{selectedCustomer.name}</p>
+                        <p className="text-[10px] text-cyan-300 font-mono">
+                          Match: {(selectedCustomer.matchConfidence ?? 96.5).toFixed(1)}% &bull; {scanMode === 'live' ? 'Live 1:N' : 'Demo'}
+                        </p>
                       </div>
-                    )}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* Gate Opened Green Flash Overlay (If transit mode) */}
                 {isGateOpen && kioskMode === 'transit_gate' && (
@@ -609,27 +667,43 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                 )}
               </div>
 
-              {/* Action Trigger Button */}
-              <div className="flex flex-col sm:flex-row gap-3">
+              {/* Action Trigger & Liveness Gate */}
+              <div className="flex flex-col sm:flex-row gap-2.5">
                 <button
                   type="button"
                   disabled={isScanning}
                   onClick={triggerFaceRecognitionPass}
-                  className="flex-1 py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm shadow-xl shadow-cyan-600/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60"
+                  className="flex-1 min-h-[46px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm shadow-xl shadow-cyan-600/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60 cursor-pointer"
                 >
                   {isScanning ? (
                     <>
                       <RefreshCw className="w-5 h-5 animate-spin" />
-                      <span>Inachanganua Alama za Uso (Murtaza AI)...</span>
+                      <span>Inachanganua Alama 128-D...</span>
                     </>
                   ) : (
                     <>
                       <ScanFace className="w-5 h-5" />
                       <span>
-                        {kioskMode === 'transit_gate' ? 'Soma Uso & Fungua Geti (Pass)' : `Thibitisha Malipo ya TZS ${getModeFare(kioskMode).toLocaleString()}`}
+                        {kioskMode === 'transit_gate'
+                          ? 'Soma Uso & Fungua Geti (Pass)'
+                          : `Thibitisha Malipo ya TZS ${getModeFare(kioskMode).toLocaleString()}`}
                       </span>
                     </>
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRequireSmileOrBlink(!requireSmileOrBlink)}
+                  className={`min-h-[46px] px-3.5 py-2 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                    requireSmileOrBlink
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
+                  }`}
+                  title="Zuia picha/video feki kwa kutaka tabasamu au kupepesa macho"
+                >
+                  <Smile className="w-4 h-4" />
+                  <span>Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}</span>
                 </button>
               </div>
 
@@ -923,6 +997,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               walletBalance: c?.walletBalance ?? 0,
               faceEmbeddingId: c?.faceEmbeddingId || newReg.embeddingId,
               faceDescriptor: c?.faceDescriptor || newReg.faceDescriptor,
+              faceTemplates: c?.faceTemplates || newReg.faceTemplates,
               avatar: c?.photoUrl || newReg.photoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
               category: 'Mteja Aliyesajiliwa Mpya',
               isRegistered: true,

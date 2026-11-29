@@ -1,17 +1,33 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  ScanFace, CheckCircle2, AlertCircle, X, ShieldCheck,
-  Camera, RefreshCw, Sparkles, Volume2, VolumeX,
-  Phone, User, Check, Lock, Upload
+  ScanFace,
+  CheckCircle2,
+  AlertCircle,
+  X,
+  ShieldCheck,
+  Camera,
+  RefreshCw,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Phone,
+  User,
+  Check,
+  Lock,
+  Upload,
+  Smile,
+  Eye
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, FaceTrackResult } from './BiometricFaceCanvas';
 import { toast } from 'sonner';
 import {
-  captureMultiFrameFaceEnrollment,
+  averageDescriptors,
   ensureFaceModelsLoaded,
+  euclideanDistance,
   extractFaceBiometrics,
+  FaceTemplateEntry,
   matchFaceDescriptor,
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
@@ -30,6 +46,7 @@ interface FaceRegistrationModalProps {
     embeddingId: string;
     photoUrl?: string;
     faceDescriptor?: number[];
+    faceTemplates?: FaceTemplateEntry[];
     pin?: string;
     customer?: RegisteredFaceCustomer;
   }) => void;
@@ -40,6 +57,30 @@ interface FaceRegistrationModalProps {
 }
 
 type Step = 'info_form' | 'camera_capture' | 'analyzing_mesh' | 'completed';
+
+interface CaptureStageDef {
+  id: 'frontal' | 'smile' | 'angle_blink';
+  title: string;
+  instruction: string;
+}
+
+const CAPTURE_STAGES: CaptureStageDef[] = [
+  {
+    id: 'frontal',
+    title: '1. Tazama Moja kwa Moja',
+    instruction: 'Weka uso wako katikati kwenye mwanga mzuri'
+  },
+  {
+    id: 'smile',
+    title: '2. Tabasamu Kidogo',
+    instruction: 'Tabasamu kuonesha uhai (Smile Liveness)'
+  },
+  {
+    id: 'angle_blink',
+    title: '3. Pepesa au Geuza Kidogo',
+    instruction: 'Pepesa macho au geuza uso kidogo kwa uimara wa 1:N'
+  }
+];
 
 export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   isOpen,
@@ -61,15 +102,34 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   const [embeddingId, setEmbeddingId] = useState('');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [captureError, setCaptureError] = useState<string | null>(null);
+
+  // Live tracker telemetry
   const [isFaceReady, setIsFaceReady] = useState(false);
   const [liveConfidence, setLiveConfidence] = useState(0);
   const [liveLux, setLiveLux] = useState(85);
+  const [liveSharpness, setLiveSharpness] = useState(65);
   const [liveDistance, setLiveDistance] = useState(45);
+  const [liveQualityOk, setLiveQualityOk] = useState(false);
+  const [liveQualityScore, setLiveQualityScore] = useState(0);
+  const [liveQualityHint, setLiveQualityHint] = useState('Weka uso katikati ya kamera');
+  const [liveSmiling, setLiveSmiling] = useState(false);
+  const [liveBlinks, setLiveBlinks] = useState(0);
+  const [liveYaw, setLiveYaw] = useState(0);
   const [isCameraReady, setIsCameraReady] = useState(false);
+
+  // Guided 3-stage multi-template capture state
+  const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(true);
+  const [stageIndex, setStageIndex] = useState(0);
+  const [capturedTemplates, setCapturedTemplates] = useState<
+    Array<{ label: string; descriptor: number[]; photoUrl: string; confidence: number; qualityScore: number }>
+  >([]);
+  const [isStageBusy, setIsStageBusy] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const steadyFramesRef = useRef<number>(0);
+  const stageBlinkBaseRef = useRef<number>(0);
 
   const speak = (text: string) => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -125,25 +185,22 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       setCaptureError(null);
       setCameraError(null);
       setIsFaceReady(false);
+      setStageIndex(0);
+      setCapturedTemplates([]);
+      steadyFramesRef.current = 0;
+      stageBlinkBaseRef.current = 0;
       setFullName(initialName && initialName !== 'Mteja Mpya' ? initialName : '');
       setPhone(initialPhone && initialPhone !== '0755 000 111' ? initialPhone : '');
       setPin('1234');
       const generatedId = `EMB-TZ-${Math.floor(1000 + Math.random() * 9000)}-REG`;
       setEmbeddingId(generatedId);
       ensureFaceModelsLoaded().catch(() => {});
-      speak('Karibu kwenye usajili wa uso wa PapoPay. Jaza taarifa zako kisha upige picha ya uso.');
+      speak('Karibu kwenye usajili wa uso wa PapoPay. Jaza taarifa zako kisha upige picha 3 za uhakika.');
     } else {
       stopCamera();
     }
     return () => stopCamera();
   }, [isOpen, initialName, initialPhone]);
-
-  const handleFaceTracked = (info: FaceTrackResult) => {
-    setIsFaceReady(info.detected);
-    setLiveConfidence(info.confidence);
-    setLiveLux(info.brightness);
-    setLiveDistance(info.distanceCm);
-  };
 
   const handleProceedToCamera = () => {
     if (!fullName.trim() || fullName.trim().length < 2) {
@@ -159,24 +216,33 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       toast.error('Tafadhali weka PIN ya tarakimu 4 (mfano: 4829) kwa ajili ya kutoa pesa!');
       return;
     }
+    setStageIndex(0);
+    setCapturedTemplates([]);
+    steadyFramesRef.current = 0;
     setStep('camera_capture');
     startCamera();
-    speak('Weka uso wako katikati ya mduara kisha bofya kitufe cha kunasa uso.');
+    speak('Hatua ya kwanza: Tazama kamera moja kwa moja.');
   };
 
   const finalizeBiometricEnrollment = async (
-    descriptor: number[],
-    photoUrl: string,
-    confidence: number
+    templates: Array<{ label: string; descriptor: number[]; photoUrl: string; confidence: number; qualityScore: number }>,
+    livenessVerified: boolean
   ) => {
+    if (templates.length === 0) return;
+    const centroid = averageDescriptors(templates.map((t) => t.descriptor));
+    const bestSample = templates.reduce((a, b) => (b.qualityScore >= a.qualityScore ? b : a));
+    const faceTemplates: FaceTemplateEntry[] = templates.map((t) => ({
+      label: t.label,
+      descriptor: t.descriptor
+    }));
+
     setCaptureError(null);
-    setCapturedPhoto(photoUrl);
+    setCapturedPhoto(bestSample.photoUrl);
     setStep('analyzing_mesh');
     setAnalysisProgress(35);
     speak('Inachanganua alama 128 za uso na kuhifadhi kwenye mfumo salama wa PapoPay.');
 
     try {
-      // Duplicate identity protection: verify this face is not already registered to a different phone number
       const existingCustomers = await loadRegisteredFaceCustomers();
       const myNormPhone = normalizeTzPhone(phone);
       const otherCustomers = existingCustomers.filter(
@@ -184,9 +250,11 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       );
 
       setAnalysisProgress(65);
-      const dupCheck = matchFaceDescriptor(descriptor, otherCustomers, 0.42);
+      const dupCheck = matchFaceDescriptor(centroid, otherCustomers, 0.42);
       if (dupCheck.matched && dupCheck.candidate) {
         setStep('camera_capture');
+        setStageIndex(0);
+        setCapturedTemplates([]);
         const msg = `Tahadhari: Uso huu tayari umesajiliwa na ${dupCheck.candidate.name} (${dupCheck.candidate.phone}). Kila uso una akaunti yake.`;
         setCaptureError(msg);
         toast.error(msg, { duration: 6000 });
@@ -195,13 +263,21 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       }
 
       setAnalysisProgress(85);
+      const avgQuality = Math.round(templates.reduce((s, t) => s + t.qualityScore, 0) / templates.length);
       const savedCustomer = await saveEnrolledFaceCustomer({
         uid,
         name: fullName.trim(),
         phone: phone.trim(),
         embeddingId,
-        photoUrl,
-        faceDescriptor: descriptor,
+        photoUrl: bestSample.photoUrl,
+        faceDescriptor: centroid,
+        faceTemplates,
+        biometricProfile: {
+          qualityScore: avgQuality,
+          livenessVerified,
+          capturedStages: templates.map((t) => t.label),
+          modelVersion: 'resnet34-68lm-v2'
+        },
         dailyLimit,
         pin: pin.trim(),
         setAsCurrentDeviceProfile
@@ -213,9 +289,11 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       playPaymentChime();
       triggerHapticTap();
 
-      speak(`Hongera ${fullName.trim().split(' ')[0]}! Uso wako umesajiliwa kikamilifu kwa utambuzi wa asilimia ${Math.round(confidence)}.`);
+      speak(
+        `Hongera ${fullName.trim().split(' ')[0]}! Uso wako umesajiliwa kikamilifu kwa sampuli ${templates.length} za bayometriki.`
+      );
       toast.success(`Uso wa ${fullName.trim()} umesajiliwa kikamilifu!`, {
-        description: `Namba: ${phone.trim()} | Alama 128D zimehifadhiwa.`,
+        description: `Namba: ${phone.trim()} | Sampuli ${templates.length} (128-D) zimehifadhiwa.`,
         icon: '🎉'
       });
 
@@ -224,8 +302,9 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
           name: fullName.trim(),
           phone: phone.trim(),
           embeddingId,
-          photoUrl,
-          faceDescriptor: descriptor,
+          photoUrl: bestSample.photoUrl,
+          faceDescriptor: centroid,
+          faceTemplates,
           pin: pin.trim(),
           customer: savedCustomer
         });
@@ -239,32 +318,127 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
     }
   };
 
-  const handleCaptureFace = async () => {
-    setCaptureError(null);
+  const captureCurrentStage = async (manualTrigger = false) => {
+    if (isStageBusy) return;
     if (!videoRef.current || !isCameraReady || videoRef.current.readyState < 2) {
-      setCaptureError('Kamera bado haijawa tayari au imezuiwa. Tumia kitufe cha Pakia Picha.');
-      toast.error('Kamera haipo tayari. Pakia picha ya uso au wezesha kamera.');
+      if (manualTrigger) {
+        setCaptureError('Kamera bado haijawa tayari au imezuiwa. Tumia kitufe cha Pakia Picha.');
+        toast.error('Kamera haipo tayari. Pakia picha ya uso au wezesha kamera.');
+      }
       return;
     }
 
-    setStep('analyzing_mesh');
-    setAnalysisProgress(20);
-    speak('Inapiga picha na kupima alama za uso...');
+    const stage = CAPTURE_STAGES[stageIndex] || CAPTURE_STAGES[0];
+    setIsStageBusy(true);
+    setCaptureError(null);
 
-    const extraction = await captureMultiFrameFaceEnrollment(videoRef.current, 3, true);
-    if (!extraction.ok) {
-      setStep('camera_capture');
-      setCaptureError(extraction.message);
-      toast.error(extraction.message, { icon: '⚠️' });
-      speak('Hakuna uso ulioonekana wazi. Tafadhali sogea karibu kwenye mwanga mzuri.');
+    try {
+      const extraction = await extractFaceBiometrics(videoRef.current, {
+        mirrored: true,
+        requireSingleFace: true,
+        allowAngledPose: stage.id === 'angle_blink',
+        enforceQuality: !manualTrigger
+      });
+
+      if (!extraction.ok) {
+        if (manualTrigger || extraction.reason === 'multiple_faces') {
+          setCaptureError(extraction.message);
+          toast.error(extraction.message);
+        }
+        setIsStageBusy(false);
+        return;
+      }
+
+      if (extraction.antiSpoof && !extraction.antiSpoof.ok && extraction.antiSpoof.antiSpoofScore < 40) {
+        const spoofMsg = `Ulinzi wa Usajili: ${extraction.antiSpoof.hint}.`;
+        setCaptureError(spoofMsg);
+        if (manualTrigger) toast.error(spoofMsg);
+        setIsStageBusy(false);
+        return;
+      }
+
+      // Consistency guard: verify stages 2 & 3 belong to the SAME person as stage 1
+      if (capturedTemplates.length > 0) {
+        const dist = euclideanDistance(capturedTemplates[0].descriptor, extraction.descriptor);
+        if (dist > 0.48) {
+          setCaptureError('Mtu mwingine ameonekana mbele ya kamera. Tafadhali kamilisha hatua zote 3 na uso ule ule.');
+          toast.error('Uso haufanani na hatua ya 1! Anza upya.');
+          setIsStageBusy(false);
+          return;
+        }
+      }
+
+      const nextTemplates = [
+        ...capturedTemplates,
+        {
+          label: stage.id,
+          descriptor: extraction.descriptor,
+          photoUrl: extraction.photoUrl,
+          confidence: extraction.confidence,
+          qualityScore: extraction.quality.score
+        }
+      ];
+
+      setCapturedTemplates(nextTemplates);
+      triggerHapticTap();
+      steadyFramesRef.current = 0;
+
+      if (stageIndex + 1 < CAPTURE_STAGES.length) {
+        const nextIdx = stageIndex + 1;
+        setStageIndex(nextIdx);
+        stageBlinkBaseRef.current = liveBlinks;
+        speak(CAPTURE_STAGES[nextIdx].instruction);
+        toast.success(`Hatua ${stageIndex + 1}/3 imenaswa ✓`);
+      } else {
+        await finalizeBiometricEnrollment(nextTemplates, true);
+      }
+    } finally {
+      setIsStageBusy(false);
+    }
+  };
+
+  const handleFaceTracked = (info: FaceTrackResult) => {
+    setIsFaceReady(info.detected);
+    setLiveConfidence(info.confidence);
+    setLiveLux(info.brightness);
+    setLiveSharpness(info.sharpness);
+    setLiveDistance(info.distanceCm);
+    setLiveQualityOk(info.qualityOk);
+    setLiveQualityScore(info.qualityScore);
+    setLiveQualityHint(info.qualityHint);
+    setLiveSmiling(info.isSmiling);
+    setLiveBlinks(info.blinkCount);
+    setLiveYaw(info.headYaw);
+
+    if (step !== 'camera_capture' || !autoCaptureEnabled || isStageBusy || !info.detected || !info.qualityOk || info.spoofSuspected) {
+      steadyFramesRef.current = 0;
       return;
     }
 
-    await finalizeBiometricEnrollment(
-      extraction.descriptor,
-      extraction.photoUrl,
-      extraction.confidence
-    );
+    const stage = CAPTURE_STAGES[stageIndex];
+    if (!stage) return;
+
+    let stageConditionMet = false;
+    if (stage.id === 'frontal') {
+      stageConditionMet = Math.abs(info.headYaw) <= 14 && info.usingRealLandmarks;
+    } else if (stage.id === 'smile') {
+      stageConditionMet = info.isSmiling || info.smileScore >= 0.40;
+    } else if (stage.id === 'angle_blink') {
+      stageConditionMet =
+        info.blinkCount > stageBlinkBaseRef.current ||
+        info.isBlinking ||
+        Math.abs(info.headYaw) >= 7;
+    }
+
+    if (stageConditionMet) {
+      steadyFramesRef.current += 1;
+      if (steadyFramesRef.current >= 3) {
+        steadyFramesRef.current = 0;
+        captureCurrentStage(false);
+      }
+    } else {
+      steadyFramesRef.current = 0;
+    }
   };
 
   const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -288,9 +462,16 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       }
 
       await finalizeBiometricEnrollment(
-        extraction.descriptor,
-        extraction.photoUrl,
-        extraction.confidence
+        [
+          {
+            label: 'uploaded_photo',
+            descriptor: extraction.descriptor,
+            photoUrl: extraction.photoUrl,
+            confidence: extraction.confidence,
+            qualityScore: extraction.quality.score
+          }
+        ],
+        false
       );
     };
     reader.readAsDataURL(file);
@@ -298,27 +479,27 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
 
   if (!isOpen) return null;
 
+  const activeStage = CAPTURE_STAGES[stageIndex] || CAPTURE_STAGES[0];
+
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[2800] flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl">
+      <div className="fixed inset-0 z-[2800] flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl overflow-y-auto">
         <motion.div
           initial={{ opacity: 0, scale: 0.94, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.94, y: 15 }}
-          className="relative w-full max-w-md bg-[#0b1120] border border-cyan-500/40 rounded-[36px] overflow-hidden shadow-2xl shadow-cyan-950/80 flex flex-col text-white"
+          className="relative w-full max-w-md bg-[#0b1120] border border-cyan-500/40 rounded-[32px] overflow-hidden shadow-2xl shadow-cyan-950/80 flex flex-col text-white my-auto"
         >
           {/* Header */}
           <div className="p-5 pb-3 flex items-center justify-between border-b border-white/10 bg-[#0e1628]">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-cyan-500/20 border border-cyan-400 text-cyan-400 flex items-center justify-center shadow-lg shadow-cyan-500/20">
-                <ScanFace className="w-5 h-5 animate-pulse" />
+                <ScanFace className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-black text-white">
-                  Usajili wa Uso (Face Registration)
-                </h3>
-                <p className="text-[11px] text-cyan-300">
-                  Biometric Vector ID 128-D &bull; PapoPay Wakala
+                <h3 className="text-base font-black text-white">Usajili wa Uso (Face Registration)</h3>
+                <p className="text-[11px] text-cyan-300 font-mono">
+                  68-Landmark &bull; Multi-Angle 128-D
                 </p>
               </div>
             </div>
@@ -327,14 +508,14 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
               <button
                 type="button"
                 onClick={() => setSoundEnabled(!soundEnabled)}
-                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center"
+                className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center cursor-pointer"
               >
                 {soundEnabled ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4" />}
               </button>
               <button
                 type="button"
                 onClick={onClose}
-                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center"
+                className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -347,13 +528,19 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
               1. Taarifa &amp; PIN
             </span>
             <span>&bull;</span>
-            <span className={step === 'camera_capture' ? 'text-cyan-400 font-bold' : step === 'analyzing_mesh' || step === 'completed' ? 'text-emerald-400' : ''}>
-              2. Nasa Uso Halisi
+            <span
+              className={
+                step === 'camera_capture'
+                  ? 'text-cyan-400 font-bold'
+                  : step === 'analyzing_mesh' || step === 'completed'
+                  ? 'text-emerald-400'
+                  : ''
+              }
+            >
+              2. Sampuli 3 za Uso
             </span>
             <span>&bull;</span>
-            <span className={step === 'completed' ? 'text-emerald-400 font-bold' : ''}>
-              3. Imekamilika
-            </span>
+            <span className={step === 'completed' ? 'text-emerald-400 font-bold' : ''}>3. Imekamilika</span>
           </div>
 
           {/* Body Content */}
@@ -364,7 +551,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                 <div className="p-3 rounded-2xl bg-cyan-950/40 border border-cyan-500/20 text-xs text-cyan-200 flex items-start gap-2.5">
                   <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                   <p>
-                    Uso wako unasomwa na kutengenezewa <strong>alama fiche 128-D</strong> ili Wakala na Kiosk wamtambue muhusika sahihi pekee wakati wa kuweka au kutoa pesa.
+                    Mfumo utakusanya picha <strong>3 tofauti (kawaida, tabasamu, na pembe)</strong> baada ya kukagua mwanga na uwazi ili usitambuliwe kimakosa.
                   </p>
                 </div>
 
@@ -424,7 +611,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                           key={lim}
                           type="button"
                           onClick={() => setDailyLimit(lim)}
-                          className={`py-2 px-2 rounded-xl text-xs font-mono font-bold border transition-all cursor-pointer ${
+                          className={`py-2.5 px-2 rounded-xl text-xs font-mono font-bold border transition-all cursor-pointer tabular-nums ${
                             dailyLimit === lim
                               ? 'bg-cyan-500/20 border-cyan-400 text-white shadow-xs'
                               : 'bg-white/5 border-white/5 text-neutral-400'
@@ -440,18 +627,51 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                 <button
                   type="button"
                   onClick={handleProceedToCamera}
-                  className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all mt-2 cursor-pointer"
+                  className="w-full min-h-[44px] py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all mt-2 cursor-pointer"
                 >
                   <Camera className="w-4 h-4" />
-                  <span>Endelea Kupiga Picha ya Uso</span>
+                  <span>Endelea Kupiga Picha 3 za Uso</span>
                 </button>
               </div>
             )}
 
-            {/* STEP 2: CAMERA CAPTURE */}
+            {/* STEP 2: GUIDED 3-STAGE MULTI-ANGLE CAPTURE */}
             {step === 'camera_capture' && (
-              <div className="space-y-4 flex flex-col items-center">
-                <div className="relative w-64 h-64 rounded-full overflow-hidden border-4 border-cyan-500/60 bg-black flex items-center justify-center shadow-2xl shadow-cyan-950/60">
+              <div className="space-y-3.5 flex flex-col items-center">
+                {/* Stage Progress Bars */}
+                <div className="w-full grid grid-cols-3 gap-2">
+                  {CAPTURE_STAGES.map((st, idx) => {
+                    const done = idx < capturedTemplates.length;
+                    const active = idx === stageIndex;
+                    return (
+                      <div
+                        key={st.id}
+                        className={`p-2 rounded-xl border text-left transition-all ${
+                          done
+                            ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                            : active
+                            ? 'bg-cyan-500/15 border-cyan-400 text-white'
+                            : 'bg-white/5 border-white/10 text-neutral-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[10px] font-mono font-bold">
+                          <span>HATUA {idx + 1}/3</span>
+                          {done && <Check className="w-3 h-3 text-emerald-400" />}
+                        </div>
+                        <p className="text-[10px] font-bold truncate mt-0.5">
+                          {st.id === 'frontal' ? 'Moja kwa Moja' : st.id === 'smile' ? 'Tabasamu' : 'Pepesa / Pembe'}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Camera Viewport */}
+                <div
+                  className={`relative w-64 h-64 rounded-full overflow-hidden border-4 ${
+                    liveQualityOk && isFaceReady ? 'border-emerald-400/80' : 'border-cyan-500/60'
+                  } bg-black flex items-center justify-center shadow-2xl shadow-cyan-950/60 transition-colors`}
+                >
                   <video
                     ref={videoRef}
                     playsInline
@@ -463,7 +683,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   <BiometricFaceCanvas
                     videoRef={videoRef}
                     onFaceTracked={handleFaceTracked}
-                    phase="align_center"
+                    phase={activeStage.id === 'smile' ? 'smile_confirm' : activeStage.id === 'angle_blink' ? 'blink_detect' : 'align_center'}
                     isUnregistered={false}
                     hudMode="mesh"
                     faceConfidence={liveConfidence}
@@ -472,18 +692,35 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   />
 
                   <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                    <motion.div
-                      animate={{ rotate: 360 }}
-                      transition={{ repeat: Infinity, duration: 8, ease: 'linear' }}
-                      className="w-52 h-52 rounded-full border-2 border-dashed border-cyan-400/50"
-                    />
-                    <span className={`absolute bottom-3 text-[9px] font-mono px-2.5 py-0.5 rounded-full border ${
-                      isFaceReady
-                        ? 'bg-emerald-950/90 text-emerald-300 border-emerald-400/40'
-                        : 'bg-black/80 text-cyan-300 border-cyan-500/30'
-                    }`}>
-                      {isFaceReady ? 'USO TAYARI ✓ • 128-D VECTOR' : 'WEKA USO KATIKATI'}
+                    <span
+                      className={`absolute bottom-3 text-[9px] font-mono px-2.5 py-0.5 rounded-full border ${
+                        isFaceReady && liveQualityOk
+                          ? 'bg-emerald-950/90 text-emerald-300 border-emerald-400/40'
+                          : 'bg-black/85 text-amber-300 border-amber-500/40'
+                      }`}
+                    >
+                      {isFaceReady ? liveQualityHint.toUpperCase() : 'WEKA USO KATIKATI'}
                     </span>
+                  </div>
+                </div>
+
+                {/* Live Quality Telemetry Bar */}
+                <div className="w-full grid grid-cols-4 gap-1.5 text-center font-mono text-[10px] tabular-nums">
+                  <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <span className="text-neutral-400 block text-[9px]">MWANGA</span>
+                    <strong className={liveLux >= 24 ? 'text-emerald-400' : 'text-amber-400'}>{liveLux}%</strong>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <span className="text-neutral-400 block text-[9px]">UWAZI</span>
+                    <strong className={liveSharpness >= 18 ? 'text-emerald-400' : 'text-amber-400'}>{liveSharpness}</strong>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <span className="text-neutral-400 block text-[9px]">UMBALI</span>
+                    <strong className="text-cyan-300">{liveDistance}cm</strong>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <span className="text-neutral-400 block text-[9px]">UBORA</span>
+                    <strong className={liveQualityOk ? 'text-emerald-400' : 'text-amber-400'}>{liveQualityScore}%</strong>
                   </div>
                 </div>
 
@@ -494,33 +731,65 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   </div>
                 )}
 
-                <div className="text-center space-y-1">
-                  <p className="text-sm font-bold text-white">
-                    {isFaceReady ? 'Uso Umeonekana Vizuri — Bofya Nasa!' : 'Weka Uso Wako Katikati ya Mduara'}
-                  </p>
-                  <p className="text-xs text-neutral-400">
-                    Mfumo utakusanya picha 3 za uhakika na kuunda alama fiche za kukutambua kwa Wakala.
-                  </p>
+                {/* Active Stage Prompt */}
+                <div className="w-full p-3 rounded-2xl bg-cyan-950/30 border border-cyan-500/25 text-center space-y-1">
+                  <div className="flex items-center justify-center gap-1.5 text-sm font-black text-white">
+                    {activeStage.id === 'smile' ? (
+                      <Smile className="w-4 h-4 text-emerald-400" />
+                    ) : activeStage.id === 'angle_blink' ? (
+                      <Eye className="w-4 h-4 text-cyan-400" />
+                    ) : (
+                      <ScanFace className="w-4 h-4 text-cyan-400" />
+                    )}
+                    <span>{activeStage.title}</span>
+                  </div>
+                  <p className="text-xs text-neutral-300">{activeStage.instruction}</p>
+                  {activeStage.id === 'smile' && liveSmiling && (
+                    <p className="text-[11px] font-mono text-emerald-400 font-bold">✓ Tabasamu limeonekana!</p>
+                  )}
+                  {activeStage.id === 'angle_blink' && Math.abs(liveYaw) >= 7 && (
+                    <p className="text-[11px] font-mono text-emerald-400 font-bold">✓ Mkao wa pembe umeonekana!</p>
+                  )}
                 </div>
 
                 <div className="flex flex-col w-full gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={handleCaptureFace}
-                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all cursor-pointer"
+                    disabled={isStageBusy}
+                    onClick={() => captureCurrentStage(true)}
+                    className="w-full min-h-[44px] py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all cursor-pointer disabled:opacity-60"
                   >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Nasa Uso &amp; Sajili (Capture 128-D)</span>
+                    {isStageBusy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    <span>
+                      {stageIndex + 1 < CAPTURE_STAGES.length
+                        ? `Nasa Hatua ${stageIndex + 1}/3 Sasa`
+                        : 'Kamilisha & Hifadhi Alama 128-D'}
+                    </span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-300 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Au Pakia Picha ya Uso (Upload Photo)</span>
-                  </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAutoCaptureEnabled(!autoCaptureEnabled)}
+                      className={`px-3 py-2.5 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                        autoCaptureEnabled
+                          ? 'bg-cyan-500/15 border-cyan-500/30 text-cyan-300'
+                          : 'bg-white/5 border-white/10 text-neutral-400'
+                      }`}
+                    >
+                      Auto-Capture: {autoCaptureEnabled ? 'ON' : 'OFF'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="flex-1 py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-300 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Pakia Picha ya Uso</span>
+                    </button>
+                  </div>
+
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -541,16 +810,12 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   ) : (
                     <RefreshCw className="w-10 h-10 text-cyan-400 animate-spin" />
                   )}
-                  <Sparkles className="w-5 h-5 text-amber-300 absolute top-2 right-2 animate-pulse" />
+                  <Sparkles className="w-5 h-5 text-amber-300 absolute top-2 right-2" />
                 </div>
 
                 <div className="space-y-1">
-                  <h4 className="text-base font-black text-white">
-                    Inachanganua Alama 128-D za Uso...
-                  </h4>
-                  <p className="text-xs text-neutral-400 font-mono">
-                    Vector ID: {embeddingId}
-                  </p>
+                  <h4 className="text-base font-black text-white">Inaunganisha Sampuli &amp; Alama 128-D...</h4>
+                  <p className="text-xs text-neutral-400 font-mono">Vector ID: {embeddingId}</p>
                 </div>
 
                 <div className="w-full max-w-xs bg-neutral-800 rounded-full h-2 overflow-hidden mt-2">
@@ -560,26 +825,24 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                     transition={{ duration: 0.3 }}
                   />
                 </div>
-                <span className="text-xs font-mono text-cyan-300">{analysisProgress}% Complete</span>
+                <span className="text-xs font-mono text-cyan-300 tabular-nums">{analysisProgress}% Complete</span>
               </div>
             )}
 
             {/* STEP 4: COMPLETED */}
             {step === 'completed' && (
               <div className="py-6 flex flex-col items-center justify-center space-y-3 text-center">
-                <div className="w-20 h-20 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-[0_0_35px_#10b981] animate-bounce">
+                <div className="w-20 h-20 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-[0_0_35px_#10b981]">
                   <Check className="w-10 h-10 stroke-[3]" />
                 </div>
 
                 <div className="space-y-1">
-                  <h4 className="text-lg font-black text-white">
-                    Hongera, Uso Umesajiliwa!
-                  </h4>
+                  <h4 className="text-lg font-black text-white">Hongera, Uso Umesajiliwa!</h4>
                   <p className="text-xs text-emerald-300 font-bold">
                     {fullName} &bull; {phone}
                   </p>
                   <p className="text-xs text-neutral-400 max-w-xs mt-2">
-                    Sasa Wakala akiskani sura yako atakutambua moja kwa moja kwa kuweka na kutoa pesa!
+                    Sampuli zako zimehifadhiwa. Sasa Wakala, Merchant POS, na Kiosk watakutambua kwa haraka zaidi!
                   </p>
                 </div>
               </div>

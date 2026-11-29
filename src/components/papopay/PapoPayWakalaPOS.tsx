@@ -13,6 +13,7 @@ import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from './Biomet
 import { FaceRegistrationModal } from './FaceRegistrationModal';
 import {
   ensureFaceModelsLoaded,
+  FaceTemplateEntry,
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
 import {
@@ -35,6 +36,7 @@ export interface VerifiedCustomer {
   walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
+  faceTemplates?: FaceTemplateEntry[];
   avatar: string;
   isRegistered: boolean;
   pin?: string;
@@ -135,11 +137,16 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   const [txSuccess, setTxSuccess] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
 
-  // Telemetry
-  const [liveConfidence, setLiveConfidence] = useState(99.4);
-  const [liveDistance, setLiveDistance] = useState(42);
-  const [liveLux, setLiveLux] = useState(92);
+  // Telemetry & Liveness
+  const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(false);
+  const [liveConfidence, setLiveConfidence] = useState(0);
+  const [liveDistance, setLiveDistance] = useState(45);
+  const [liveLux, setLiveLux] = useState(85);
   const [liveYaw, setLiveYaw] = useState(0);
+  const [liveSharpness, setLiveSharpness] = useState(65);
+  const [liveQualityHint, setLiveQualityHint] = useState('Weka uso katikati ya kamera');
+  const [liveBlinks, setLiveBlinks] = useState(0);
+  const [liveSmiling, setLiveSmiling] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -253,12 +260,25 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       const enrolledCandidates = registeredPool.filter((c) => c.isRegistered);
       const res = await identifyCustomerFromCamera(videoRef.current, enrolledCandidates, {
         mirrored: true,
-        maxDistance: 0.50
+        maxDistance: 0.50,
+        enforceQuality: true,
+        requireLiveness: requireSmileOrBlink,
+        livenessSignals: {
+          blinkCount: liveBlinks,
+          isSmiling: liveSmiling
+        }
       });
 
-      if (res.status === 'no_face') {
+      if (res.status === 'no_face' || res.status === 'low_quality') {
         setFaceSystemStatus('scanning');
-        toast.error(res.message || 'Weka uso katikati ya kamera na ujaribu tena.');
+        toast.warning(res.message || 'Weka uso katikati ya kamera kwenye mwanga mzuri na ujaribu tena.');
+        return;
+      }
+
+      if (res.status === 'spoof_suspected') {
+        setFaceSystemStatus('scanning');
+        speak('Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.');
+        toast.warning(res.message || 'Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.');
         return;
       }
 
@@ -273,6 +293,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           walletBalance: c.walletBalance,
           faceEmbeddingId: c.faceEmbeddingId,
           faceDescriptor: c.faceDescriptor,
+          faceTemplates: c.faceTemplates,
           avatar: c.photoUrl,
           isRegistered: true,
           pin: c.pin,
@@ -305,10 +326,14 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
     setLiveYaw(data.headYaw);
+    setLiveSharpness(data.sharpness);
+    setLiveQualityHint(data.qualityHint);
+    setLiveBlinks(data.blinkCount);
+    setLiveSmiling(data.isSmiling);
 
     if (verificationMode !== 'live') return;
 
-    if (data.detected && data.confidence >= 84) {
+    if (data.detected && data.qualityOk && data.confidence >= 84) {
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
         posFaceDebounceRef.current++;
         if (posFaceDebounceRef.current >= 4) {
@@ -522,6 +547,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     embeddingId: string;
     photoUrl?: string;
     faceDescriptor?: number[];
+    faceTemplates?: FaceTemplateEntry[];
     pin?: string;
     customer?: RegisteredFaceCustomer;
   }) => {
@@ -538,6 +564,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       walletBalance: c?.walletBalance ?? 0,
       faceEmbeddingId: c?.faceEmbeddingId || data.embeddingId,
       faceDescriptor: c?.faceDescriptor || data.faceDescriptor,
+      faceTemplates: c?.faceTemplates || data.faceTemplates,
       avatar: c?.photoUrl || data.photoUrl || DEFAULT_DEMO_CUSTOMER.avatar,
       isRegistered: true,
       pin: c?.pin || data.pin || '1234',
@@ -741,10 +768,11 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
               />
 
-              {/* 3D Face Biometric Canvas Overlay */}
+              {/* 68-Landmark & YOLO Biometric Canvas Overlay */}
               <BiometricFaceCanvas
                 videoRef={videoRef}
                 onFaceTracked={handleFaceTracked}
+                mirrored={true}
                 phase={
                   faceSystemStatus === 'unregistered'
                     ? 'unregistered'
@@ -763,8 +791,8 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
               />
 
               {/* Top Corner AI Badge */}
-              <div className="absolute top-3 left-3 z-20 flex items-center gap-2">
-                <span className={`px-2.5 py-1 rounded-xl backdrop-blur-md text-[10px] font-mono border flex items-center gap-1.5 ${
+              <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[58%]">
+                <span className={`px-2.5 py-1 rounded-xl backdrop-blur-md text-[10px] font-mono border flex items-center gap-1.5 truncate tabular-nums ${
                   faceSystemStatus === 'matched'
                     ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
                     : faceSystemStatus === 'unregistered'
@@ -772,40 +800,38 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     : 'bg-black/75 text-cyan-300 border-cyan-500/30'
                 }`}>
                   {faceSystemStatus === 'querying' ? (
-                    <RefreshCw className="w-3 h-3 text-cyan-400 animate-spin" />
+                    <RefreshCw className="w-3 h-3 text-cyan-400 animate-spin shrink-0" />
                   ) : faceSystemStatus === 'matched' ? (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
                   ) : (
-                    <Sparkles className="w-3 h-3 text-cyan-400" />
+                    <Sparkles className="w-3 h-3 text-cyan-400 shrink-0" />
                   )}
-                  <span>
+                  <span className="truncate">
                     {faceSystemStatus === 'querying'
                       ? 'Inatafuta kwenye mfumo...'
                       : faceSystemStatus === 'matched'
-                      ? `Sura Imethibitishwa ${(matchedCustomer?.matchConfidence ?? 99.0).toFixed(1)}%`
+                      ? `Sura Imethibitishwa ${(matchedCustomer?.matchConfidence ?? 96.5).toFixed(1)}%`
                       : faceSystemStatus === 'unregistered'
-                      ? 'Sura Haipo Kwenye Mfumo ⚠️'
-                      : 'Inasoma Sura kwa Kamera'}
+                      ? 'Sura Haipo Kwenye Mfumo'
+                      : `${liveQualityHint} · Uwazi ${Math.round(liveSharpness)}%`}
                   </span>
                 </span>
               </div>
 
               {/* HUD Mode Switcher button */}
               <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-black/80 backdrop-blur-md p-1 rounded-xl border border-white/10 text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setHudMode('mesh')}
-                  className={`px-2 py-0.5 rounded-lg ${hudMode === 'mesh' ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400'}`}
-                >
-                  3D Mesh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setHudMode('neural_box')}
-                  className={`px-2 py-0.5 rounded-lg ${hudMode === 'neural_box' ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400'}`}
-                >
-                  YOLO
-                </button>
+                {(['mesh', 'neural_box', 'liveness_depth'] as BiometricHudMode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setHudMode(m)}
+                    className={`px-2 py-0.5 rounded-lg cursor-pointer ${
+                      hudMode === m ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400 hover:text-white'
+                    }`}
+                  >
+                    {m === 'mesh' ? '68-Mesh' : m === 'neural_box' ? 'YOLO' : 'Depth'}
+                  </button>
+                ))}
               </div>
 
               {/* CASE 1: SURA HAIPO KWENYE MFUMO (UNREGISTERED ALERT OVERLAY) */}
@@ -894,21 +920,35 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
 
             {/* LIVE SYSTEM CONTROLS & MODE SWITCHER */}
             <div className="w-full bg-neutral-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => executeLiveSystemSearch(verificationMode)}
-                  className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold flex items-center gap-1.5 transition-colors"
+                  className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Scan Upya Sura</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRequireSmileOrBlink(!requireSmileOrBlink)}
+                  className={`px-3 py-2 rounded-xl border font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    requireSmileOrBlink
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
+                  }`}
+                  title="Zuia picha/video feki kwa kutaka tabasamu au kupepesa macho"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}</span>
                 </button>
 
                 {faceSystemStatus === 'unregistered' && (
                   <button
                     type="button"
                     onClick={() => setIsFaceEnrollOpen(true)}
-                    className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold flex items-center gap-1.5 transition-colors"
+                    className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>Fungua Fomu ya Usajili</span>

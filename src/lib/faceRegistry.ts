@@ -15,8 +15,18 @@ import {
   extractFaceBiometrics,
   matchFaceDescriptor,
   normalizeTzPhone,
-  FaceMatchResult
+  AntiSpoofAnalysis,
+  FaceMatchResult,
+  FaceQualityMetrics,
+  FaceTemplateEntry
 } from './faceBiometrics';
+
+export interface BiometricEnrollmentMeta {
+  qualityScore: number;
+  livenessVerified: boolean;
+  capturedStages: string[];
+  modelVersion: string;
+}
 
 export interface RegisteredFaceCustomer {
   id: string;
@@ -27,6 +37,8 @@ export interface RegisteredFaceCustomer {
   walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
+  faceTemplates?: FaceTemplateEntry[];
+  biometricProfile?: BiometricEnrollmentMeta;
   photoUrl: string;
   isRegistered: boolean;
   hasAccountButNoFace?: boolean;
@@ -44,6 +56,8 @@ export interface SaveFaceCustomerInput {
   embeddingId: string;
   photoUrl: string;
   faceDescriptor: number[];
+  faceTemplates?: FaceTemplateEntry[];
+  biometricProfile?: BiometricEnrollmentMeta;
   dailyLimit?: number;
   nidaNumber?: string;
   pin?: string;
@@ -64,6 +78,17 @@ function safeParseArray(raw: string | null): any[] {
   } catch {
     return [];
   }
+}
+
+function sanitizeTemplates(raw: any): FaceTemplateEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = raw
+    .filter((t) => t && typeof t === 'object' && Array.isArray(t.descriptor) && t.descriptor.length === 128)
+    .map((t) => ({
+      label: String(t.label || 'frontal'),
+      descriptor: t.descriptor.map((v: any) => Number(v) || 0)
+    }));
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 /**
@@ -118,9 +143,9 @@ export function readLocalRegisteredCustomers(): RegisteredFaceCustomer[] {
 
     const isEnrolled = Boolean(raw.isEnrolled ?? raw.hasFaceEnrolled ?? raw.isRegistered);
     const hasDesc = Array.isArray(raw.faceDescriptor) && raw.faceDescriptor.length === 128;
+    const templates = sanitizeTemplates(raw.faceTemplates);
     const prev = map.get(key);
 
-    // Prefer records that are enrolled and have descriptor vectors
     const candidate: RegisteredFaceCustomer = {
       id: raw.uid || raw.id || `face_${key}`,
       uid: raw.uid,
@@ -130,6 +155,8 @@ export function readLocalRegisteredCustomers(): RegisteredFaceCustomer[] {
       walletBalance: typeof raw.walletBalance === 'number' ? raw.walletBalance : prev?.walletBalance ?? 0,
       faceEmbeddingId: isEnrolled ? (raw.embeddingId || raw.faceEmbeddingId || `EMB-TZ-${key.slice(-4)}`) : 'NOT_ENROLLED',
       faceDescriptor: hasDesc ? raw.faceDescriptor : prev?.faceDescriptor,
+      faceTemplates: templates || prev?.faceTemplates,
+      biometricProfile: raw.biometricProfile || prev?.biometricProfile,
       photoUrl: raw.photoUrl || raw.facePhotoUrl || prev?.photoUrl || DEFAULT_AVATAR,
       isRegistered: isEnrolled,
       hasAccountButNoFace: !isEnrolled,
@@ -174,11 +201,15 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
     byKey.set(key, {
       ...prev,
       ...cust,
-      // Keep descriptor/photo/pin if newer entry missed it
       faceDescriptor:
         Array.isArray(cust.faceDescriptor) && cust.faceDescriptor.length === 128
           ? cust.faceDescriptor
           : prev.faceDescriptor,
+      faceTemplates:
+        Array.isArray(cust.faceTemplates) && cust.faceTemplates.length > 0
+          ? cust.faceTemplates
+          : prev.faceTemplates,
+      biometricProfile: cust.biometricProfile || prev.biometricProfile,
       photoUrl: cust.photoUrl && cust.photoUrl !== DEFAULT_AVATAR ? cust.photoUrl : prev.photoUrl,
       pin: cust.pin || prev.pin,
       walletBalance:
@@ -193,7 +224,6 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
   readLocalRegisteredCustomers().forEach(put);
 
   try {
-    // Query customers & face-enrolled users from Firestore
     const faceQ = query(collection(db, 'users'), where('hasFaceEnrolled', '==', true), limit(150));
     const snap = await getDocs(faceQ);
     snap.forEach((d) => {
@@ -209,6 +239,8 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
         walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
         faceEmbeddingId: data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`,
         faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
+        faceTemplates: sanitizeTemplates(data.faceTemplates),
+        biometricProfile: data.biometricProfile,
         photoUrl: data.facePhotoUrl || data.photoURL || DEFAULT_AVATAR,
         isRegistered: Boolean(data.hasFaceEnrolled),
         hasAccountButNoFace: !data.hasFaceEnrolled,
@@ -220,7 +252,6 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
       });
     });
 
-    // Also load customer accounts that have NOT enrolled a face yet so Wakala sees "Akaunti Ipo, Bado Uso"
     const custQ = query(collection(db, 'users'), where('role', '==', 'customer'), limit(100));
     const custSnap = await getDocs(custQ);
     custSnap.forEach((d) => {
@@ -237,6 +268,8 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
         walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
         faceEmbeddingId: data.hasFaceEnrolled ? (data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`) : 'NOT_ENROLLED',
         faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
+        faceTemplates: sanitizeTemplates(data.faceTemplates),
+        biometricProfile: data.biometricProfile,
         photoUrl: data.facePhotoUrl || data.photoURL || DEFAULT_AVATAR,
         isRegistered: Boolean(data.hasFaceEnrolled),
         hasAccountButNoFace: !data.hasFaceEnrolled,
@@ -285,7 +318,7 @@ export function subscribeEnrolledFaceCustomers(
 
 /**
  * Save a newly registered (or updated) face customer to BOTH Firestore `users` AND localStorage registry.
- * Never overwrites other registered customers in the multi-user registry!
+ * Stores multi-angle templates as Firestore-safe object entries [{ label, descriptor }] (never nested arrays).
  */
 export async function saveEnrolledFaceCustomer(
   input: SaveFaceCustomerInput
@@ -294,8 +327,8 @@ export async function saveEnrolledFaceCustomer(
   const cleanName = input.name.trim();
   const cleanPhone = input.phone.trim();
   const nowIso = new Date().toISOString();
+  const cleanTemplates = sanitizeTemplates(input.faceTemplates);
 
-  // Check if a Firestore user already exists for this uid or phone
   let docId = input.uid || '';
   let existingBalance: number | undefined;
   let existingPin: string | undefined;
@@ -349,6 +382,8 @@ export async function saveEnrolledFaceCustomer(
     walletBalance: finalBalance,
     faceEmbeddingId: input.embeddingId,
     faceDescriptor: input.faceDescriptor,
+    faceTemplates: cleanTemplates,
+    biometricProfile: input.biometricProfile,
     photoUrl: input.photoUrl,
     isRegistered: true,
     hasAccountButNoFace: false,
@@ -359,7 +394,6 @@ export async function saveEnrolledFaceCustomer(
     source: 'firestore'
   };
 
-  // 1. Persist to Firestore `users/{docId}`
   try {
     const userRef = doc(db, 'users', docId);
     const firestorePayload: any = {
@@ -379,6 +413,8 @@ export async function saveEnrolledFaceCustomer(
       walletBalance: finalBalance,
       updatedAt: serverTimestamp()
     };
+    if (cleanTemplates) firestorePayload.faceTemplates = cleanTemplates;
+    if (input.biometricProfile) firestorePayload.biometricProfile = input.biometricProfile;
     if (input.nidaNumber) firestorePayload.nidaNumber = input.nidaNumber;
     if (!input.uid) {
       firestorePayload.role = 'customer';
@@ -389,7 +425,6 @@ export async function saveEnrolledFaceCustomer(
     console.error('[FaceRegistry] Failed persisting enrolled face to Firestore:', err);
   }
 
-  // 2. Persist into multi-user localStorage registries (preserving other customers!)
   try {
     const localRecord = {
       id: docId,
@@ -400,6 +435,8 @@ export async function saveEnrolledFaceCustomer(
       normalizedPhone: normPhone,
       embeddingId: input.embeddingId,
       faceDescriptor: input.faceDescriptor,
+      faceTemplates: cleanTemplates,
+      biometricProfile: input.biometricProfile,
       photoUrl: input.photoUrl,
       walletBalance: finalBalance,
       dailyLimit: input.dailyLimit || 500000,
@@ -432,24 +469,81 @@ export async function saveEnrolledFaceCustomer(
 
 /**
  * Perform real 1:N biometric identification from a live video or image snapshot against ALL registered customers.
+ * Supports GemsLabs quality checks, multi-template matching, and active liveness anti-spoof signals.
  */
 export async function identifyCustomerFromCamera(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | string,
   candidates: RegisteredFaceCustomer[],
-  options?: { mirrored?: boolean; maxDistance?: number }
+  options?: {
+    mirrored?: boolean;
+    maxDistance?: number;
+    enforceQuality?: boolean;
+    enforceAntiSpoof?: boolean;
+    requireLiveness?: boolean;
+    livenessSignals?: { blinkCount?: number; isSmiling?: boolean; smileObserved?: boolean };
+  }
 ): Promise<{
-  status: 'matched' | 'unregistered' | 'no_face';
+  status: 'matched' | 'unregistered' | 'no_face' | 'low_quality' | 'spoof_suspected';
   customer?: RegisteredFaceCustomer;
   match?: FaceMatchResult<RegisteredFaceCustomer>;
   probePhotoUrl?: string;
   probeDescriptor?: number[];
+  quality?: FaceQualityMetrics;
+  antiSpoof?: AntiSpoofAnalysis;
+  lowLightEnhanced?: boolean;
+  cosineSimilarity?: number;
+  livenessPassed?: boolean;
   message?: string;
 }> {
-  const probe = await extractFaceBiometrics(source, { mirrored: options?.mirrored ?? true });
+  const probe = await extractFaceBiometrics(source, {
+    mirrored: options?.mirrored ?? true,
+    enforceQuality: options?.enforceQuality ?? false
+  });
   if (!probe.ok) {
     return {
-      status: 'no_face',
+      status: probe.reason === 'low_quality' ? 'low_quality' : 'no_face',
+      quality: probe.quality,
       message: probe.message
+    };
+  }
+
+  // Passive Anti-Spoof check (texture, LCD glare, Moiré & 3D nasal protrusion)
+  if (
+    probe.antiSpoof &&
+    !probe.antiSpoof.ok &&
+    (options?.enforceAntiSpoof || options?.requireLiveness || probe.antiSpoof.antiSpoofScore < 38)
+  ) {
+    return {
+      status: 'spoof_suspected',
+      probePhotoUrl: probe.photoUrl,
+      probeDescriptor: probe.descriptor,
+      quality: probe.quality,
+      antiSpoof: probe.antiSpoof,
+      lowLightEnhanced: probe.lowLightEnhanced,
+      livenessPassed: false,
+      message: `Ulinzi wa Anti-Spoof: ${probe.antiSpoof.hint}.`
+    };
+  }
+
+  // Optional active liveness gate (blink OR smile detected either on frame or tracked in HUD)
+  const sig = options?.livenessSignals;
+  const liveExpressionOk =
+    probe.smileScore >= 0.42 ||
+    probe.ear < 0.22 ||
+    Boolean(sig?.smileObserved) ||
+    Boolean(sig?.isSmiling) ||
+    Number(sig?.blinkCount || 0) > 0;
+
+  if (options?.requireLiveness && !liveExpressionOk) {
+    return {
+      status: 'spoof_suspected',
+      probePhotoUrl: probe.photoUrl,
+      probeDescriptor: probe.descriptor,
+      quality: probe.quality,
+      antiSpoof: probe.antiSpoof,
+      lowLightEnhanced: probe.lowLightEnhanced,
+      livenessPassed: false,
+      message: 'Ulinzi wa Liveness: Tafadhali tabasamu kidogo au pepesa macho mbele ya kamera kuthibitisha uhai.'
     };
   }
 
@@ -462,7 +556,12 @@ export async function identifyCustomerFromCamera(
       customer: match.candidate,
       match,
       probePhotoUrl: probe.photoUrl,
-      probeDescriptor: probe.descriptor
+      probeDescriptor: probe.descriptor,
+      quality: probe.quality,
+      antiSpoof: probe.antiSpoof,
+      lowLightEnhanced: probe.lowLightEnhanced,
+      cosineSimilarity: match.cosineSimilarity,
+      livenessPassed: liveExpressionOk
     };
   }
 
@@ -471,6 +570,11 @@ export async function identifyCustomerFromCamera(
     match,
     probePhotoUrl: probe.photoUrl,
     probeDescriptor: probe.descriptor,
+    quality: probe.quality,
+    antiSpoof: probe.antiSpoof,
+    lowLightEnhanced: probe.lowLightEnhanced,
+    cosineSimilarity: match.cosineSimilarity,
+    livenessPassed: liveExpressionOk,
     message:
       match.reason === 'ambiguous_match'
         ? 'Utambuzi haujawa wazi kabisa. Sogea karibu kwenye mwanga mzuri na skani tena.'
@@ -499,7 +603,6 @@ export async function recordWakalaFaceTransaction(params: {
     params;
   const normPhone = customer.normalizedPhone || normalizeTzPhone(customer.phone);
 
-  // 1. Update customer's Firestore user balance + write payment receipt doc
   try {
     if (customer.id && !customer.id.startsWith('cust_unreg_') && customer.source !== 'demo') {
       await updateDoc(doc(db, 'users', customer.id), {
@@ -530,7 +633,6 @@ export async function recordWakalaFaceTransaction(params: {
     console.warn('[FaceRegistry] Firestore transaction persistence warning:', err);
   }
 
-  // 2. Sync localStorage registries for offline consistency
   try {
     const updateEntry = (f: any) => {
       const fNorm = normalizeTzPhone(f.normalizedPhone || f.phone);

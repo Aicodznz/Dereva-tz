@@ -21,6 +21,7 @@ import {
   captureMultiFrameFaceEnrollment,
   ensureFaceModelsLoaded,
   extractFaceBiometrics,
+  FaceTemplateEntry,
   matchFaceDescriptor,
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
@@ -43,6 +44,7 @@ export interface SimulatedCustomer {
   walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
+  faceTemplates?: FaceTemplateEntry[];
   avatar: string;
   isRegistered: boolean;
   hasAccountButNoFace?: boolean;
@@ -167,6 +169,7 @@ export default function WakalaDashboard() {
           walletBalance: r.walletBalance,
           faceEmbeddingId: r.faceEmbeddingId,
           faceDescriptor: r.faceDescriptor,
+          faceTemplates: r.faceTemplates,
           avatar: r.photoUrl,
           isRegistered: r.isRegistered,
           hasAccountButNoFace: r.hasAccountButNoFace,
@@ -265,10 +268,15 @@ export default function WakalaDashboard() {
   const [isProcessingAction, setIsProcessingAction] = useState(false);
 
   // Live Telemetry from BiometricFaceCanvas
-  const [liveConfidence, setLiveConfidence] = useState(99.4);
-  const [liveDistance, setLiveDistance] = useState(42);
-  const [liveLux, setLiveLux] = useState(92);
+  const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(false);
+  const [liveConfidence, setLiveConfidence] = useState(0);
+  const [liveDistance, setLiveDistance] = useState(45);
+  const [liveLux, setLiveLux] = useState(85);
   const [liveYaw, setLiveYaw] = useState(0);
+  const [liveSharpness, setLiveSharpness] = useState(65);
+  const [liveQualityHint, setLiveQualityHint] = useState('Weka uso katikati ya kamera');
+  const [liveBlinks, setLiveBlinks] = useState(0);
+  const [liveSmiling, setLiveSmiling] = useState(false);
 
   // Float modal & Receipt modal
   const [isFloatModalOpen, setIsFloatModalOpen] = useState(false);
@@ -420,17 +428,21 @@ export default function WakalaDashboard() {
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
     setLiveYaw(data.headYaw);
+    setLiveSharpness(data.sharpness);
+    setLiveQualityHint(data.qualityHint);
+    setLiveBlinks(data.blinkCount);
+    setLiveSmiling(data.isSmiling);
 
     if (detectionMode !== 'live_camera') return;
 
-    if (data.detected && data.confidence >= 88) {
+    if (data.detected && data.qualityOk && data.confidence >= 82) {
       setLiveFaceDetected(true);
       if (faceAbsentTimeoutRef.current) {
         clearTimeout(faceAbsentTimeoutRef.current);
         faceAbsentTimeoutRef.current = null;
       }
 
-      // Require 4 consecutive callbacks of confirmed human face presence (~720ms) before initiating search
+      // Require 4 consecutive callbacks of quality-verified human face (~720ms) before initiating search
       if (searchState === 'idle_no_face' && !isSearchingRef.current) {
         facePresenceCountRef.current++;
         if (facePresenceCountRef.current >= 4) {
@@ -439,7 +451,7 @@ export default function WakalaDashboard() {
         }
       }
     } else {
-      setLiveFaceDetected(false);
+      setLiveFaceDetected(data.detected);
       facePresenceCountRef.current = 0;
 
       // When person steps away from the camera, return to idle standby after 3.5 seconds
@@ -508,6 +520,7 @@ export default function WakalaDashboard() {
           walletBalance: c.walletBalance,
           faceEmbeddingId: c.faceEmbeddingId,
           faceDescriptor: c.faceDescriptor,
+          faceTemplates: c.faceTemplates,
           photoUrl: c.avatar,
           isRegistered: c.isRegistered,
           nidaNumber: c.nidaNumber,
@@ -526,17 +539,32 @@ export default function WakalaDashboard() {
 
       const result = await identifyCustomerFromCamera(videoEl, candidates, {
         mirrored: cameraFacing === 'user',
-        maxDistance: 0.50
+        maxDistance: 0.50,
+        enforceQuality: true,
+        requireLiveness: requireSmileOrBlink,
+        livenessSignals: {
+          blinkCount: liveBlinks,
+          isSmiling: liveSmiling
+        }
       });
 
       setSearchProgress(100);
       isSearchingRef.current = false;
 
-      if (result.status === 'no_face') {
+      if (result.status === 'no_face' || result.status === 'low_quality') {
         setSearchState('idle_no_face');
         setMatchedCustomer(null);
         setActiveSubject(null);
-        toast.warning(result.message || "Hakuna uso ulioonekana wazi mbele ya kamera.", { icon: '📷' });
+        toast.warning(result.message || "Hakikisha uso unaonekana wazi kwenye mwanga mzuri mbele ya kamera.", { icon: '📷' });
+        return;
+      }
+
+      if (result.status === 'spoof_suspected') {
+        setSearchState('idle_no_face');
+        setMatchedCustomer(null);
+        setActiveSubject(null);
+        speak("Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.");
+        toast.warning(result.message || "Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.", { icon: '👁️' });
         return;
       }
 
@@ -582,6 +610,7 @@ export default function WakalaDashboard() {
           walletBalance: matched.walletBalance,
           faceEmbeddingId: matched.faceEmbeddingId,
           faceDescriptor: matched.faceDescriptor,
+          faceTemplates: matched.faceTemplates,
           avatar: matched.photoUrl || result.probePhotoUrl || '',
           isRegistered: true,
           nidaNumber: matched.nidaNumber,
@@ -697,6 +726,7 @@ export default function WakalaDashboard() {
         embeddingId: embId,
         photoUrl: photo,
         faceDescriptor: descriptor,
+        faceTemplates: [{ label: 'frontal', descriptor }],
         dailyLimit: 1000000,
         nidaNumber: quickEnrollNida.trim() || undefined,
         walletBalance: existingBalance,
@@ -712,6 +742,7 @@ export default function WakalaDashboard() {
         walletBalance: saved.walletBalance,
         faceEmbeddingId: saved.faceEmbeddingId,
         faceDescriptor: saved.faceDescriptor,
+        faceTemplates: saved.faceTemplates,
         avatar: saved.photoUrl,
         isRegistered: true,
         nidaNumber: saved.nidaNumber,
@@ -1099,6 +1130,7 @@ export default function WakalaDashboard() {
         embeddingId: embId,
         photoUrl: photo,
         faceDescriptor: descriptor,
+        faceTemplates: [{ label: 'frontal', descriptor }],
         nidaNumber: nidaVal,
         pin: regPin.trim(),
         walletBalance: initDeposit,
@@ -1144,6 +1176,7 @@ export default function WakalaDashboard() {
         walletBalance: saved.walletBalance,
         faceEmbeddingId: saved.faceEmbeddingId,
         faceDescriptor: saved.faceDescriptor,
+        faceTemplates: saved.faceTemplates,
         avatar: saved.photoUrl,
         isRegistered: true,
         nidaNumber: saved.nidaNumber,
@@ -1478,6 +1511,7 @@ export default function WakalaDashboard() {
     embeddingId: string;
     photoUrl?: string;
     faceDescriptor?: number[];
+    faceTemplates?: FaceTemplateEntry[];
     pin?: string;
     customer?: RegisteredFaceCustomer;
   }) => {
@@ -1491,6 +1525,7 @@ export default function WakalaDashboard() {
       walletBalance: custData?.walletBalance ?? 0,
       faceEmbeddingId: custData?.faceEmbeddingId || registeredData.embeddingId,
       faceDescriptor: custData?.faceDescriptor || registeredData.faceDescriptor,
+      faceTemplates: custData?.faceTemplates || registeredData.faceTemplates,
       avatar: custData?.photoUrl || registeredData.photoUrl || captureCurrentFrame(),
       isRegistered: true,
       hasAccountButNoFace: false,
@@ -1915,6 +1950,7 @@ export default function WakalaDashboard() {
                 <BiometricFaceCanvas
                   videoRef={videoRef}
                   onFaceTracked={handleFaceTracked}
+                  mirrored={cameraFacing === 'user'}
                   phase={
                     searchState === 'unregistered'
                       ? 'unregistered'
@@ -1956,7 +1992,7 @@ export default function WakalaDashboard() {
                           ? 'bg-cyan-400 shadow-[0_0_8px_#22d3ee]'
                           : 'bg-neutral-500'
                       }`} />
-                      <span className="font-medium tracking-tight truncate max-w-[150px] sm:max-w-none">
+                      <span className="font-medium tracking-tight truncate max-w-[175px] sm:max-w-[260px]">
                         {searchState === 'searching_db'
                           ? 'Inachanganua...'
                           : searchState === 'customer_found'
@@ -1964,7 +2000,7 @@ export default function WakalaDashboard() {
                           : searchState === 'unregistered'
                           ? 'Sura Haipo'
                           : liveFaceDetected 
-                          ? 'Uso Umeonekana' 
+                          ? liveQualityHint
                           : 'Standby: Inasubiri Mteja'}
                       </span>
                     </span>
@@ -2122,43 +2158,60 @@ export default function WakalaDashboard() {
                 </div>
 
                 {/* Telemetry info */}
-                <div className="hidden md:flex items-center gap-2.5 text-[11px] font-mono text-neutral-400">
+                <div className="hidden md:flex items-center gap-2 text-[11px] font-mono text-neutral-400 tabular-nums">
                   <span>Mwanga: <strong className="text-white">{liveLux}%</strong></span>
+                  <span>·</span>
+                  <span>Uwazi: <strong className="text-cyan-300">{Math.round(liveSharpness)}%</strong></span>
                   <span>·</span>
                   <span>Umbali: <strong className="text-white">{liveDistance}cm</strong></span>
                   <span>·</span>
                   <span>Uaminifu: <strong className="text-emerald-400">{liveConfidence.toFixed(0)}%</strong></span>
                 </div>
 
-                {/* HUD Vision Mode Switcher */}
-                <div className="flex items-center gap-1 bg-black/60 p-1 rounded-xl border border-white/10 text-[10px]">
+                {/* Liveness & HUD Vision Mode Switcher */}
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setHudMode('mesh')}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                      hudMode === 'mesh' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
+                    onClick={() => setRequireSmileOrBlink(!requireSmileOrBlink)}
+                    className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold transition-all cursor-pointer ${
+                      requireSmileOrBlink
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                        : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
                     }`}
+                    title="Zuia picha/video feki kwa kutaka tabasamu au kupepesa macho"
                   >
-                    3D Mesh
+                    Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setHudMode('neural_box')}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                      hudMode === 'neural_box' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
-                    }`}
-                  >
-                    Sanduku
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHudMode('liveness_depth')}
-                    className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                      hudMode === 'liveness_depth' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
-                    }`}
-                  >
-                    Depth
-                  </button>
+
+                  <div className="flex items-center gap-1 bg-black/60 p-1 rounded-xl border border-white/10 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setHudMode('mesh')}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                        hudMode === 'mesh' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
+                      }`}
+                    >
+                      68-Mesh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHudMode('neural_box')}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                        hudMode === 'neural_box' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
+                      }`}
+                    >
+                      YOLO
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHudMode('liveness_depth')}
+                      className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                        hudMode === 'liveness_depth' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
+                      }`}
+                    >
+                      Depth
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -3386,6 +3439,7 @@ export default function WakalaDashboard() {
                   <BiometricFaceCanvas
                     videoRef={videoRef}
                     onFaceTracked={handleFaceTracked}
+                    mirrored={cameraFacing === 'user'}
                     phase={
                       searchState === 'unregistered'
                         ? 'unregistered'

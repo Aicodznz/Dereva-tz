@@ -11,9 +11,9 @@ import {
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, useNavigate } from 'react-router-dom';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
-import { BiometricFaceCanvas, BiometricHudMode } from '../papopay/BiometricFaceCanvas';
+import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
-import { ensureFaceModelsLoaded, normalizeTzPhone } from '../../lib/faceBiometrics';
+import { ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
 import {
   subscribeEnrolledFaceCustomers,
   identifyCustomerFromCamera,
@@ -65,6 +65,7 @@ interface SimulatedCustomer {
   walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
+  faceTemplates?: FaceTemplateEntry[];
   avatar: string;
   isRegistered: boolean;
   matchConfidence?: number;
@@ -163,6 +164,28 @@ export default function MerchantPOSDashboard() {
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isEnrollOpen, setIsEnrollOpen] = useState(false);
+  const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(false);
+  const [liveTrack, setLiveTrack] = useState<FaceTrackResult>({
+    detected: false,
+    confidence: 0,
+    faceX: 0,
+    faceY: 0,
+    faceWidth: 0,
+    faceHeight: 0,
+    brightness: 85,
+    distanceCm: 45,
+    headYaw: 0,
+    sharpness: 65,
+    ear: 0.3,
+    isBlinking: false,
+    blinkCount: 0,
+    smileScore: 0,
+    isSmiling: false,
+    qualityOk: false,
+    qualityScore: 0,
+    qualityHint: 'Weka uso katikati ya kamera',
+    usingRealLandmarks: false
+  });
 
   // Settlement & Receipt modals
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
@@ -223,6 +246,7 @@ export default function MerchantPOSDashboard() {
           walletBalance: c.walletBalance,
           faceEmbeddingId: c.faceEmbeddingId,
           faceDescriptor: c.faceDescriptor,
+          faceTemplates: c.faceTemplates,
           avatar: c.photoUrl,
           isRegistered: true,
           source: c.source || 'firestore'
@@ -327,7 +351,13 @@ export default function MerchantPOSDashboard() {
         }
         setVerificationPhase('verifying');
         const livePool: RegisteredFaceCustomer[] = customers
-          .filter((c) => c.isRegistered && c.source !== 'demo' && Array.isArray(c.faceDescriptor) && c.faceDescriptor.length === 128)
+          .filter(
+            (c) =>
+              c.isRegistered &&
+              c.source !== 'demo' &&
+              ((Array.isArray(c.faceDescriptor) && c.faceDescriptor.length === 128) ||
+                (Array.isArray(c.faceTemplates) && c.faceTemplates.length > 0))
+          )
           .map((c) => ({
             id: c.id,
             uid: c.uid,
@@ -337,6 +367,7 @@ export default function MerchantPOSDashboard() {
             walletBalance: c.walletBalance,
             faceEmbeddingId: c.faceEmbeddingId,
             faceDescriptor: c.faceDescriptor,
+            faceTemplates: c.faceTemplates,
             photoUrl: c.avatar,
             isRegistered: true,
             source: c.source
@@ -344,11 +375,25 @@ export default function MerchantPOSDashboard() {
 
         const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
           mirrored: true,
-          maxDistance: 0.50
+          maxDistance: 0.50,
+          enforceQuality: true,
+          requireLiveness: requireSmileOrBlink,
+          livenessSignals: {
+            blinkCount: liveTrack.blinkCount,
+            isSmiling: liveTrack.isSmiling
+          }
         });
 
-        if (res.status === 'no_face') {
-          toast.error(res.message || 'Hakuna uso ulioonekana mbele ya kamera.');
+        if (res.status === 'no_face' || res.status === 'low_quality') {
+          toast.warning(res.message || 'Hakuna uso ulioonekana wazi mbele ya kamera.');
+          setVerificationPhase('idle');
+          setIsVerifying(false);
+          return;
+        }
+
+        if (res.status === 'spoof_suspected') {
+          toast.warning(res.message || 'Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.');
+          speak('Tafadhali tabasamu kidogo au pepesa macho.');
           setVerificationPhase('idle');
           setIsVerifying(false);
           return;
@@ -372,6 +417,7 @@ export default function MerchantPOSDashboard() {
           walletBalance: res.customer.walletBalance,
           faceEmbeddingId: res.customer.faceEmbeddingId,
           faceDescriptor: res.customer.faceDescriptor,
+          faceTemplates: res.customer.faceTemplates,
           avatar: res.customer.photoUrl,
           isRegistered: true,
           matchConfidence: res.match?.confidencePct || 96.5,
@@ -451,6 +497,7 @@ export default function MerchantPOSDashboard() {
         posTerminalId: merchantProfile.posTerminalId,
         items: [...cartItems],
         amount: cartTotal,
+        faceConfidence: Number((payer.matchConfidence || 96.5).toFixed(1)),
         time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
         date: 'Leo'
       };
@@ -640,9 +687,11 @@ export default function MerchantPOSDashboard() {
                 className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
               />
 
-              {/* 3D Face Biometric Canvas */}
+              {/* 68-Landmark & YOLO Biometric Canvas */}
               <BiometricFaceCanvas
                 videoRef={videoRef}
+                onFaceTracked={setLiveTrack}
+                mirrored={true}
                 phase={
                   verificationPhase === 'unregistered'
                     ? 'unregistered'
@@ -654,35 +703,38 @@ export default function MerchantPOSDashboard() {
                 }
                 isUnregistered={Boolean(selectedCustomer && !selectedCustomer.isRegistered) || verificationPhase === 'unregistered'}
                 hudMode={hudMode}
-                faceConfidence={selectedCustomer?.isRegistered ? (selectedCustomer.matchConfidence ?? 99.2) : 0}
-                lightingQuality={94}
-                distanceCm={42}
+                faceConfidence={selectedCustomer?.isRegistered ? (selectedCustomer.matchConfidence ?? liveTrack.confidence) : liveTrack.confidence}
+                lightingQuality={liveTrack.brightness}
+                distanceCm={liveTrack.distanceCm}
+                headYaw={liveTrack.headYaw}
               />
 
               {/* Top Corner AI Tag */}
-              <div className="absolute top-3 left-3 z-20 flex items-center gap-2">
-                <span className="px-3 py-1 rounded-xl bg-black/80 backdrop-blur-md text-[10px] font-mono text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Customer Face Scanner &bull; Smile-to-Pay</span>
+              <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[58%]">
+                <span className="px-3 py-1 rounded-xl bg-black/80 backdrop-blur-md text-[10px] font-mono text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 truncate tabular-nums">
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span className="truncate">
+                    {liveTrack.detected
+                      ? `${liveTrack.qualityHint} · ${Math.round(liveTrack.sharpness)}%`
+                      : 'Customer Face Scanner · Smile-to-Pay'}
+                  </span>
                 </span>
               </div>
 
               {/* HUD Mode Switcher */}
               <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-black/80 backdrop-blur-md p-1 rounded-xl border border-white/10 text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setHudMode('mesh')}
-                  className={`px-2 py-0.5 rounded-lg ${hudMode === 'mesh' ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400'}`}
-                >
-                  3D Mesh
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setHudMode('neural_box')}
-                  className={`px-2 py-0.5 rounded-lg ${hudMode === 'neural_box' ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400'}`}
-                >
-                  YOLO
-                </button>
+                {(['mesh', 'neural_box', 'liveness_depth'] as BiometricHudMode[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setHudMode(m)}
+                    className={`px-2 py-0.5 rounded-lg cursor-pointer ${
+                      hudMode === m ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400 hover:text-white'
+                    }`}
+                  >
+                    {m === 'mesh' ? '68-Mesh' : m === 'neural_box' ? 'YOLO' : 'Depth'}
+                  </button>
+                ))}
               </div>
 
               {/* Unregistered Alert Overlay */}
@@ -941,24 +993,40 @@ export default function MerchantPOSDashboard() {
                 </span>
               </div>
 
-              {/* Smile to Pay Checkout Button */}
-              <button
-                type="button"
-                disabled={isVerifying || cartItems.length === 0}
-                onClick={handleExecuteFaceCheckout}
-                className="w-full py-4 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-50"
-              >
-                {isVerifying ? (
-                  <RefreshCw className="w-5 h-5 animate-spin" />
-                ) : (
-                  <ScanFace className="w-5 h-5" />
-                )}
-                <span>
-                  {isVerifying
-                    ? 'Inasoma Uso na Kuthibitisha Malipo...'
-                    : `Lipa Bili TZS ${cartTotal.toLocaleString()} kwa Tabasamu`}
-                </span>
-              </button>
+              {/* Smile to Pay Checkout Button + Liveness Gate */}
+              <div className="flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  disabled={isVerifying || cartItems.length === 0}
+                  onClick={handleExecuteFaceCheckout}
+                  className="flex-1 min-h-[46px] py-4 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  {isVerifying ? (
+                    <RefreshCw className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <ScanFace className="w-5 h-5" />
+                  )}
+                  <span>
+                    {isVerifying
+                      ? 'Inasoma Uso na Kuthibitisha Malipo...'
+                      : `Lipa Bili TZS ${cartTotal.toLocaleString()} kwa Tabasamu`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRequireSmileOrBlink(!requireSmileOrBlink)}
+                  className={`min-h-[46px] px-3.5 py-2 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
+                    requireSmileOrBlink
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
+                  }`}
+                  title="Zuia picha/video feki kwa kutaka tabasamu au kupepesa macho"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1029,7 +1097,9 @@ export default function MerchantPOSDashboard() {
                 <span className="text-2xl font-black font-mono text-cyan-300">
                   TZS {lastReceipt.amount.toLocaleString()}
                 </span>
-                <p className="text-[10px] text-emerald-400 font-mono mt-0.5">Uso Umethibitishwa: 99.4% Match</p>
+                <p className="text-[10px] text-emerald-400 font-mono mt-0.5 tabular-nums">
+                  Uso Umethibitishwa: {(lastReceipt.faceConfidence ?? 96.5).toFixed(1)}% Match
+                </p>
               </div>
 
               <div className="space-y-1 text-xs font-mono text-neutral-300 border-t border-b border-white/10 py-2.5 max-h-32 overflow-y-auto">
@@ -1090,6 +1160,7 @@ export default function MerchantPOSDashboard() {
             walletBalance: c?.walletBalance ?? 0,
             faceEmbeddingId: c?.faceEmbeddingId || regData.embeddingId,
             faceDescriptor: c?.faceDescriptor || regData.faceDescriptor,
+            faceTemplates: c?.faceTemplates || regData.faceTemplates,
             avatar: c?.photoUrl || regData.photoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
             isRegistered: true,
             matchConfidence: 99.6,
