@@ -1,6 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { getFirestoreDb } from '../_lib/getFirestoreDb';
-import { handleMetaInputWithMedia, sendMetaOutboundMessage, extractMetaWebhookMessages, claimMetaWebhookMessage, recordInboundMetaPhoneNumberId } from '../_lib/metaBot';
+import {
+  handleMetaInputWithMedia,
+  sendMetaOutboundMessage,
+  sendWhatsAppReadAndTyping,
+  extractMetaWebhookMessages,
+  claimMetaWebhookMessage,
+  recordInboundMetaPhoneNumberId,
+} from '../_lib/metaBot';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
@@ -81,8 +88,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             }
 
             recordInboundMetaPhoneNumberId(msg.senderId, msg.phoneNumberId);
+            if (msg.channel === 'whatsapp' && msg.messageId) {
+              void sendWhatsAppReadAndTyping({
+                phoneNumberId: msg.phoneNumberId,
+                messageId: msg.messageId,
+                senderId: msg.senderId,
+              });
+            }
             console.log(`[Meta Webhook Vercel] Processing message from ${msg.channel}:${msg.senderId} (id=${msg.messageId || 'none'}): "${msg.textBody}"`);
-            const { text: reply, media, interactive } = await handleMetaInputWithMedia(msg.senderId, msg.textBody, msg.channel, dbAdmin);
+            const { text: reply, media, interactive } = await handleMetaInputWithMedia(
+              msg.senderId,
+              msg.textBody,
+              msg.channel,
+              dbAdmin,
+              {
+                mediaAttachment: msg.mediaAttachment,
+                catalogOrder: msg.catalogOrder,
+                senderName: msg.senderName,
+              }
+            );
             console.log(`[Meta Webhook Vercel] Reply to ${msg.channel}:${msg.senderId} (${media.length} photo(s)${interactive ? `, interactive=${interactive.type}` : ''}) -> "${reply}"`);
 
             await sendMetaOutboundMessage({

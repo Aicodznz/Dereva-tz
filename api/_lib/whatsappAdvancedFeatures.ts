@@ -1,5 +1,8 @@
 import QRCode from 'qrcode';
-import { renderPapoPayVisualReceiptDataUrl } from './papoPngRenderer.js';
+import {
+  renderBookingPassVisualDataUrl,
+  renderPapoPayVisualReceiptDataUrl,
+} from './papoPngRenderer.js';
 import {
   cleanUndefined,
   normalizePartnerWaDigits,
@@ -85,14 +88,37 @@ export async function attachBookingQrMedia(
       ? `/track/${encodeURIComponent(params.entityId)}`
       : `/verify-receipt/${encodeURIComponent(params.entityId)}`;
   const verifyUrl = `${baseUrl}${verifyPath}`;
-  const qrDataUrl = await generateVisualReceiptQrDataUrl(verifyUrl);
 
-  if (qrDataUrl && Array.isArray(mediaCollector)) {
-    const amtText = params.amount && params.amount > 0 ? ` • TZS ${Number(params.amount).toLocaleString()}` : '';
-    const subText = params.subtitle ? `\n${params.subtitle}` : '';
+  let mediaDataUrl = '';
+  try {
+    mediaDataUrl = await renderBookingPassVisualDataUrl({
+      entityType: params.entityType,
+      bookingCode: params.bookingCode,
+      title: params.title,
+      amountTzs: params.amount,
+      subtitle: params.subtitle,
+      verifyUrl,
+      statusText: 'ACTIVE',
+    });
+  } catch (err) {
+    console.warn('[Booking Pass PNG] Falling back to raw QR:', err);
+  }
+  if (!mediaDataUrl) {
+    mediaDataUrl = await generateVisualReceiptQrDataUrl(verifyUrl);
+  }
+
+  if (mediaDataUrl && Array.isArray(mediaCollector)) {
+    const cleanCode = String(params.bookingCode || '').replace(/^#/, '');
+    const amtText = params.amount && params.amount > 0 ? ` • *TZS ${Number(params.amount).toLocaleString()}/=*` : '';
+    const subText = params.subtitle ? `\n📍 ${params.subtitle}` : '';
+    const captionHeader =
+      params.entityType === 'ride'
+        ? `🎫 *Tiketi ya ${params.title || 'PapoRide'}* (#${cleanCode})${amtText}`
+        : `🧾 *Risiti ya ${params.title || 'Papo Hapo'}* (#${cleanCode})${amtText}`;
+    const linkLabel = params.entityType === 'ride' ? '🗺️ Fuatilia Live' : '🔍 Uhakiki';
     mediaCollector.push({
-      url: qrDataUrl,
-      caption: `🧾 QR ${params.title} (#${params.bookingCode})${amtText}${subText}\n🔍 Uhakiki: ${verifyUrl}`,
+      url: mediaDataUrl,
+      caption: `${captionHeader}${subText}\n${linkLabel}: ${verifyUrl}`,
     });
   }
   return verifyUrl;

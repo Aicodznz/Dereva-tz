@@ -84,10 +84,12 @@ import {
   createEnhancedPaymentLink,
   getEnhancedPaymentLink,
   getPublicAppBaseUrl,
+  getRecentP2PRecipientsForFlow,
   getWhatsAppFlowsConfig,
   PAPO_FOOD_CATALOG_PRICES,
   PAPO_RIDE_ESTIMATES,
 } from './whatsappFlows.js';
+import { renderPapoPayVisualReceiptDataUrl } from './papoPngRenderer.js';
 export {
   notifyPartnerApprovedToWhatsApp,
   notifyDriversNewJobToWhatsApp,
@@ -502,6 +504,7 @@ export interface MetaExtraInputPayload {
   mimeType?: string;
   caption?: string;
   catalogOrder?: ExtractedMetaWebhookMessage['catalogOrder'];
+  senderName?: string;
 }
 
 export interface MetaBotResponse {
@@ -5088,15 +5091,82 @@ export function buildWhatsAppInteractive(
   }
 
   if (session?.step === 'PAPOPAY_TRANSFER_TARGET') {
+    const cleanBody = rawStripped.split(/\n\s*1\./)[0]?.trim() || rawStripped;
+    const quickTargets: Array<{ query: string; displayName?: string; title?: string; subtitle?: string }> =
+      Array.isArray(session?.details?.transferQuickTargets)
+        ? session.details.transferQuickTargets.slice(0, 5)
+        : [];
+    const quickRows = quickTargets
+      .filter((rec) => rec && rec.query)
+      .map((rec) => ({
+        id: `CMD:PICK_RECIP:${String(rec.query).slice(0, 175)}`,
+        title: `👤 ${String(rec.displayName || rec.title || rec.query).trim()}`,
+        description: String(rec.subtitle || rec.query).trim(),
+      }));
+    const sections: Array<{ title: string; rows: Array<{ id: string; title: string; description?: string }> }> = [
+      {
+        title: isEn ? '⚡ No Number Typing' : '⚡ Bila Kuandika Namba',
+        rows: [
+          {
+            id: 'CMD:CONTACT_GUIDE',
+            title: isEn ? '📎 Share WhatsApp Contact' : '📎 Tuma Contact WhatsApp',
+            description: isEn
+              ? 'Pick friend from WhatsApp contacts (no typing)'
+              : 'Chagua rafiki kutoka kwenye simu yako bila kuandika namba',
+          },
+          {
+            id: 'CMD:GIFT_PAY_LINK',
+            title: isEn ? '🔗 Create Pay Link Card' : '🔗 Unda Kadi ya Malipo',
+            description: isEn
+              ? 'Generate shareable WhatsApp payment card'
+              : 'Tengeneza link/kadi ya kushare WhatsApp bila namba',
+          },
+          {
+            id: 'CMD:BANK_TRANSFER',
+            title: isEn ? '🏦 Bank Account' : '🏦 Tuma Kwenda Benki',
+            description: 'CRDB, NMB, NBC, PBZ, Stanbic, Absa',
+          },
+          {
+            id: 'CMD:BULK_TRANSFER',
+            title: isEn ? '👥 Multiple Numbers' : '👥 Tuma Kwa Namba Nyingi',
+            description: isEn ? 'Pay up to 20 recipients at once' : 'Lipa hadi watu 20 kwa mkupuo mmoja',
+          },
+        ],
+      },
+    ];
+    if (quickRows.length > 0) {
+      sections.push({
+        title: isEn ? '👥 Recent Recipients' : '👥 Wapokeaji wa Haraka',
+        rows: quickRows,
+      });
+    }
+    sections.push({
+      title: isEn ? 'Menu' : 'Menyu',
+      rows: [{ id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' }],
+    });
+    return sanitizeWhatsAppInteractivePayload({
+      type: 'list',
+      header: { type: 'text', text: isEn ? '💸 Send Money' : '💸 Tuma Pesa PapoPay' },
+      body: { text: cleanBody },
+      footer: { text: isEn ? 'Or tap 📎 -> Contact in WhatsApp' : 'Au bonyeza 📎 → Contact kwenye WhatsApp' },
+      action: {
+        button: isEn ? '👤 Pick Recipient' : '👤 Chagua Mpokeaji',
+        sections,
+      },
+    });
+  }
+
+  if (session?.step === 'PAPOPAY_TRANSFER_AMOUNT' && !isValidationErrorReply(rawStripped)) {
     return sanitizeWhatsAppInteractivePayload({
       type: 'button',
-      header: { type: 'text', text: isEn ? '💸 Send Money' : '💸 Tuma Pesa PapoPay' },
+      header: { type: 'text', text: isEn ? '💵 Quick Amount' : '💵 Chagua Kiasi Haraka' },
       body: { text: rawStripped },
+      footer: { text: isEn ? 'Tap a quick amount or type any TZS amount' : 'Bonyeza kiasi au andika kiasi cha TZS' },
       action: {
         buttons: [
-          { type: 'reply', reply: { id: 'CMD:BANK_TRANSFER', title: isEn ? '🏦 Bank Account' : '🏦 Kwenda Benki' } },
-          { type: 'reply', reply: { id: 'CMD:BULK_TRANSFER', title: isEn ? '👥 Multiple Numbers' : '👥 Namba Nyingi' } },
-          { type: 'reply', reply: { id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' } },
+          { type: 'reply', reply: { id: '5000', title: '💵 TZS 5,000' } },
+          { type: 'reply', reply: { id: '10000', title: '💵 TZS 10,000' } },
+          { type: 'reply', reply: { id: '20000', title: '💵 TZS 20,000' } },
         ],
       },
     });
@@ -5994,6 +6064,12 @@ export async function handleMetaInputWithMedia(
   let responsePrefix = '';
   const initialSession = await getMetaSession(senderId, channel, dbAdmin);
   const initialLang: 'sw' | 'en' = initialSession.details?.lang === 'en' ? 'en' : 'sw';
+  if (extra?.senderName && !initialSession.details?.customerName) {
+    const cleanProfileName = String(extra.senderName).trim();
+    if (cleanProfileName.length >= 2) {
+      initialSession.details.customerName = cleanProfileName;
+    }
+  }
 
   // Track 24-hour customer messaging window & clear stale abandoned-cart reminder flag upon inbound reply
   const nowInboundMs = Date.now();
@@ -6111,6 +6187,7 @@ export async function handleMetaInputWithMedia(
       await saveMetaSession(initialSession, dbAdmin);
       effectiveInput = voiceIntent.routeText;
     } else {
+      initialSession.details.welcomedFirstOpen = true;
       effectiveInput = transcript;
     }
 
@@ -6334,6 +6411,9 @@ function preserveCustomerFields(
   if (details?.emergencyContactPhone) next.emergencyContactPhone = details.emergencyContactPhone;
   if (Array.isArray(details?.unifiedCart) && details.unifiedCart.length > 0) next.unifiedCart = details.unifiedCart;
   if (Array.isArray(details?.savedBills) && details.savedBills.length > 0) next.savedBills = details.savedBills;
+  if (Array.isArray(details?.savedQuickRecipients) && details.savedQuickRecipients.length > 0) {
+    next.savedQuickRecipients = details.savedQuickRecipients.slice(0, 6);
+  }
   if (
     details?.lastPendingMongike &&
     Date.now() - Number(details.lastPendingMongike.createdAtMs || 0) < 15 * 60 * 1000
@@ -9765,7 +9845,7 @@ async function routeToServiceFlow(
           ? `🟡 Madereva wako *busy* sasa — ombi lipo kwenye foleni, utapokea taarifa hapa mmoja akimaliza safari.`
           : availState === 'offline'
           ? `🔴 Hakuna dereva aliye *Online* kwa sasa — ombi limehifadhiwa, dereva akiingia hewani ataliona.`
-          : `📡 Madereva wamejulishwa — utapata taarifa hapa hapa dereva akishakubali.`;
+          : `📡 Madereva wamejulishwa — utapata taarifa hapa dereva akishakubali.`;
 
       return `✅ *Oda ya PapoRide Imetumwa!*\n` +
              `🔖 *${bookingCode}* • *${typeName}*\n` +
@@ -12958,6 +13038,18 @@ async function routeToServiceFlow(
         };
         await saveMetaSession(session, dbAdmin);
 
+        await attachBrandedPapoPayReceiptMedia(mediaCollector, {
+          refCode: ppCode,
+          title: billMeta ? `Bili: ${billMeta.provider}` : `Malipo ya PapoPay`,
+          amountTzs: amt,
+          feeTzs: 0,
+          recipientLabel: targetName,
+          senderLabel: custName,
+          methodLabel: 'PapoWallet Salio',
+          token: generatedToken,
+          statusText: 'IMELIPWA PAPO HAPO',
+        }).catch(() => {});
+
         if (payee.phone && dbAdmin) {
           const recipientPhoneDigits = payee.phone.replace(/\D/g, '');
           if (recipientPhoneDigits.length >= 9) {
@@ -13124,13 +13216,51 @@ async function routeToServiceFlow(
       await saveMetaSession(session, dbAdmin);
     };
 
+    const rememberQuickRecipient = (rec: { query: string; displayName: string; subtitle?: string }) => {
+      const cleanQ = String(rec.query || '').trim();
+      if (!cleanQ) return;
+      const existing: Array<{ query: string; displayName: string; subtitle?: string }> = Array.isArray(
+        session.details?.savedQuickRecipients
+      )
+        ? session.details.savedQuickRecipients
+        : [];
+      const deduped = [
+        { query: cleanQ, displayName: rec.displayName || cleanQ, subtitle: rec.subtitle || cleanQ },
+        ...existing.filter((x) => String(x?.query || '').toLowerCase() !== cleanQ.toLowerCase()),
+      ].slice(0, 6);
+      session.details.savedQuickRecipients = deduped;
+    };
+
     const promptTransferRecipient = async () => {
+      const lookupPhone = knownPhone || session.details.phone || (waDigitsFallback.length >= 9 ? `+${waDigitsFallback}` : '');
+      const ledgerRecs = await getRecentP2PRecipientsForFlow(dbAdmin, lookupPhone).catch(() => []);
+      const sessionRecs: Array<{ query: string; displayName: string; subtitle?: string }> = Array.isArray(
+        session.details?.savedQuickRecipients
+      )
+        ? session.details.savedQuickRecipients
+        : [];
+      const mergedMap = new Map<string, { query: string; displayName: string; subtitle?: string }>();
+      for (const r of ledgerRecs) {
+        const k = String(r.query || '').toLowerCase();
+        if (k && !mergedMap.has(k)) {
+          mergedMap.set(k, { query: r.query, displayName: r.displayName || r.title, subtitle: r.query });
+        }
+      }
+      for (const r of sessionRecs) {
+        const k = String(r.query || '').toLowerCase();
+        if (k && !mergedMap.has(k)) {
+          mergedMap.set(k, { query: r.query, displayName: r.displayName || r.query, subtitle: r.subtitle || r.query });
+        }
+      }
+      const quickTargets = Array.from(mergedMap.values()).slice(0, 5);
+      session.details.transferQuickTargets = quickTargets;
       session.step = 'PAPOPAY_TRANSFER_TARGET';
       await saveMetaSession(session, dbAdmin);
       return (
-        `💸 *Tuma Pesa kwa Mtumiaji wa PapoPay*\n\n` +
-        `Andika *@username* ya mpokeaji (mfano: *@amourrashid*), *Wallet ID* (mfano: *PP4225358*), au *tuma Contact Card (📎 → Contact)* — au andika namba yake ya simu:\n\n` +
-        `_Au bonyeza *🏦 Kwenda Benki* kutuma kwenda CRDB/NMB/NBC, au *👥 Namba Nyingi* kulipa hadi watu 20 kwa pamoja!_`
+        `💸 *Tuma Pesa PapoPay (Bila Kuandika Namba!)*\n\n` +
+        `1️⃣ *Bonyeza 👤 Chagua Mpokeaji* hapa chini kuchagua mtu wa karibuni, *📎 Tuma Contact*, *🔗 Kadi ya Malipo*, *🏦 Benki*, au *👥 Namba Nyingi*.\n` +
+        `2️⃣ *Au bonyeza 📎 → Contact* hapa WhatsApp kumtuma rafiki moja kwa moja bila kuandika namba!\n` +
+        `3️⃣ *Au andika* *@username* (mf. *@amourrashid*), *Wallet ID* (*PP4225358*), au namba ya simu:`
       );
     };
 
@@ -13478,18 +13608,37 @@ async function routeToServiceFlow(
 
     // P2P & EXTERNAL (MOBILE NETWORK / BANK) TRANSFER STEPS (Option 7)
     if (session.step === 'PAPOPAY_TRANSFER_TARGET') {
-      const targetRaw = input.trim();
+      let targetRaw = input.trim();
       const upperCmd = targetRaw.toUpperCase();
+      if (upperCmd === 'CMD:CONTACT_GUIDE') {
+        await saveMetaSession(session, dbAdmin);
+        return (
+          `📎 *Jinsi ya Kutuma Pesa Kwa WhatsApp Contact (Bila Kuandika Namba):*\n\n` +
+          `1️⃣ Bonyeza alama ya *📎* (au *+*) hapo chini kwenye WhatsApp\n` +
+          `2️⃣ Chagua *Contact / Mawasiliano*\n` +
+          `3️⃣ Mchague rafiki au ndugu kutoka kwenye simu yako kisha bonyeza *Send* ✅\n\n` +
+          `Tutamtambua papo hapo (PapoWallet, M-Pesa, Mixx by Yas, Airtel Money au HaloPesa) na kuendelea na kiasi!`
+        );
+      }
+      if (upperCmd === 'CMD:GIFT_PAY_LINK') {
+        session.step = 'PAPOPAY_LINK_TITLE';
+        await saveMetaSession(session, dbAdmin);
+        return `🔗 *Unda Kadi / Link ya Malipo WhatsApp (Bila Kuandika Namba)*\n\n📝 Andika *maelezo ya malipo* (Mfano: *Malipo ya Rafiki*, *Bili ya Chakula*, au *Nauli*):`;
+      }
+      if (upperCmd.startsWith('CMD:PICK_RECIP:')) {
+        targetRaw = targetRaw.slice('CMD:PICK_RECIP:'.length).trim();
+      }
+      const nextUpper = targetRaw.toUpperCase();
       if (
-        upperCmd === 'CMD:BANK_TRANSFER' ||
-        upperCmd === 'BANK' ||
+        nextUpper === 'CMD:BANK_TRANSFER' ||
+        nextUpper === 'BANK' ||
         /\b(tuma\s*benki|kwenda\s*benki|benki|bank|crdb|nmb|nbc|pbz|stanbic|absa|exim)\b/i.test(targetRaw)
       ) {
         return await promptBankPick();
       }
       if (
-        upperCmd === 'CMD:BULK_TRANSFER' ||
-        upperCmd === 'BULK' ||
+        nextUpper === 'CMD:BULK_TRANSFER' ||
+        nextUpper === 'BULK' ||
         /\b(namba\s*nyingi|wengi|bulk)\b/i.test(targetRaw)
       ) {
         return await promptBulkTransferInput();
@@ -13529,7 +13678,7 @@ async function routeToServiceFlow(
       const digitCount = targetRaw.replace(/\D/g, '').length;
 
       if (!isHandleOrWallet && digitCount < 6) {
-        return `⚠️ Andika *@username* (mfano *@amourrashid*), *Wallet ID* (mfano *PP4225358*), au namba ya simu (*0712345678*):`;
+        return `⚠️ Tuma *Contact Card (📎 → Contact)*, chagua kwenye *👤 Chagua Mpokeaji*, au andika *@username*, *Wallet ID* (*PP4225358*), au namba ya simu (*0712345678*):`;
       }
 
       const verifiedRec = await lookupP2PRecipientVerified(dbAdmin, targetRaw);
@@ -13555,34 +13704,52 @@ async function routeToServiceFlow(
             verified: false,
             recipientQuery: targetRaw,
           };
+          rememberQuickRecipient({
+            query: resolvedPhone,
+            displayName: displayTargetName,
+            subtitle: `${resolvedPhone}${netLabel ? ` • ${netLabel}` : ''}`,
+          });
           session.step = 'PAPOPAY_TRANSFER_AMOUNT';
           await saveMetaSession(session, dbAdmin);
           return (
             `👤 Mpokeaji wa Simu: *${displayTargetName}* (${resolvedPhone}${netLabel ? ` • ${netLabel}` : ''})\n` +
             `_Kumbuka: Namba hii haina akaunti ya PapoPay bado — utaweza kutuma kwenda ${netLabel || 'mtandao wa simu'}._\n\n` +
-            `💰 Andika *kiasi cha TZS* unachotuma (Mfano: *10000*):`
+            `💰 Chagua kiasi hapa chini au andika *kiasi cha TZS* unachotuma (Mfano: *10000*):`
           );
         }
-        return `⚠️ Mtumiaji *"${targetRaw}"* hakupatikana kwenye PapoPay. Hakikisha *@username* au *Wallet ID* ni sahihi kisha ujaribu tena:`;
+        return `⚠️ Mtumiaji *"${targetRaw}"* hakupatikana kwenye PapoPay. Hakikisha *@username* au *Wallet ID* ni sahihi, au tuma *📎 Contact Card* ya WhatsApp:`;
       }
 
+      const sharedName = String(session.details?.sharedContactName || '').trim();
+      delete session.details?.sharedContactName;
+      const finalDisplayName =
+        sharedName && (!verifiedRec.displayName || /^[\d+\s-]+$/.test(verifiedRec.displayName))
+          ? sharedName
+          : verifiedRec.displayName;
       const netLabel = verifiedRec.phone && verifiedRec.phone.replace(/\D/g, '').length >= 9
         ? formatMobileNetworkDisplay(verifiedRec.phone)
         : '';
+      const resolvedQuery = verifiedRec.username || verifiedRec.walletId || verifiedRec.phone || targetRaw;
       session.details.transferTarget = {
         ...verifiedRec,
-        recipientQuery: verifiedRec.username || verifiedRec.walletId || verifiedRec.phone || targetRaw,
+        displayName: finalDisplayName,
+        recipientQuery: resolvedQuery,
       };
+      rememberQuickRecipient({
+        query: resolvedQuery,
+        displayName: finalDisplayName,
+        subtitle: verifiedRec.username || verifiedRec.phone || verifiedRec.maskedWalletId || resolvedQuery,
+      });
       session.step = 'PAPOPAY_TRANSFER_AMOUNT';
       await saveMetaSession(session, dbAdmin);
       return (
         `✅ *Mpokeaji Amepatikana (Verified PapoPay User)*\n\n` +
-        `👤 Jina: *${verifiedRec.displayName}*\n` +
+        `👤 Jina: *${finalDisplayName}*\n` +
         (verifiedRec.username ? `🔖 Username: *${verifiedRec.username}*\n` : '') +
         (verifiedRec.maskedWalletId ? `💳 Wallet ID: *${verifiedRec.maskedWalletId}*\n` : '') +
         (verifiedRec.phone ? `📱 Simu: ${verifiedRec.phone}${netLabel ? ` (${netLabel})` : ''}\n` : '') +
         `🛡️ Hali: *${verifiedRec.verified ? 'Verified Account' : 'PapoPay User'}*\n\n` +
-        `💰 Andika *kiasi cha TZS* unachotuma (Mfano: *10000*):`
+        `💰 Chagua kiasi hapa chini au andika *kiasi cha TZS* unachotuma (Mfano: *10000*):`
       );
     }
 
@@ -17616,9 +17783,25 @@ export async function notifyMongikePaymentPaidToWhatsApp(
           `Asante *${rec.customerName || rec.customerInfo?.name || 'Mteja'}*, malipo yako ya *TZS ${paidAmt.toLocaleString()}/=* kupitia *Mongike Mobile Money* kwa oda *#${shortCode}* (${vendorName}) yamekamilika kikamilifu.${refText}`;
       }
       const trackLink = buildOrdersTrackingUrl(custPhone || custTarget.recipientId, shortCode);
-      const qrDataUrl = await generateQrDataUrl(trackLink);
+      const visualReceiptDataUrl = await renderPapoPayVisualReceiptDataUrl({
+        refCode: shortCode,
+        title: purpose === 'wallet_topup' ? 'Weka Pesa PapoWallet' : String(rec.service || 'Malipo ya PapoPay'),
+        amountTzs: paidAmt,
+        recipientLabel: vendorName,
+        senderLabel: String(rec.customerName || rec.customerInfo?.name || 'Mteja wa PapoPay'),
+        methodLabel: 'Mongike Mobile Money',
+        token: rec.lukuToken || null,
+        statusText: 'IMELIPWA KIKAMILIFU',
+        verifyUrl: trackLink,
+      }).catch(() => null);
+      const qrDataUrl = visualReceiptDataUrl || (await generateQrDataUrl(trackLink));
       const qrMedia: MetaMediaAttachment[] = qrDataUrl
-        ? [{ url: qrDataUrl, caption: `🎫 E-Risiti ya QR • #${shortCode} • TZS ${paidAmt.toLocaleString()}/=` }]
+        ? [
+            {
+              url: qrDataUrl,
+              caption: `🧾 Risiti Rasmi ya PapoPay (#${shortCode}) • TZS ${paidAmt.toLocaleString()}/=\n👉 ${vendorName}`,
+            },
+          ]
         : [];
       const receiptFallbackButtons = sanitizeWhatsAppInteractivePayload({
         type: 'button',

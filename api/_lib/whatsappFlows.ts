@@ -468,6 +468,7 @@ export function buildPapoPayWalletFlowJson(dataEndpointUri?: string): Record<str
                   name: 'amount',
                   label: 'Kiasi (TZS)',
                   'input-type': 'number',
+                  required: false,
                   visible: '${data.show_amount}',
                 },
                 {
@@ -528,6 +529,7 @@ export function buildPapoPayWalletFlowJson(dataEndpointUri?: string): Record<str
                   name: 'pin',
                   label: 'PapoPay Transaction PIN (Tarakimu 4–6)',
                   'input-type': 'passcode',
+                  required: false,
                   visible: '${data.requires_pin}',
                 },
                 {
@@ -1410,7 +1412,7 @@ export async function handleWhatsAppFlowDataExchange(
         recent_recipients:
           recentRecs.length > 0
             ? recentRecs.map((r) => ({ id: r.id, title: r.title }))
-            : [{ id: '', title: 'Hakuna mpokeaji wa karibuni' }],
+            : [{ id: '__NONE__', title: 'Hakuna mpokeaji wa karibuni' }],
         show_amount: cfg.showAmount,
         recipient_label: cfg.recipientLabel,
         channel_options: cfg.channels,
@@ -1421,7 +1423,9 @@ export async function handleWhatsAppFlowDataExchange(
   if (screen === 'PAPOPAY_INPUTS') {
     const actionId = String(data.action_id || 'send_p2p');
     const channel = String(data.channel || 'PAPOWALLET').toUpperCase();
-    const recRaw = String(data.recipient_or_account || data.recent_recipient_pick || '').trim();
+    const pickedRecentRaw = String(data.recent_recipient_pick || '').trim();
+    const pickedRecent = pickedRecentRaw && pickedRecentRaw !== '__NONE__' ? pickedRecentRaw : '';
+    const recRaw = String(data.recipient_or_account || pickedRecent || '').trim();
     const amountNum = Math.max(0, Math.round(Number(String(data.amount || '0').replace(/\D/g, '')) || 0));
     const note = String(data.note || '').trim();
 

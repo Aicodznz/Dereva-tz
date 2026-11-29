@@ -48,6 +48,7 @@ import {
   verifyMetaXHubSignature,
 } from "./api/_lib/whatsappFlows";
 import { renderPapoPayVisualReceiptPngBuffer } from "./api/_lib/papoPngRenderer";
+import { lookupPublicRideByIdOrCode, pingPublicRideViewer } from "./api/_lib/publicRideTracker";
 
 dotenv.config();
 
@@ -344,6 +345,7 @@ async function startServer() {
           {
             mediaAttachment: msg.mediaAttachment,
             catalogOrder: msg.catalogOrder,
+            senderName: msg.senderName,
           }
         );
         console.log(`[Meta Webhook] Responding to ${msg.channel}:${msg.senderId} (${media.length} photo(s)${interactive ? `, interactive=${interactive.type}` : ''}) -> "${reply}"`);
@@ -538,6 +540,47 @@ async function startServer() {
     } catch (err: any) {
       console.warn("[Meta History API] Soft warning loading chat history:", err?.message || err);
       res.json({ chats: [] });
+    }
+  });
+
+  // Public live ride lookup by Firestore ID or booking code (e.g. PH-894282) for unauthenticated WhatsApp tracking links
+  app.get("/api/rides/track", async (req, res) => {
+    try {
+      const idOrCode = typeof req.query.id === 'string' ? req.query.id : typeof req.query.code === 'string' ? req.query.code : '';
+      if (!idOrCode.trim()) {
+        return res.status(400).json({ found: false, ride: null, error: "Missing ride id or booking code" });
+      }
+      const result = await lookupPublicRideByIdOrCode(dbAdmin, idOrCode);
+      return res.json(result);
+    } catch (err: any) {
+      console.error("[Rides Track API] Error:", err);
+      return res.status(500).json({ found: false, ride: null, error: "Failed to load ride" });
+    }
+  });
+
+  app.get("/api/rides/track/:rideOrCode", async (req, res) => {
+    try {
+      const idOrCode = String(req.params.rideOrCode || '').trim();
+      if (!idOrCode) {
+        return res.status(400).json({ found: false, ride: null, error: "Missing ride id or booking code" });
+      }
+      const result = await lookupPublicRideByIdOrCode(dbAdmin, idOrCode);
+      return res.json(result);
+    } catch (err: any) {
+      console.error("[Rides Track Param API] Error:", err);
+      return res.status(500).json({ found: false, ride: null, error: "Failed to load ride" });
+    }
+  });
+
+  app.post("/api/rides/track", async (req, res) => {
+    try {
+      const rideId = String(req.body?.rideId || req.query?.id || '').trim();
+      const viewerId = String(req.body?.viewerId || '').trim();
+      const remove = Boolean(req.body?.remove);
+      const ok = await pingPublicRideViewer(dbAdmin, rideId, viewerId, remove);
+      return res.json({ ok });
+    } catch {
+      return res.json({ ok: false });
     }
   });
 

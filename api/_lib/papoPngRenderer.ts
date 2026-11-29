@@ -15,6 +15,8 @@ const GLYPHS_5X7: Record<string, string[]> = {
   '@': ['01110', '10001', '10111', '10101', '10110', '10000', '01110'],
   '(': ['00010', '00100', '01000', '01000', '01000', '00100', '00010'],
   ')': ['01000', '00100', '00010', '00010', '00010', '00100', '01000'],
+  '>': ['10000', '01000', '00100', '00010', '00100', '01000', '10000'],
+  '*': ['00000', '10101', '01110', '11111', '01110', '10101', '00000'],
   '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
   '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
   '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
@@ -299,5 +301,152 @@ export async function renderPapoPayVisualReceiptDataUrl(
   params: PapoPayVisualReceiptParams
 ): Promise<string> {
   const buf = await renderPapoPayVisualReceiptPngBuffer(params);
+  return `data:image/png;base64,${buf.toString('base64')}`;
+}
+
+export interface BookingPassVisualParams {
+  entityType: 'order' | 'ride' | 'ticket';
+  bookingCode: string;
+  title: string;
+  amountTzs?: number;
+  subtitle?: string;
+  verifyUrl: string;
+  statusText?: string;
+  timestampIso?: string;
+}
+
+export async function renderBookingPassVisualPngBuffer(
+  params: BookingPassVisualParams
+): Promise<Buffer> {
+  const W = 720;
+  const H = 400;
+  const pixels = new Uint8Array(W * H * 4);
+
+  const cleanCode = String(params.bookingCode || 'PAPO')
+    .replace(/^#/, '')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim()
+    .slice(0, 18) || 'PAPO';
+
+  const cleanLine = (v: string, maxLen: number) =>
+    String(v || '-')
+      .replace(/➜|→|⇒/g, ' -> ')
+      .replace(/[^\x20-\x7E]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maxLen);
+
+  // Outer studio background + crisp white boarding pass card
+  fillRect(pixels, W, H, 0, 0, W, H, [242, 246, 244]);
+  fillRoundedRect(pixels, W, H, 18, 16, W - 36, H - 32, 18, [255, 255, 255]);
+
+  // Deep WhatsApp Emerald header bar
+  fillRoundedRect(pixels, W, H, 18, 16, W - 36, 86, 18, [0, 128, 105]);
+  fillRect(pixels, W, H, 18, 66, W - 36, 36, [0, 128, 105]);
+
+  const headerTitle =
+    params.entityType === 'ride'
+      ? 'PAPORIDE BOARDING PASS'
+      : params.entityType === 'ticket'
+      ? 'PAPO HAPO E-TICKET'
+      : 'PAPO HAPO ORDER PASS';
+
+  drawBitmapText(pixels, W, H, headerTitle, 42, 36, 3, [255, 255, 255], 24);
+  drawBitmapText(pixels, W, H, `KODI YA SAFARI #${cleanCode}`, 42, 68, 2, [209, 250, 229], 32);
+
+  // Top-right status pill inside banner
+  const statusTag = cleanLine(params.statusText || 'ACTIVE', 10) || 'ACTIVE';
+  fillRoundedRect(pixels, W, H, W - 166, 36, 124, 36, 16, [31, 168, 85]);
+  drawBitmapText(pixels, W, H, statusTag, W - 146, 47, 2, [255, 255, 255], 10);
+
+  // Left showcase section: Fare/Total OR Service Name
+  const amt = Math.max(0, Math.round(Number(params.amountTzs || 0)));
+  if (amt > 0) {
+    drawBitmapText(
+      pixels,
+      W,
+      H,
+      params.entityType === 'ride' ? 'NAULI YA SAFARI' : 'JUMLA YA ODA',
+      42,
+      124,
+      2,
+      [100, 116, 139],
+      28
+    );
+    drawBitmapText(pixels, W, H, `TZS ${amt.toLocaleString()}/=`, 42, 148, 4, [15, 23, 42], 19);
+  } else {
+    drawBitmapText(pixels, W, H, 'HUDUMA ILIYOTHIBITISHWA', 42, 124, 2, [100, 116, 139], 28);
+    drawBitmapText(pixels, W, H, cleanLine(params.title || 'Papo Hapo', 18), 42, 148, 3, [15, 23, 42], 18);
+  }
+
+  // Hairline divider
+  fillRect(pixels, W, H, 42, 194, 426, 2, [226, 232, 240]);
+
+  // Structured details rows
+  const rows: Array<[string, string]> = [
+    ['HUDUMA:', cleanLine(params.title || 'Papo Hapo', 26)],
+  ];
+
+  const subRaw = String(params.subtitle || '').trim();
+  const routeParts = subRaw.split(/\s*(?:➜|→|⇒|->)\s*/);
+  if (routeParts.length >= 2 && params.entityType === 'ride') {
+    rows.push(['KUTOKA:', cleanLine(routeParts[0], 26)]);
+    rows.push(['KWENDA:', cleanLine(routeParts.slice(1).join(' -> '), 26)]);
+  } else if (subRaw) {
+    rows.push(['MAELEZO:', cleanLine(subRaw, 26)]);
+    if (subRaw.length > 26) {
+      rows.push(['', cleanLine(subRaw.slice(26), 26)]);
+    }
+  }
+  rows.push(['NAMBA:', `#${cleanCode}`]);
+
+  let rowY = 214;
+  for (const [label, val] of rows.slice(0, 4)) {
+    if (label) {
+      drawBitmapText(pixels, W, H, label, 42, rowY, 2, [100, 116, 139], 10);
+    }
+    drawBitmapText(pixels, W, H, val, 158, rowY, 2, [15, 23, 42], 26);
+    rowY += 28;
+  }
+
+  // Compact framed QR Code card on the right
+  fillRoundedRect(pixels, W, H, 494, 122, 184, 210, 14, [248, 250, 252]);
+  try {
+    const qrObj = QRCode.create(params.verifyUrl, {
+      errorCorrectionLevel: 'M',
+    });
+    const modCount = qrObj.modules.size;
+    const targetSize = 152;
+    const cellSize = Math.max(2, Math.floor(targetSize / modCount));
+    const qrPxSize = cellSize * modCount;
+    const qrStartX = Math.floor(494 + (184 - qrPxSize) / 2);
+    const qrStartY = 136;
+
+    fillRect(pixels, W, H, qrStartX - 6, qrStartY - 6, qrPxSize + 12, qrPxSize + 12, [255, 255, 255]);
+    for (let r = 0; r < modCount; r++) {
+      for (let c = 0; c < modCount; c++) {
+        if (qrObj.modules.get(r, c)) {
+          fillRect(pixels, W, H, qrStartX + c * cellSize, qrStartY + r * cellSize, cellSize, cellSize, [15, 23, 42]);
+        }
+      }
+    }
+  } catch {
+    drawBitmapText(pixels, W, H, 'QR', 566, 200, 3, [0, 128, 105], 4);
+  }
+  const qrCaption = params.entityType === 'ride' ? 'SKANI KUFUATILIA' : 'SKANI KUHAKIKI';
+  drawBitmapText(pixels, W, H, qrCaption, 500, 304, 2, [0, 128, 105], 16);
+
+  // Bottom footer
+  fillRect(pixels, W, H, 42, 344, W - 84, 1, [226, 232, 240]);
+  const stamp = (params.timestampIso || new Date().toISOString()).slice(0, 16).replace('T', ' ');
+  drawBitmapText(pixels, W, H, `PAPO HAPO SUPER APP  -  ${stamp}`, 42, 356, 2, [100, 116, 139], 46);
+
+  return encodeRgbaPng(W, H, pixels);
+}
+
+export async function renderBookingPassVisualDataUrl(
+  params: BookingPassVisualParams
+): Promise<string> {
+  const buf = await renderBookingPassVisualPngBuffer(params);
   return `data:image/png;base64,${buf.toString('base64')}`;
 }

@@ -339,6 +339,49 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
     }
   };
 
+  const handlePublishAllFlowsToMeta = async () => {
+    const keys: Array<'hub' | 'papopay' | 'ride' | 'food' | 'checkout'> = ['hub', 'papopay', 'ride', 'food', 'checkout'];
+    let okCount = 0;
+    let firstErr = '';
+    for (const k of keys) {
+      setPublishingFlowKey(k);
+      try {
+        const res = await fetch('/api/meta/flows/publish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            flowKey: k,
+            wabaId: metaWabaId.trim() || undefined,
+            accessToken: metaAccessToken.trim() || undefined,
+            dataEndpointUri: flowDataEndpointUri.trim() || undefined,
+            publish: true,
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok && data.flowId) {
+          okCount += 1;
+          if (k === 'hub') setFlowHubId(data.flowId);
+          if (k === 'papopay') setFlowPapoPayId(data.flowId);
+          if (k === 'ride') setFlowRideId(data.flowId);
+          if (k === 'food') setFlowFoodId(data.flowId);
+          if (k === 'checkout') setFlowCheckoutId(data.flowId);
+        } else if (!firstErr) {
+          firstErr = data.error || `Imeshindwa kuchapisha Flow (${k}).`;
+        }
+      } catch {
+        if (!firstErr) firstErr = 'Hitilafu ya mtandao kuwasiliana na Meta Graph API.';
+      }
+    }
+    setPublishingFlowKey(null);
+    if (okCount === keys.length) {
+      toast.success(`Flows zote ${okCount}/5 zimechapishwa kwenda Meta WhatsApp!`);
+    } else if (okCount > 0) {
+      toast.warning(`Flows ${okCount}/5 zimechapishwa. Kosa: ${firstErr}`);
+    } else {
+      toast.error(firstErr || 'Imeshindwa kuchapisha Flows kwenda Meta.');
+    }
+  };
+
   const handleSyncIcebreakersToMeta = async (overridePrompts?: string[]) => {
     const cleaned = (overridePrompts || iceBreakers)
       .map((p) => String(p || '').trim().slice(0, 80))
@@ -1937,12 +1980,21 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                     <Save className="w-3.5 h-3.5 mr-1.5" />
                     {isSavingFlows ? 'Inahifadhi...' : 'Hifadhi Flow IDs'}
                   </Button>
+                  <Button
+                    type="button"
+                    onClick={handlePublishAllFlowsToMeta}
+                    disabled={Boolean(publishingFlowKey)}
+                    className="bg-teal-600 hover:bg-teal-700 text-white text-xs font-black h-9 px-4"
+                  >
+                    <Zap className="w-3.5 h-3.5 mr-1.5" />
+                    {publishingFlowKey ? `Inachapisha ${publishingFlowKey}...` : 'Publish Zote (5 Flows) -> Meta'}
+                  </Button>
                   {(['hub', 'papopay', 'ride', 'food', 'checkout'] as const).map((k) => (
                     <Button
                       key={k}
                       type="button"
                       variant="outline"
-                      disabled={publishingFlowKey === k}
+                      disabled={Boolean(publishingFlowKey)}
                       onClick={() => handlePublishFlowToMeta(k)}
                       className="h-9 text-xs font-bold border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
                     >
