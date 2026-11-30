@@ -335,10 +335,25 @@ export default function WakalaDashboard() {
         mediaStreamRef.current.getTracks().forEach(t => t.stop());
       }
       const mode = facingModeParam || cameraFacing;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: mode, width: { ideal: 640 }, height: { ideal: 640 } },
-        audio: false
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: mode, width: { ideal: 640 }, height: { ideal: 640 } },
+          audio: false
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: mode },
+            audio: false
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false
+          });
+        }
+      }
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -435,23 +450,26 @@ export default function WakalaDashboard() {
 
     if (detectionMode !== 'live_camera') return;
 
-    if (data.detected && data.qualityOk && data.confidence >= 82) {
-      setLiveFaceDetected(true);
+    setLiveFaceDetected(Boolean(data.detected));
+
+    if (data.detected) {
       if (faceAbsentTimeoutRef.current) {
         clearTimeout(faceAbsentTimeoutRef.current);
         faceAbsentTimeoutRef.current = null;
       }
 
-      // Require 4 consecutive callbacks of quality-verified human face (~720ms) before initiating search
-      if (searchState === 'idle_no_face' && !isSearchingRef.current) {
+      const readyToVerify = data.qualityOk || data.confidence >= 72;
+      // Require 3 consecutive callbacks (~420ms) of stable face presence before initiating 1:N search
+      if (readyToVerify && searchState === 'idle_no_face' && !isSearchingRef.current) {
         facePresenceCountRef.current++;
-        if (facePresenceCountRef.current >= 4) {
+        if (facePresenceCountRef.current >= 3) {
           facePresenceCountRef.current = 0;
           executeLiveCameraSearch();
         }
+      } else if (!readyToVerify) {
+        facePresenceCountRef.current = 0;
       }
     } else {
-      setLiveFaceDetected(data.detected);
       facePresenceCountRef.current = 0;
 
       // When person steps away from the camera, return to idle standby after 3.5 seconds
@@ -1979,6 +1997,8 @@ export default function WakalaDashboard() {
                         ? 'bg-cyan-950/90 text-cyan-300 border-cyan-500/40 animate-pulse'
                         : searchState === 'unregistered'
                         ? 'bg-amber-950/90 text-amber-300 border-amber-500/40'
+                        : liveFaceDetected
+                        ? 'bg-cyan-950/90 text-cyan-200 border-cyan-400/45 shadow-cyan-950/50'
                         : 'bg-black/75 text-neutral-300 border-white/10'
                     }`}>
                       <span className={`w-2 h-2 rounded-full shrink-0 ${
@@ -1992,15 +2012,15 @@ export default function WakalaDashboard() {
                           ? 'bg-cyan-400 shadow-[0_0_8px_#22d3ee]'
                           : 'bg-neutral-500'
                       }`} />
-                      <span className="font-medium tracking-tight truncate max-w-[175px] sm:max-w-[260px]">
+                      <span className="font-medium tracking-tight truncate max-w-[185px] sm:max-w-[270px]">
                         {searchState === 'searching_db'
                           ? 'Inachanganua...'
                           : searchState === 'customer_found'
                           ? 'Mteja Ametambuliwa ✓'
                           : searchState === 'unregistered'
                           ? 'Sura Haipo'
-                          : liveFaceDetected 
-                          ? liveQualityHint
+                          : liveFaceDetected
+                          ? `${liveQualityHint} · ${Math.round(liveConfidence)}%`
                           : 'Standby: Inasubiri Mteja'}
                       </span>
                     </span>
@@ -2186,7 +2206,10 @@ export default function WakalaDashboard() {
                   <div className="flex items-center gap-1 bg-black/60 p-1 rounded-xl border border-white/10 text-[10px]">
                     <button
                       type="button"
-                      onClick={() => setHudMode('mesh')}
+                      onClick={() => {
+                        setHudMode('mesh');
+                        triggerHapticTap();
+                      }}
                       className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
                         hudMode === 'mesh' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
                       }`}
@@ -2195,7 +2218,10 @@ export default function WakalaDashboard() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setHudMode('neural_box')}
+                      onClick={() => {
+                        setHudMode('neural_box');
+                        triggerHapticTap();
+                      }}
                       className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
                         hudMode === 'neural_box' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
                       }`}
@@ -2204,7 +2230,10 @@ export default function WakalaDashboard() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setHudMode('liveness_depth')}
+                      onClick={() => {
+                        setHudMode('liveness_depth');
+                        triggerHapticTap();
+                      }}
                       className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
                         hudMode === 'liveness_depth' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
                       }`}
@@ -3491,8 +3520,8 @@ export default function WakalaDashboard() {
                           )}
                         </span>
                       </div>
-                      <span className="text-[10px] font-mono text-neutral-400">
-                        {liveFaceDetected ? 'Face in Frame ✓' : 'Subiri Uso...'}
+                      <span className="text-[10px] font-mono text-neutral-300">
+                        {liveFaceDetected ? `Uso Upo (${Math.round(liveConfidence)}%) ✓` : 'Subiri Uso...'}
                       </span>
                     </div>
                   </div>

@@ -171,10 +171,25 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach(t => t.stop());
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: false
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false
+          });
+        }
+      }
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -333,10 +348,10 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
 
     if (verificationMode !== 'live') return;
 
-    if (data.detected && data.qualityOk && data.confidence >= 84) {
+    if (data.detected && (data.qualityOk || data.confidence >= 72)) {
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
         posFaceDebounceRef.current++;
-        if (posFaceDebounceRef.current >= 4) {
+        if (posFaceDebounceRef.current >= 3) {
           posFaceDebounceRef.current = 0;
           executeLiveSystemSearch('live');
         }

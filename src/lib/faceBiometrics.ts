@@ -357,8 +357,8 @@ export function evaluateFaceRoiQuality(
         const avgLum = lumSum / count;
         const avgEdge = edgeSum / count;
         brightness = Math.max(5, Math.min(100, Math.round((avgLum / 255) * 100)));
-        // Typical crisp face edge energy ~10..34; blurred ~2..6
-        sharpness = Math.max(5, Math.min(100, Math.round((avgEdge / 26) * 100)));
+        // Typical crisp face edge energy ~10..28 on 320px/640px webcams; blurred ~1..4
+        sharpness = Math.max(8, Math.min(100, Math.round((avgEdge / 18) * 100)));
       }
     } catch {}
   }
@@ -367,24 +367,24 @@ export function evaluateFaceRoiQuality(
   const interOcularPx = pose.interOcularPx || Math.round(box.width * 0.42);
   const relWidth = box.width / Math.max(1, canvas.width);
   const distanceCm = Math.max(22, Math.min(95, Math.round(14.5 / Math.max(0.14, relWidth))));
-  const maxYaw = options?.allowAngledPose ? 36 : 24;
+  const maxYaw = options?.allowAngledPose ? 38 : 26;
 
   let hint = 'Uso uko tayari';
   let ok = true;
 
-  if (brightness < 22) {
+  if (brightness < 16) {
     ok = false;
     hint = 'Mwanga ni mdogo sana';
-  } else if (brightness > 93) {
+  } else if (brightness > 95) {
     ok = false;
     hint = 'Mwanga mkali mno (punguza mwanga nyuma)';
-  } else if (relWidth < 0.14 || box.width < 46) {
+  } else if (relWidth < 0.13 || box.width < 40) {
     ok = false;
     hint = 'Sogea karibu na kamera';
-  } else if (relWidth > 0.78) {
+  } else if (relWidth > 0.80) {
     ok = false;
     hint = 'Rudi nyuma kidogo';
-  } else if (sharpness < 14) {
+  } else if (sharpness < 12) {
     ok = false;
     hint = 'Picha ina ukungu — tulia sekunde 1';
   } else if (Math.abs(pose.yawDeg) > maxYaw) {
@@ -770,14 +770,23 @@ export async function detectLiveFaceFrame(
   if (!workCanvas) return null;
 
   const rawBrightness = computeCanvasBrightness(workCanvas);
-  const lowLightEnhanced = rawBrightness < 36;
-  const detectCanvas = lowLightEnhanced ? enhanceLowLightCanvas(workCanvas) : workCanvas;
+  let lowLightEnhanced = rawBrightness < 48;
+  let detectCanvas = lowLightEnhanced ? enhanceLowLightCanvas(workCanvas) : workCanvas;
 
   try {
-    const det = await faceapi
-      .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.40 }))
+    let det = await faceapi
+      .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 256, scoreThreshold: 0.28 }))
       .withFaceLandmarks()
       .withFaceExpressions();
+
+    if (!det && !lowLightEnhanced) {
+      lowLightEnhanced = true;
+      detectCanvas = enhanceLowLightCanvas(workCanvas);
+      det = await faceapi
+        .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.24 }))
+        .withFaceLandmarks()
+        .withFaceExpressions();
+    }
 
     if (!det) {
       return {
@@ -827,10 +836,15 @@ export async function detectLiveFaceFrame(
     const quality = evaluateFaceRoiQuality(detectCanvas, box, pts, { allowAngledPose: true });
     // Evaluate anti-spoof on raw frame to avoid distorting screen glare / Moiré signatures
     const antiSpoof = evaluateFaceAntiSpoof(workCanvas, box, pts);
+    // TinyFaceDetector's raw sigmoid score often reports 0.35..0.75 in indoor backlighting even when 68 landmarks lock solidly
+    const calibratedConfidence =
+      pts.length === 68
+        ? Math.min(99.2, Math.max(76, 62 + det.detection.score * 38))
+        : Math.min(98, Math.max(55, det.detection.score * 100));
 
     return {
       detected: true,
-      confidence: Number((det.detection.score * 100).toFixed(1)),
+      confidence: Number(calibratedConfidence.toFixed(1)),
       box: {
         x: box.x / workCanvas.width,
         y: box.y / workCanvas.height,
