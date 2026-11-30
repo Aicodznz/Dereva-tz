@@ -10,7 +10,7 @@ import {
   Flame, MapPin, Coffee, LayoutGrid, Calendar, ArrowLeftRight, 
   Layers, TrendingUp, Gift, Tag, Link2, MessageSquare, Trophy, 
   UserCheck, X, FileText, Globe, Clock, Shield, Sliders, ScanFace, Smile,
-  Scan, Activity, UserX, UserPlus, Delete
+  Scan, Activity, UserX, UserPlus, Delete, Menu
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
@@ -147,6 +147,15 @@ export default function PapoPayHome() {
 
   // Currency toggle (TZS / USD)
   const [currency, setCurrency] = useState<'TZS' | 'USD'>('TZS');
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+
+  const selectSection = (section: PapoPayNavSection) => {
+    setActiveSection(section);
+    setIsMobileDrawerOpen(false);
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {}
+  };
 
   // Search filter
   const [searchQuery, setSearchQuery] = useState('');
@@ -1757,34 +1766,46 @@ export default function PapoPayHome() {
     <div className="min-h-screen bg-[#f8f9fd] dark:bg-[#0b0f19] text-neutral-900 dark:text-neutral-100 font-sans selection:bg-blue-100 selection:text-blue-900">
       
       {/* ========================================================================= */}
-      {/* DESKTOP TOP BAR (WEB VIEW HEADER BAR) */}
+      {/* PAPOPAY SUB-HEADER BAR (CLEAN & COLLISION-FREE ON MOBILE & DESKTOP) */}
       {/* ========================================================================= */}
-      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#111625]/95 backdrop-blur-md border-b border-neutral-200/80 dark:border-neutral-800 px-4 lg:px-8 py-3 transition-colors">
-        <div className="max-w-[1920px] mx-auto flex items-center justify-between gap-4">
+      <header className="relative lg:sticky lg:top-[80px] z-30 bg-white/95 dark:bg-[#111625]/95 backdrop-blur-md border-b border-neutral-200/80 dark:border-neutral-800 px-3 sm:px-5 lg:px-8 py-2.5 transition-colors">
+        <div className="max-w-[1920px] mx-auto flex items-center justify-between gap-2 sm:gap-4">
           
-          {/* Left: Back Link & PapoPay Brand Badge */}
-          <div className="flex items-center gap-3 xl:gap-5 min-w-0">
+          {/* Left: Mobile Drawer Toggle + Back Link + Brand */}
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
+              type="button"
+              onClick={() => setIsMobileDrawerOpen(true)}
+              aria-label="Fungua Menyu ya PapoPay"
+              className="lg:hidden min-h-[44px] min-w-[44px] rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => navigate('/services')}
-              className="px-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 shrink-0 transition-all"
+              className="min-h-[44px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 shrink-0 transition-all cursor-pointer"
               title="Rudi kwenye Super Services Hub"
             >
               <ArrowLeft className="w-4 h-4" />
               <span className="hidden sm:inline">Rudi Hub</span>
             </button>
 
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-[#1f4fe4] to-[#3b66f5] text-white flex items-center justify-center font-black shadow-md shadow-blue-500/20">
-                <Wallet className="w-5 h-5" />
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl sm:rounded-2xl bg-gradient-to-tr from-[#1f4fe4] to-[#3b66f5] text-white flex items-center justify-center font-black shadow-md shadow-blue-500/20 shrink-0">
+                <Wallet className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
-              <div className="leading-tight">
+              <div className="leading-tight min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-base font-black tracking-tight text-neutral-900 dark:text-white">PapoPay</span>
-                  <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono text-[10px] font-bold border border-emerald-500/20">
+                  <span className="text-sm sm:text-base font-black tracking-tight text-neutral-900 dark:text-white truncate">
+                    PapoPay
+                  </span>
+                  <span className="hidden xs:inline-flex sm:inline-flex px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-mono text-[9px] sm:text-[10px] font-bold border border-emerald-500/20 shrink-0">
                     BOT 🇹🇿
                   </span>
                 </div>
-                <span className="text-[10px] text-neutral-400 font-medium hidden sm:inline">
+                <span className="text-[10px] text-neutral-400 font-medium hidden md:inline truncate">
                   Super Fintech &amp; NFC Tap Ecosystem
                 </span>
               </div>
@@ -1811,13 +1832,14 @@ export default function PapoPayHome() {
             </div>
           </div>
 
-          {/* Right: Quick Action Ribbon & User Header */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          {/* Right: Compact Action Ribbon */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {/* Quick Currency Toggle */}
-            <div className="flex items-center bg-neutral-100 dark:bg-neutral-800 p-0.5 rounded-xl text-xs font-mono font-bold">
+            <div className="flex items-center bg-neutral-100 dark:bg-neutral-800 p-0.5 rounded-xl text-[11px] font-mono font-bold shrink-0">
               <button
+                type="button"
                 onClick={() => setCurrency('TZS')}
-                className={`px-2.5 py-1 rounded-lg transition-all ${
+                className={`px-2 sm:px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                   currency === 'TZS'
                     ? 'bg-white dark:bg-neutral-900 text-[#3b66f5] shadow-xs'
                     : 'text-neutral-500 hover:text-neutral-900'
@@ -1826,8 +1848,9 @@ export default function PapoPayHome() {
                 TZS
               </button>
               <button
+                type="button"
                 onClick={() => setCurrency('USD')}
-                className={`px-2.5 py-1 rounded-lg transition-all ${
+                className={`px-2 sm:px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${
                   currency === 'USD'
                     ? 'bg-white dark:bg-neutral-900 text-[#3b66f5] shadow-xs'
                     : 'text-neutral-500 hover:text-neutral-900'
@@ -1837,27 +1860,30 @@ export default function PapoPayHome() {
               </button>
             </div>
 
-            {/* Tumia PapoPay Kwenye WhatsApp Button */}
+            {/* Tumia PapoPay Kwenye WhatsApp Button (Desktop & Tablet) */}
             <button
+              type="button"
               onClick={() => setIsWhatsAppModalOpen(true)}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black tracking-wide flex items-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer"
+              className="hidden md:flex min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black tracking-wide items-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
               title="Tumia PapoPay Kwenye WhatsApp"
             >
               <MessageSquare className="w-4 h-4" />
-              <span className="hidden sm:inline">PapoPay WhatsApp</span>
+              <span>PapoPay WhatsApp</span>
             </button>
 
             {/* Quick Deposit Button */}
             <button
+              type="button"
               onClick={() => setIsTopUpModalOpen(true)}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#3b66f5] hover:bg-[#2f55e0] text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md shadow-blue-500/20 active:scale-95 transition-all cursor-pointer"
+              className="min-h-[44px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#3b66f5] hover:bg-[#2f55e0] text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md shadow-blue-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
+              <span className="sm:hidden">Weka</span>
               <span className="hidden sm:inline">Weka Salio</span>
             </button>
 
-            {/* User Avatar */}
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#3b66f5] to-[#703bf5] text-white font-black text-xs flex items-center justify-center shadow-xs">
+            {/* User Avatar (Desktop) */}
+            <div className="hidden sm:flex w-9 h-9 rounded-xl bg-gradient-to-tr from-[#3b66f5] to-[#703bf5] text-white font-black text-xs items-center justify-center shadow-xs shrink-0">
               {userInitials}
             </div>
           </div>
@@ -1866,14 +1892,261 @@ export default function PapoPayHome() {
       </header>
 
       {/* ========================================================================= */}
-      {/* MAIN LAYOUT: SIDEBAR + CONTENT AREA */}
+      {/* MOBILE SLIDE-OUT SIDE MENU DRAWER (ALL NAVIGATION + TERMINALS + REFERRAL) */}
+      {/* ========================================================================= */}
+      <AnimatePresence>
+        {isMobileDrawerOpen && (
+          <div className="fixed inset-0 z-[220] lg:hidden flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsMobileDrawerOpen(false)}
+              className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+            />
+            <motion.aside
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', damping: 28, stiffness: 280 }}
+              className="relative z-10 w-[290px] max-w-[85vw] h-full bg-white dark:bg-[#111625] border-r border-neutral-200 dark:border-neutral-800 shadow-2xl flex flex-col overflow-y-auto"
+            >
+              {/* Drawer Header */}
+              <div className="p-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-2 bg-gradient-to-r from-[#1f4fe4] to-[#3b66f5] text-white">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center font-black text-sm shrink-0">
+                    {userInitials}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-black truncate">{userDisplayName}</p>
+                    <p className="text-[11px] font-mono text-blue-100 truncate">
+                      {activeWalletId ? `ID: ${activeWalletId}` : 'PapoPay Wallet'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileDrawerOpen(false)}
+                  aria-label="Funga Menyu"
+                  className="min-h-[44px] min-w-[44px] rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Drawer Grouped Navigation */}
+              <div className="flex-1 p-3.5 space-y-5 text-sm font-semibold">
+                {/* Group 1: Huduma Kuu */}
+                <div className="space-y-1">
+                  <p className="px-2.5 text-[10px] font-black uppercase tracking-wider text-neutral-400">
+                    Menyu Kuu
+                  </p>
+                  {[
+                    { id: 'overview' as PapoPayNavSection, label: 'Muhtasari (Overview)', icon: LayoutGrid },
+                    { id: 'add_withdraw' as PapoPayNavSection, label: 'Weka & Toa Pesa', icon: Banknote },
+                    { id: 'make_payment' as PapoPayNavSection, label: 'NFC Tap & Uso', icon: Radio, badge: 'TAP' },
+                    { id: 'transfer_exchange' as PapoPayNavSection, label: 'Tuma & Gawana Nauli', icon: Send },
+                    { id: 'mobile_recharge' as PapoPayNavSection, label: 'LUKU, Maji & Vocha', icon: Smartphone },
+                  ].map((item) => {
+                    const Icon = item.icon;
+                    const active = activeSection === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => selectSection(item.id)}
+                        className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl transition-all cursor-pointer ${
+                          active
+                            ? 'bg-[#3b66f5] text-white shadow-sm font-bold'
+                            : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate text-[13px]">{item.label}</span>
+                        </div>
+                        {item.badge ? (
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-black ${active ? 'bg-white/20 text-white' : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'}`}>
+                            {item.badge}
+                          </span>
+                        ) : (
+                          <ChevronRight className="w-4 h-4 opacity-60 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Group 2: Kadi & Kumbukumbu */}
+                <div className="space-y-1">
+                  <p className="px-2.5 text-[10px] font-black uppercase tracking-wider text-neutral-400">
+                    Kadi, Soko &amp; Historia
+                  </p>
+                  {[
+                    { id: 'virtual_cards' as PapoPayNavSection, label: 'Kadi & Wanafunzi', icon: CreditCard },
+                    { id: 'p2p' as PapoPayNavSection, label: 'Soko la P2P', icon: ArrowLeftRight },
+                    { id: 'history' as PapoPayNavSection, label: 'Kumbukumbu & Stakabadhi', icon: Receipt },
+                  ].map((item) => {
+                    const Icon = item.icon;
+                    const active = activeSection === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => selectSection(item.id)}
+                        className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl transition-all cursor-pointer ${
+                          active
+                            ? 'bg-[#3b66f5] text-white shadow-sm font-bold'
+                            : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate text-[13px]">{item.label}</span>
+                        </div>
+                        <ChevronRight className="w-4 h-4 opacity-60 shrink-0" />
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Group 3: Vituo vya AI & Mawakala */}
+                <div className="space-y-1">
+                  <p className="px-2.5 text-[10px] font-black uppercase tracking-wider text-neutral-400">
+                    Vituo vya AI &amp; Biashara
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileDrawerOpen(false);
+                      setIsWhatsAppModalOpen(true);
+                    }}
+                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/40 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <MessageSquare className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="truncate text-[13px] font-bold">PapoPay WhatsApp</span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 opacity-70 shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileDrawerOpen(false);
+                      setIsKioskModalOpen(true);
+                    }}
+                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ScanFace className="w-4 h-4 text-cyan-500 shrink-0" />
+                      <span className="truncate text-[13px]">Kiosk &amp; Mageti BRT</span>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300">
+                      KIOSK
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileDrawerOpen(false);
+                      setIsVisionCheckoutOpen(true);
+                    }}
+                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Scan className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <span className="truncate text-[13px]">Kaunta ya Vitu</span>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                      YOLO
+                    </span>
+                  </button>
+
+                  <Link
+                    to="/wakala"
+                    onClick={() => setIsMobileDrawerOpen(false)}
+                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Store className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <span className="truncate text-[13px]">Portal ya Wakala</span>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                      WAKALA
+                    </span>
+                  </Link>
+
+                  <Link
+                    to="/merchant"
+                    onClick={() => setIsMobileDrawerOpen(false)}
+                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <ScanFace className="w-4 h-4 text-cyan-500 shrink-0" />
+                      <span className="truncate text-[13px]">Merchant POS</span>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300">
+                      POS
+                    </span>
+                  </Link>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileDrawerOpen(false);
+                      setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
+                      setIsSecurityModalOpen(true);
+                    }}
+                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Lock className="w-4 h-4 text-[#3b66f5] shrink-0" />
+                      <span className="truncate text-[13px]">
+                        {hasPinSet ? 'Usalama: PIN & @user' : 'Weka Transaction PIN'}
+                      </span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 opacity-60 shrink-0" />
+                  </button>
+                </div>
+
+                {/* Referral Boost inside Drawer */}
+                <div className="p-3.5 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/40 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <span className="text-[9px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                      <Gift className="w-3 h-3" /> REFERRAL TZS 2,500
+                    </span>
+                    <p className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 truncate">
+                      Alika marafiki upate zawadi
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText('https://papo.tz/invite/' + (user?.uid || 'user'));
+                      toast.success('Kiunganishi cha mwaliko kimenakiliwa!');
+                    }}
+                    className="w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0"
+                  >
+                    <Share2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ========================================================================= */}
+      {/* MAIN LAYOUT: DESKTOP SIDEBAR + CONTENT AREA */}
       {/* ========================================================================= */}
       <div className="max-w-[1920px] mx-auto flex flex-col lg:flex-row min-h-[calc(100vh-61px)]">
         
         {/* ========================================================================= */}
-        {/* LEFT SIDEBAR (STICKY ON WEB VIEW) */}
+        {/* LEFT SIDEBAR (STICKY ON DESKTOP WEB VIEW — HIDDEN ON MOBILE TO PREVENT BLOAT) */}
         {/* ========================================================================= */}
-        <aside className="w-full lg:w-72 xl:w-80 shrink-0 bg-white dark:bg-[#111625] border-r border-neutral-200/80 dark:border-neutral-800/80 p-4 xl:p-5 flex flex-col justify-between space-y-6 lg:sticky lg:top-[61px] lg:h-[calc(100vh-61px)] lg:overflow-y-auto">
+        <aside className="hidden lg:flex lg:w-72 xl:w-80 shrink-0 bg-white dark:bg-[#111625] border-r border-neutral-200/80 dark:border-neutral-800/80 p-4 xl:p-5 flex-col justify-between space-y-6 lg:sticky lg:top-[141px] lg:h-[calc(100vh-141px)] lg:overflow-y-auto">
           
           <div className="space-y-5">
             
@@ -2064,206 +2337,212 @@ export default function PapoPayHome() {
               </div>
             </div>
 
-            {/* 2. ACCORDION NAVIGATION ITEMS */}
-            <nav className="space-y-1 text-sm font-semibold">
-              
-              {/* Dashboard Overview */}
-              <button
-                onClick={() => setActiveSection('overview')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all ${
-                  activeSection === 'overview'
-                    ? 'bg-[#3b66f5] text-white shadow-md font-bold'
-                    : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <LayoutGrid className="w-4 h-4" />
-                  <span>Dashboard Overview</span>
-                </div>
-                <ChevronRight className="w-4 h-4 opacity-75" />
-              </button>
+            {/* 2. ORGANIZED NAVIGATION SECTIONS */}
+            <nav className="space-y-4 text-sm font-semibold">
+              <div className="space-y-1">
+                <p className="px-3 text-[10px] font-black uppercase tracking-wider text-neutral-400">
+                  Menyu Kuu
+                </p>
+                {/* Dashboard Overview */}
+                <button
+                  onClick={() => selectSection('overview')}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                    activeSection === 'overview'
+                      ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <LayoutGrid className="w-4 h-4" />
+                    <span>Dashboard Overview</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
+                </button>
 
-              {/* Add & Withdraw Funds */}
-              <button
-                onClick={() => setActiveSection('add_withdraw')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all ${
-                  activeSection === 'add_withdraw'
-                    ? 'bg-[#3b66f5] text-white shadow-md font-bold'
-                    : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Banknote className="w-4 h-4" />
-                  <span>Add &amp; Withdraw Funds</span>
-                </div>
-                <ChevronRight className="w-4 h-4 opacity-75" />
-              </button>
+                {/* Add & Withdraw Funds */}
+                <button
+                  onClick={() => selectSection('add_withdraw')}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                    activeSection === 'add_withdraw'
+                      ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Banknote className="w-4 h-4" />
+                    <span>Weka &amp; Toa Pesa</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
+                </button>
 
-              {/* Make Payment (NFC Tap & Nauli) */}
-              <button
-                onClick={() => setActiveSection('make_payment')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all ${
-                  activeSection === 'make_payment'
-                    ? 'bg-[#3b66f5] text-white shadow-md font-bold'
-                    : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Radio className="w-4 h-4 text-emerald-500" />
-                  <span>NFC Tap &amp; Mgahawani</span>
-                </div>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                  TAP
-                </span>
-              </button>
+                {/* Make Payment (NFC Tap & Nauli) */}
+                <button
+                  onClick={() => selectSection('make_payment')}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                    activeSection === 'make_payment'
+                      ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Radio className="w-4 h-4 text-emerald-500" />
+                    <span>NFC Tap &amp; Uso</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                    TAP
+                  </span>
+                </button>
 
-              {/* Express Kiosk Terminal (Murtaza AI) */}
-              <button
-                onClick={() => setIsKioskModalOpen(true)}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
-              >
-                <div className="flex items-center gap-3">
-                  <ScanFace className="w-4 h-4 text-cyan-500 group-hover:scale-110 transition-transform" />
-                  <span>Kiosk &amp; Mageti ya BRT</span>
-                </div>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
-                  KIOSK
-                </span>
-              </button>
+                {/* Transfer & Exchange */}
+                <button
+                  onClick={() => selectSection('transfer_exchange')}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                    activeSection === 'transfer_exchange'
+                      ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Send className="w-4 h-4" />
+                    <span>Tuma &amp; Gawana Nauli</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
+                </button>
 
-              {/* Smart Shopping Cart / Kaunta ya Vitu (Pysource YOLO Vision) */}
-              <button
-                onClick={() => setIsVisionCheckoutOpen(true)}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
-              >
-                <div className="flex items-center gap-3">
-                  <Scan className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
-                  <span>Kaunta ya Vitu (YOLO)</span>
-                </div>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30">
-                  YOLO
-                </span>
-              </button>
+                {/* Mobile Recharge (LUKU & Vocha) */}
+                <button
+                  onClick={() => selectSection('mobile_recharge')}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                    activeSection === 'mobile_recharge'
+                      ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Smartphone className="w-4 h-4" />
+                    <span>LUKU, Maji &amp; Vocha</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
+                </button>
+              </div>
 
-              {/* Dedicated Wakala Panel */}
-              <Link
-                to="/wakala"
-                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
-              >
-                <div className="flex items-center gap-3">
-                  <Banknote className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
-                  <span>Portal ya Wakala (Cash-In/Out)</span>
-                </div>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30">
-                  WAKALA
-                </span>
-              </Link>
+              <div className="space-y-1">
+                <p className="px-3 text-[10px] font-black uppercase tracking-wider text-neutral-400">
+                  Kadi, Soko &amp; Historia
+                </p>
+                <button
+                  onClick={() => selectSection('virtual_cards')}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                    activeSection === 'virtual_cards'
+                      ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <CreditCard className="w-4 h-4" />
+                    <span>Virtual Cards &amp; Student</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
+                </button>
 
-              {/* Dedicated Merchant POS Panel */}
-              <Link
-                to="/merchant"
-                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
-              >
-                <div className="flex items-center gap-3">
-                  <ScanFace className="w-4 h-4 text-cyan-500 group-hover:scale-110 transition-transform" />
-                  <span>Merchant POS (Maduka &amp; Hotel)</span>
-                </div>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
-                  POS
-                </span>
-              </Link>
+                <button
+                  onClick={() => selectSection('p2p')}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                    activeSection === 'p2p'
+                      ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <ArrowLeftRight className="w-4 h-4" />
+                    <span>P2P Marketplace</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
+                </button>
 
-              {/* Tumia PapoPay Kwenye WhatsApp */}
-              <button
-                onClick={() => setIsWhatsAppModalOpen(true)}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200/80 dark:border-emerald-800/40 group cursor-pointer"
-              >
-                <div className="flex items-center gap-3">
-                  <MessageSquare className="w-4 h-4 text-emerald-600 group-hover:scale-110 transition-transform" />
-                  <span className="font-bold">PapoPay Kwenye WhatsApp</span>
-                </div>
-                <ChevronRight className="w-4 h-4 opacity-75" />
-              </button>
+                <button
+                  onClick={() => selectSection('history')}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                    activeSection === 'history'
+                      ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <Receipt className="w-4 h-4" />
+                    <span>Transaction History</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
+                </button>
+              </div>
 
-              {/* My Virtual Cards & Student NFC */}
-              <button
-                onClick={() => setActiveSection('virtual_cards')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all ${
-                  activeSection === 'virtual_cards'
-                    ? 'bg-[#3b66f5] text-white shadow-md font-bold'
-                    : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <CreditCard className="w-4 h-4" />
-                  <span>Virtual Cards &amp; Student</span>
-                </div>
-                <ChevronRight className="w-4 h-4 opacity-75" />
-              </button>
+              <div className="space-y-1">
+                <p className="px-3 text-[10px] font-black uppercase tracking-wider text-neutral-400">
+                  Vituo vya AI &amp; Biashara
+                </p>
+                <button
+                  onClick={() => setIsWhatsAppModalOpen(true)}
+                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200/80 dark:border-emerald-800/40 group cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <MessageSquare className="w-4 h-4 text-emerald-600 group-hover:scale-110 transition-transform" />
+                    <span className="font-bold">PapoPay WhatsApp</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
+                </button>
 
-              {/* Transfer & Exchange */}
-              <button
-                onClick={() => setActiveSection('transfer_exchange')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all ${
-                  activeSection === 'transfer_exchange'
-                    ? 'bg-[#3b66f5] text-white shadow-md font-bold'
-                    : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Send className="w-4 h-4" />
-                  <span>Transfer &amp; Gawana Nauli</span>
-                </div>
-                <ChevronRight className="w-4 h-4 opacity-75" />
-              </button>
+                <button
+                  onClick={() => setIsKioskModalOpen(true)}
+                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                >
+                  <div className="flex items-center gap-3">
+                    <ScanFace className="w-4 h-4 text-cyan-500 group-hover:scale-110 transition-transform" />
+                    <span>Kiosk &amp; Mageti BRT</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
+                    KIOSK
+                  </span>
+                </button>
 
-              {/* Mobile Recharge (LUKU & Vocha) */}
-              <button
-                onClick={() => setActiveSection('mobile_recharge')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all ${
-                  activeSection === 'mobile_recharge'
-                    ? 'bg-[#3b66f5] text-white shadow-md font-bold'
-                    : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Smartphone className="w-4 h-4" />
-                  <span>LUKU &amp; Mobile Recharge</span>
-                </div>
-                <ChevronRight className="w-4 h-4 opacity-75" />
-              </button>
+                <button
+                  onClick={() => setIsVisionCheckoutOpen(true)}
+                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                >
+                  <div className="flex items-center gap-3">
+                    <Scan className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
+                    <span>Kaunta ya Vitu (YOLO)</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30">
+                    YOLO
+                  </span>
+                </button>
 
-              {/* P2P Marketplace */}
-              <button
-                onClick={() => setActiveSection('p2p')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all ${
-                  activeSection === 'p2p'
-                    ? 'bg-[#3b66f5] text-white shadow-md font-bold'
-                    : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <ArrowLeftRight className="w-4 h-4" />
-                  <span>P2P Marketplace</span>
-                </div>
-                <ChevronRight className="w-4 h-4 opacity-75" />
-              </button>
+                <Link
+                  to="/wakala"
+                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                >
+                  <div className="flex items-center gap-3">
+                    <Banknote className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
+                    <span>Portal ya Wakala</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30">
+                    WAKALA
+                  </span>
+                </Link>
 
-              {/* Transaction History */}
-              <button
-                onClick={() => setActiveSection('history')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl transition-all ${
-                  activeSection === 'history'
-                    ? 'bg-[#3b66f5] text-white shadow-md font-bold'
-                    : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <Receipt className="w-4 h-4" />
-                  <span>Transaction History</span>
-                </div>
-                <ChevronRight className="w-4 h-4 opacity-75" />
-              </button>
+                <Link
+                  to="/merchant"
+                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                >
+                  <div className="flex items-center gap-3">
+                    <ScanFace className="w-4 h-4 text-cyan-500 group-hover:scale-110 transition-transform" />
+                    <span>Merchant POS</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
+                    POS
+                  </span>
+                </Link>
+              </div>
             </nav>
 
           </div>
@@ -2301,52 +2580,203 @@ export default function PapoPayHome() {
         {/* ========================================================================= */}
         {/* MAIN DASHBOARD CONTENT AREA */}
         {/* ========================================================================= */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 space-y-6 overflow-y-auto">
+        <main className="flex-1 px-3 py-3 sm:p-5 lg:p-7 pb-24 lg:pb-8 space-y-4 sm:space-y-5 overflow-y-auto">
           
+          {/* MOBILE COMPACT WALLET CARD (ABOVE THE FOLD ON PHONES) */}
+          <div className="lg:hidden rounded-2xl bg-gradient-to-br from-[#2f65f6] via-[#1f4fe4] to-[#1239c8] text-white p-4 shadow-[0_10px_24px_-6px_rgba(31,79,228,0.45)] relative overflow-hidden">
+            <div className="absolute -top-6 -right-6 w-28 h-28 bg-white/10 rounded-full blur-2xl pointer-events-none" />
+            <div className="relative z-10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur-md text-[10px] font-bold">
+                  <Wallet className="w-3 h-3" />
+                  <span>{currency === 'TZS' ? 'TZS Personal Wallet' : 'USD Personal Wallet'}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
+                      setIsSecurityModalOpen(true);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[10px] font-bold text-white flex items-center gap-1 cursor-pointer"
+                  >
+                    <Lock className="w-2.5 h-2.5" />
+                    <span>{hasPinSet ? 'PIN' : 'Weka PIN'}</span>
+                  </button>
+                  {activeWalletId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(activeWalletId);
+                        toast.success(`Wallet ID ${activeWalletId} imenakiliwa!`);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[10px] font-mono font-bold text-blue-100 flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>{activeWalletId}</span>
+                      <Copy className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-end justify-between gap-3">
+                <div>
+                  <span className="text-[10px] uppercase font-bold tracking-wider text-blue-200 block">
+                    Salio Linalopatikana
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-2xl font-black font-mono tabular-nums tracking-tight">
+                      {showBalance
+                        ? (currency === 'TZS' ? `TZS ${balanceTZS.toLocaleString()}` : `$${(balanceTZS / 2600).toFixed(2)}`)
+                        : '••••••••'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowBalance(!showBalance)}
+                      className="p-1 text-white/90 hover:text-white cursor-pointer"
+                    >
+                      {showBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {reservedBalanceTZS > 0 && showBalance && (
+                    <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400/20 text-amber-100 text-[10px] font-mono font-bold">
+                      <Clock className="w-3 h-3" /> Escrow: {formatAmount(reservedBalanceTZS)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsTopUpModalOpen(true)}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white text-[#1f4fe4] font-black text-xs flex items-center gap-1 shadow-xs active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Weka</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectSection('make_payment')}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/25 text-white font-bold text-xs flex items-center gap-1 backdrop-blur-md active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Radio className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>NFC</span>
+                  </button>
+                </div>
+              </div>
+
+              {!user?.uid && (
+                <div className="pt-2 border-t border-white/15">
+                  {resolvedPhoneDigits.length >= 9 ? (
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-blue-100">
+                      <span className="truncate font-mono">
+                        🟢 WhatsApp: +255{resolvedPhoneDigits.slice(-9)}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => syncWalletFromServer(resolvedPhoneDigits)}
+                          disabled={isSyncingLinkedWallet}
+                          className="px-2 py-0.5 rounded bg-white/20 text-white font-bold"
+                        >
+                          {isSyncingLinkedWallet ? '...' : '🔄'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLinkedPhone('');
+                            setLinkedWalletInfo(null);
+                            setBalanceTZS(0);
+                            setCoinsBalance(0);
+                            setTransactions([]);
+                            try { sessionStorage.removeItem('papopay_linked_phone'); } catch {}
+                          }}
+                          className="px-2 py-0.5 rounded bg-white/15 text-white text-[10px] font-bold"
+                        >
+                          Badili
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="tel"
+                        placeholder="Weka namba ya WhatsApp (07xx...)"
+                        value={linkedPhoneInput}
+                        onChange={(e) => setLinkedPhoneInput(e.target.value)}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white/15 border border-white/25 text-white placeholder:text-blue-100/75 text-xs font-mono focus:outline-none focus:bg-white/25"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = linkedPhoneInput.replace(/\D/g, '');
+                          if (d.length < 9) {
+                            toast.error('Weka namba sahihi ya simu (mf. 0687225353).');
+                            return;
+                          }
+                          const canonical = `+255${d.slice(-9)}`;
+                          setLinkedPhone(canonical);
+                          try { sessionStorage.setItem('papopay_linked_phone', canonical); } catch {}
+                          setLinkedPhoneInput('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-white text-[#1f4fe4] text-[11px] font-black shrink-0"
+                      >
+                        Fungua
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* TOP USER GREETING & SEARCH BAR */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-4">
             
-            <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#3b66f5] to-[#703bf5] text-white font-black text-base flex items-center justify-center shadow-md">
+            <div className="flex items-center gap-3">
+              <div className="hidden sm:flex w-11 h-11 rounded-2xl bg-gradient-to-tr from-[#3b66f5] to-[#703bf5] text-white font-black text-base items-center justify-center shadow-md shrink-0">
                 {userInitials}
               </div>
 
-              <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block font-mono">
-                  HABARI YA LEO
-                </span>
-                <h1 className="text-xl sm:text-2xl font-black text-neutral-900 dark:text-white tracking-tight">
-                  Karibu, {userDisplayName}
-                </h1>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                  {activeSection === 'overview' && "Tazama muhtasari wa akaunti na miamala yako ya leo."}
-                  {activeSection === 'add_withdraw' && "Weka au toa fedha kwa mawakala wa Papo na mitandao ya simu."}
-                  {activeSection === 'make_payment' && "Lipa bila chenji mgahawani, kwenye daladala na madukani kwa NFC Tap."}
-                  {activeSection === 'virtual_cards' && "Simamia kadi yako ya mtandaoni na Kadi za NFC za Wanafunzi."}
-                  {activeSection === 'transfer_exchange' && "Tuma pesa papo kwa papo bila makato au gawana bili na marafiki."}
-                  {activeSection === 'mobile_recharge' && "Nunua LUKU, vifurushi vya simu na lipia ankara za serikali."}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h1 className="text-lg sm:text-2xl font-black text-neutral-900 dark:text-white tracking-tight truncate">
+                    Karibu, {userDisplayName}
+                  </h1>
+                  <span className="hidden sm:inline-block text-[10px] font-bold uppercase tracking-wider text-neutral-400 font-mono">
+                    • HABARI YA LEO
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                  {activeSection === 'overview' && "Muhtasari wa akaunti na huduma za PapoPay."}
+                  {activeSection === 'add_withdraw' && "Weka au toa fedha kwa mawakala na mitandao ya simu."}
+                  {activeSection === 'make_payment' && "Lipa mgahawani, daladala na madukani kwa NFC au Uso."}
+                  {activeSection === 'virtual_cards' && "Simamia kadi yako ya mtandaoni na Kadi za Wanafunzi."}
+                  {activeSection === 'transfer_exchange' && "Tuma pesa papo kwa papo bila makato au gawana bili."}
+                  {activeSection === 'mobile_recharge' && "Nunua LUKU, Maji (DAWASA), King'amuzi na Vocha."}
                   {activeSection === 'p2p' && "Soko la P2P la kubadilishana sarafu kwa ulinzi wa BOT."}
                   {activeSection === 'history' && "Kumbukumbu na stakabadhi za EFD za miamala yako yote."}
                 </p>
               </div>
             </div>
 
-            {/* Desktop Search Bar & Fast Nav Buttons */}
-            <div className="flex items-center gap-2.5">
-              <div className="relative min-w-[220px] sm:min-w-[280px]">
-                <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            {/* Search Bar & Fast Receipt Nav */}
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 md:min-w-[260px]">
+                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   placeholder="Tafuta muamala au huduma..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2 rounded-2xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 text-xs text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-none focus:border-[#3b66f5]"
+                  className="w-full pl-9 pr-3 py-2 rounded-xl sm:rounded-2xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 text-xs text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-none focus:border-[#3b66f5]"
                 />
               </div>
 
               <button
-                onClick={() => setActiveSection('history')}
-                className="px-3.5 py-2 rounded-xl bg-white dark:bg-[#111625] hover:bg-neutral-50 dark:hover:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-800 text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 shadow-xs transition-colors shrink-0"
+                type="button"
+                onClick={() => selectSection('history')}
+                className="min-h-[38px] px-3 py-2 rounded-xl bg-white dark:bg-[#111625] hover:bg-neutral-50 dark:hover:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-800 text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 shadow-xs transition-colors shrink-0 cursor-pointer"
               >
                 <Receipt className="w-4 h-4 text-[#3b66f5]" />
                 <span className="hidden sm:inline">Stakabadhi</span>
@@ -2355,32 +2785,33 @@ export default function PapoPayHome() {
 
           </div>
 
-          {/* IDENTITY VERIFIED / BOT COMPLIANT ALERT */}
+          {/* IDENTITY VERIFIED / BOT COMPLIANT ALERT (COMPACT) */}
           {isKycBannerVisible && (
-            <div className="p-4 rounded-2xl bg-white dark:bg-[#111625] border border-emerald-200/80 dark:border-emerald-900/40 shadow-xs flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <Check className="w-5 h-5 stroke-[3]" />
+            <div className="px-3 py-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-emerald-200/80 dark:border-emerald-900/40 shadow-xs flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                  <Check className="w-4 h-4 stroke-[3]" />
                 </div>
                 <div className="min-w-0">
-                  <h4 className="text-sm font-black text-neutral-900 dark:text-white">
-                    Uthibitisho wa NIDA &amp; BOT Umekamilika
+                  <h4 className="text-xs sm:text-sm font-black text-neutral-900 dark:text-white truncate">
+                    NIDA &amp; BOT Imethibitishwa
                   </h4>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-                    Akaunti yako imethibitishwa na inaruhusiwa kufanya miamala ya hadi TZS 10,000,000 kwa siku.
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                    Kikomo cha siku: TZS 10,000,000 • Akaunti salama
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-[11px] font-bold">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Imethibitishwa</span>
+                  <span>Verified</span>
                 </span>
 
                 <button
+                  type="button"
                   onClick={() => setIsKycBannerVisible(false)}
-                  className="p-1 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-400 transition-colors"
+                  className="p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-400 transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -2389,303 +2820,332 @@ export default function PapoPayHome() {
           )}
 
           {/* ========================================================================= */}
-          {/* TAB 1: OVERVIEW (WEB VIEW DASHBOARD COCKPIT) */}
+          {/* TAB 1: OVERVIEW (COMPACT & ORGANIZED DASHBOARD COCKPIT) */}
           {/* ========================================================================= */}
           {activeSection === 'overview' && (
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-5">
               
-              {/* EIGHT STAT CARDS GRID */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {/* 1. COMPACT 4-COLUMN QUICK SERVICES GRID (NO MORE 12 GIANT STACKED BARS!) */}
+              <section className="rounded-2xl sm:rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 p-3 sm:p-4 shadow-xs">
+                <div className="flex items-center justify-between mb-2.5 px-1">
+                  <h2 className="text-xs font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Huduma za Haraka
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setIsMobileDrawerOpen(true)}
+                    className="lg:hidden text-[11px] font-bold text-[#3b66f5] flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <span>Menyu Yote</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-4 sm:grid-cols-4 lg:grid-cols-8 gap-2 sm:gap-2.5">
+                  {[
+                    {
+                      label: 'Weka Pesa',
+                      sub: 'Deposit',
+                      icon: Download,
+                      iconCls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400',
+                      onClick: () => setIsTopUpModalOpen(true),
+                    },
+                    {
+                      label: 'Toa Pesa',
+                      sub: 'Withdraw',
+                      icon: ArrowUpRight,
+                      iconCls: 'bg-rose-50 dark:bg-rose-950/50 text-rose-500 dark:text-rose-400',
+                      onClick: () => selectSection('add_withdraw'),
+                    },
+                    {
+                      label: 'Tuma Pesa',
+                      sub: '0% Ada',
+                      icon: Send,
+                      iconCls: 'bg-blue-50 dark:bg-blue-950/50 text-[#3b66f5] dark:text-blue-400',
+                      onClick: () => selectSection('transfer_exchange'),
+                    },
+                    {
+                      label: 'LUKU & Bili',
+                      sub: 'Maji/TV',
+                      icon: Zap,
+                      iconCls: 'bg-purple-50 dark:bg-purple-950/50 text-purple-600 dark:text-purple-400',
+                      onClick: () => selectSection('mobile_recharge'),
+                    },
+                    {
+                      label: 'NFC Tap',
+                      sub: 'Daladala',
+                      icon: Radio,
+                      iconCls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400',
+                      onClick: () => selectSection('make_payment'),
+                    },
+                    {
+                      label: 'Face Pay',
+                      sub: 'Uso',
+                      icon: ScanFace,
+                      iconCls: 'bg-cyan-50 dark:bg-cyan-950/50 text-cyan-600 dark:text-cyan-400',
+                      onClick: () => {
+                        selectSection('make_payment');
+                        setNfcSubCategory('face');
+                      },
+                    },
+                    {
+                      label: 'Kadi & Basi',
+                      sub: 'Wanafunzi',
+                      icon: GraduationCap,
+                      iconCls: 'bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400',
+                      onClick: () => selectSection('virtual_cards'),
+                    },
+                    {
+                      label: 'WhatsApp',
+                      sub: 'In-Chat',
+                      icon: MessageSquare,
+                      iconCls: 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300',
+                      onClick: () => setIsWhatsAppModalOpen(true),
+                    },
+                  ].map((act) => {
+                    const Icon = act.icon;
+                    return (
+                      <button
+                        key={act.label}
+                        type="button"
+                        onClick={act.onClick}
+                        className="min-h-[76px] p-2 rounded-2xl hover:bg-neutral-50 dark:hover:bg-neutral-800/60 border border-transparent hover:border-neutral-200/70 dark:hover:border-neutral-700/70 flex flex-col items-center justify-center text-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                      >
+                        <div className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-2xs ${act.iconCls}`}>
+                          <Icon className="w-5 h-5" />
+                        </div>
+                        <span className="text-[11px] font-bold text-neutral-900 dark:text-white leading-tight line-clamp-1">
+                          {act.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* 2. COMPACT 2x2 KPI & AI TERMINALS ROW */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5">
                 
-                {/* Card 1: Deposit */}
+                {/* KPI 1: Deposit Total */}
                 <div 
                   onClick={() => setIsTopUpModalOpen(true)}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+                  className="p-3 sm:p-4 rounded-2xl sm:rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-2 group"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shadow-xs">
-                      <Download className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        {formatAmount(14102000)}
-                      </h3>
-                      <span className="text-xs text-neutral-500 font-medium">Deposit (Weka Salio)</span>
-                    </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] sm:text-xs text-neutral-500 font-semibold block truncate">
+                      Jumla Deposit
+                    </span>
+                    <h3 className="text-sm sm:text-lg font-black font-mono tabular-nums text-neutral-900 dark:text-white truncate mt-0.5">
+                      {formatAmount(14102000)}
+                    </h3>
                   </div>
-                  <div className="w-7 h-7 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-400 group-hover:text-[#3b66f5] flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
+                  <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
+                    <Download className="w-4 h-4 sm:w-5 sm:h-5" />
                   </div>
                 </div>
 
-                {/* Card 2: Withdraw */}
+                {/* KPI 2: Withdraw Total */}
                 <div 
-                  onClick={() => setActiveSection('add_withdraw')}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+                  onClick={() => selectSection('add_withdraw')}
+                  className="p-3 sm:p-4 rounded-2xl sm:rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-2 group"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-500 flex items-center justify-center shadow-xs">
-                      <ArrowUpRight className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        {formatAmount(7956000)}
-                      </h3>
-                      <span className="text-xs text-neutral-500 font-medium">Withdraw (Toa Pesa)</span>
-                    </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] sm:text-xs text-neutral-500 font-semibold block truncate">
+                      Jumla Withdraw
+                    </span>
+                    <h3 className="text-sm sm:text-lg font-black font-mono tabular-nums text-neutral-900 dark:text-white truncate mt-0.5">
+                      {formatAmount(7956000)}
+                    </h3>
                   </div>
-                  <div className="w-7 h-7 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-400 group-hover:text-rose-500 flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
+                  <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-500 flex items-center justify-center shrink-0">
+                    <ArrowUpRight className="w-4 h-4 sm:w-5 sm:h-5" />
                   </div>
                 </div>
 
-                {/* Card 3: Send Money */}
+                {/* KPI 3: Sarafu & Exchange */}
                 <div 
-                  onClick={() => setActiveSection('transfer_exchange')}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+                  onClick={() => selectSection('transfer_exchange')}
+                  className="p-3 sm:p-4 rounded-2xl sm:rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-2 group"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-blue-50 dark:bg-blue-950/40 text-[#3b66f5] flex items-center justify-center shadow-xs">
-                      <Send className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        {formatAmount(14021530)}
-                      </h3>
-                      <span className="text-xs text-neutral-500 font-medium">Tuma Pesa (0% Ada)</span>
-                    </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] sm:text-xs text-neutral-500 font-semibold block truncate">
+                      Sarafu &amp; P2P
+                    </span>
+                    <h3 className="text-sm sm:text-lg font-black font-mono tabular-nums text-neutral-900 dark:text-white truncate mt-0.5">
+                      {formatAmount(12155120)}
+                    </h3>
                   </div>
-                  <div className="w-7 h-7 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-400 group-hover:text-[#3b66f5] flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
+                  <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center shrink-0">
+                    <ArrowLeftRight className="w-4 h-4 sm:w-5 sm:h-5" />
                   </div>
                 </div>
 
-                {/* Card 4: Make Payment (NFC Tap) */}
-                <div 
-                  onClick={() => setActiveSection('make_payment')}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-emerald-200/80 dark:border-emerald-800/60 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shadow-xs">
-                      <Radio className="w-5 h-5 animate-pulse" />
-                    </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        NFC Tap &amp; Pay
-                      </h3>
-                      <span className="text-xs text-emerald-600 font-semibold">Mgahawa &amp; Daladala</span>
-                    </div>
-                  </div>
-                  <div className="w-7 h-7 rounded-full bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300 flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
-                  </div>
-                </div>
-
-                {/* Card 4b: Face Payment (Smile to Pay) */}
-                <div 
-                  onClick={() => {
-                    setActiveSection('make_payment');
-                    setNfcSubCategory('face');
-                  }}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-cyan-300/80 dark:border-cyan-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group relative overflow-hidden"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-cyan-50 dark:bg-cyan-950/50 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shadow-xs">
-                      <ScanFace className="w-5 h-5 animate-pulse" />
-                    </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        Face Payment
-                      </h3>
-                      <span className="text-xs text-cyan-600 dark:text-cyan-400 font-semibold">Smile-to-Pay ⚡</span>
-                    </div>
-                  </div>
-                  <div className="w-7 h-7 rounded-full bg-cyan-100 dark:bg-cyan-900 text-cyan-700 dark:text-cyan-300 flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
-                  </div>
-                </div>
-
-                {/* Card 4c: Express Terminal Kiosk (Murtaza AI) */}
-                <div 
-                  onClick={() => setIsKioskModalOpen(true)}
-                  className="p-4 rounded-3xl bg-gradient-to-r from-cyan-950/10 via-blue-950/10 to-indigo-950/10 dark:bg-[#0f172a] border border-cyan-400/50 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group relative overflow-hidden"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-cyan-500/20 text-cyan-500 dark:text-cyan-400 flex items-center justify-center shadow-xs border border-cyan-400/30">
-                      <Store className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                          Kiosk Terminal
-                        </h3>
-                        <span className="px-1.5 py-0.2 rounded bg-cyan-400/20 text-cyan-600 dark:text-cyan-300 text-[9px] font-black uppercase">
-                          AI
-                        </span>
-                      </div>
-                      <span className="text-xs text-cyan-600 dark:text-cyan-400 font-semibold">Kaunta &amp; Mageti ya BRT</span>
-                    </div>
-                  </div>
-                  <div className="w-7 h-7 rounded-full bg-cyan-500 text-white flex items-center justify-center shadow-xs transition-transform group-hover:translate-x-0.5">
-                    <ArrowUpRight className="w-4 h-4" />
-                  </div>
-                </div>
-
-                {/* Card 4d: Smart Kaunta ya Vitu (Pysource YOLO Vision) */}
-                <div 
-                  onClick={() => setIsVisionCheckoutOpen(true)}
-                  className="p-4 rounded-3xl bg-gradient-to-r from-emerald-950/15 via-teal-950/10 to-cyan-950/15 dark:bg-[#061817] border border-emerald-400/50 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group relative overflow-hidden"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 text-emerald-500 dark:text-emerald-400 flex items-center justify-center shadow-xs border border-emerald-400/30">
-                      <Scan className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                          Kaunta ya Vitu
-                        </h3>
-                        <span className="px-1.5 py-0.2 rounded bg-emerald-400/20 text-emerald-600 dark:text-emerald-300 text-[9px] font-black uppercase">
-                          YOLO
-                        </span>
-                      </div>
-                      <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">Pysource Smart Checkout</span>
-                    </div>
-                  </div>
-                  <div className="w-7 h-7 rounded-full bg-emerald-500 text-neutral-950 flex items-center justify-center shadow-xs transition-transform group-hover:translate-x-0.5 font-black">
-                    <ArrowUpRight className="w-4 h-4" />
-                  </div>
-                </div>
-
-                {/* Card 4e: Wakala & Merchant POS (Maduka, Migahawa & Hoteli) */}
-                <div 
-                  onClick={() => setIsWakalaModalOpen(true)}
-                  className="p-4 rounded-3xl bg-gradient-to-r from-teal-950/20 via-emerald-950/20 to-cyan-950/20 dark:bg-[#061f1c] border border-emerald-400/60 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group relative overflow-hidden"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shadow-xs border border-emerald-400/30">
-                      <Store className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                          Wakala &amp; POS
-                        </h3>
-                        <span className="px-1.5 py-0.2 rounded bg-emerald-400/20 text-emerald-600 dark:text-emerald-300 text-[9px] font-black uppercase">
-                          CASH-IN
-                        </span>
-                      </div>
-                      <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold">Weka/Toa Pesa kwa Uso</span>
-                    </div>
-                  </div>
-                  <div className="w-7 h-7 rounded-full bg-emerald-500 text-neutral-950 flex items-center justify-center shadow-xs transition-transform group-hover:translate-x-0.5 font-black">
-                    <ArrowUpRight className="w-4 h-4" />
-                  </div>
-                </div>
-
-                {/* Card 5: Exchange Money */}
-                <div 
-                  onClick={() => setActiveSection('transfer_exchange')}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center shadow-xs">
-                      <ArrowLeftRight className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        {formatAmount(12155120)}
-                      </h3>
-                      <span className="text-xs text-neutral-500 font-medium">Sarafu &amp; Exchange</span>
-                    </div>
-                  </div>
-                  <div className="w-7 h-7 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-400 group-hover:text-indigo-600 flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
-                  </div>
-                </div>
-
-                {/* Card 6: Kadi ya Mwanafunzi */}
-                <div 
-                  onClick={() => setActiveSection('virtual_cards')}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-teal-50 dark:bg-teal-950/40 text-teal-600 flex items-center justify-center shadow-xs">
-                      <GraduationCap className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        2 Kadi Wanafunzi
-                      </h3>
-                      <span className="text-xs text-neutral-500 font-medium">Student NFC Transit</span>
-                    </div>
-                  </div>
-                  <div className="w-7 h-7 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-400 group-hover:text-teal-600 flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
-                  </div>
-                </div>
-
-                {/* Card 7: Reward Coins */}
+                {/* KPI 4: Reward Coins */}
                 <div 
                   onClick={() => toast.success(`Una pointi ${coinsBalance} za zawadi za PapoPay!`)}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+                  className="p-3 sm:p-4 rounded-2xl sm:rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-2 group"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-amber-50 dark:bg-amber-950/40 text-amber-500 flex items-center justify-center shadow-xs">
-                      <Trophy className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        {coinsBalance} Coins
-                      </h3>
-                      <span className="text-xs text-neutral-500 font-medium">Papo CashBack Rewards</span>
-                    </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] sm:text-xs text-neutral-500 font-semibold block truncate">
+                      Zawadi (CashBack)
+                    </span>
+                    <h3 className="text-sm sm:text-lg font-black font-mono tabular-nums text-neutral-900 dark:text-white truncate mt-0.5">
+                      {coinsBalance} Coins
+                    </h3>
                   </div>
-                  <div className="w-7 h-7 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-400 group-hover:text-amber-500 flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
+                  <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-500 flex items-center justify-center shrink-0">
+                    <Trophy className="w-4 h-4 sm:w-5 sm:h-5" />
                   </div>
                 </div>
 
-                {/* Card 8: LUKU & Bili */}
-                <div 
-                  onClick={() => setActiveSection('mobile_recharge')}
-                  className="p-4 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+              </div>
+
+              {/* 3. VITUO VYA BIASHARA & AI (COMPACT 3-TILE ROW ON ALL SCREENS) */}
+              <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsKioskModalOpen(true)}
+                  className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-cyan-300/60 dark:border-cyan-800/60 hover:border-cyan-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-2xl bg-purple-50 dark:bg-purple-950/40 text-purple-600 flex items-center justify-center shadow-xs">
-                      <Zap className="w-5 h-5" />
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
+                      <Store className="w-4 h-4" />
                     </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black font-mono text-neutral-900 dark:text-white">
-                        LUKU &amp; Bili
-                      </h3>
-                      <span className="text-xs text-neutral-500 font-medium">Umeme, Maji, Vocha</span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Kiosk BRT</p>
+                      <p className="text-[10px] text-cyan-600 dark:text-cyan-400 font-semibold truncate">Mageti AI</p>
                     </div>
                   </div>
-                  <div className="w-7 h-7 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-400 group-hover:text-purple-600 flex items-center justify-center transition-colors">
-                    <ArrowUpRight className="w-4 h-4" />
+                  <ArrowUpRight className="hidden sm:block w-4 h-4 text-cyan-500 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsVisionCheckoutOpen(true)}
+                  className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-emerald-300/60 dark:border-emerald-800/60 hover:border-emerald-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <Scan className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Kaunta YOLO</p>
+                      <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold truncate">Smart Cart</p>
+                    </div>
+                  </div>
+                  <ArrowUpRight className="hidden sm:block w-4 h-4 text-emerald-500 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsWakalaModalOpen(true)}
+                  className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-teal-300/60 dark:border-teal-800/60 hover:border-teal-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                      <Banknote className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Wakala POS</p>
+                      <p className="text-[10px] text-teal-600 dark:text-teal-400 font-semibold truncate">Cash-In/Out</p>
+                    </div>
+                  </div>
+                  <ArrowUpRight className="hidden sm:block w-4 h-4 text-teal-500 shrink-0" />
+                </button>
+              </div>
+
+              {/* 4. ANALYTICS SPARKLINE CARDS (SIDE-BY-SIDE EVEN ON MOBILE FOR COMPACTNESS) */}
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
+                
+                {/* Deposits Chart Card */}
+                <div className="p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                    <div>
+                      <div className="flex items-center gap-1 text-emerald-600">
+                        <Download className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                        <span className="text-xs sm:text-sm font-black text-neutral-900 dark:text-white">Deposits</span>
+                      </div>
+                      <span className="text-[10px] sm:text-xs text-neutral-400">Siku 7</span>
+                    </div>
+                    <span className="text-sm sm:text-lg font-black font-mono tabular-nums text-emerald-600">
+                      TZS 255,000
+                    </span>
+                  </div>
+
+                  {/* Sparkline chart */}
+                  <div className="pt-1">
+                    <div className="h-14 sm:h-24 w-full flex items-end justify-between border-b border-neutral-100 dark:border-neutral-800 pb-1.5 relative">
+                      <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 700 100">
+                        <path
+                          d="M 10 80 Q 150 20 300 60 T 690 10"
+                          fill="none"
+                          stroke="#10b981"
+                          strokeWidth="4"
+                        />
+                      </svg>
+                    </div>
+                    <div className="flex justify-between text-[9px] sm:text-[11px] font-bold text-neutral-400 mt-1.5">
+                      <span>Jp</span><span>Jt</span><span>Jn</span><span>Tt</span><span>Al</span><span>Ij</span><span>Jm</span>
+                    </div>
                   </div>
                 </div>
 
-                {/* Card 9: Tumia PapoPay Kwenye WhatsApp */}
+                {/* Withdrawals Chart Card */}
+                <div className="p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                    <div>
+                      <div className="flex items-center gap-1 text-rose-500">
+                        <ArrowUpRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                        <span className="text-xs sm:text-sm font-black text-neutral-900 dark:text-white">Matumizi</span>
+                      </div>
+                      <span className="text-[10px] sm:text-xs text-neutral-400">Siku 7</span>
+                    </div>
+                    <span className="text-sm sm:text-lg font-black font-mono tabular-nums text-rose-500">
+                      TZS 56,100
+                    </span>
+                  </div>
+
+                  {/* Sparkline chart */}
+                  <div className="pt-1">
+                    <div className="h-14 sm:h-24 w-full flex items-end justify-between border-b border-neutral-100 dark:border-neutral-800 pb-1.5 relative">
+                      <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 700 100">
+                        <path
+                          d="M 10 90 Q 200 40 400 80 T 690 30"
+                          fill="none"
+                          stroke="#f43f5e"
+                          strokeWidth="4"
+                        />
+                      </svg>
+                    </div>
+                    <div className="flex justify-between text-[9px] sm:text-[11px] font-bold text-neutral-400 mt-1.5">
+                      <span>Jp</span><span>Jt</span><span>Jn</span><span>Tt</span><span>Al</span><span>Ij</span><span>Jm</span>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* 5. COMPACT WHATSAPP & NFC PROMO STRIP */}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 sm:gap-4">
+                {/* WhatsApp In-Chat Compact Banner */}
                 <div
                   onClick={() => setIsWhatsAppModalOpen(true)}
-                  className="sm:col-span-2 lg:col-span-4 p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-[#075E54] via-[#0d7367] to-[#128C7E] text-white shadow-md hover:shadow-lg transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
+                  className="p-4 rounded-2xl sm:rounded-3xl bg-gradient-to-r from-[#075E54] via-[#0d7367] to-[#128C7E] text-white shadow-md hover:shadow-lg transition-all cursor-pointer flex flex-col justify-between gap-3 group"
                 >
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur-sm text-white flex items-center justify-center shrink-0">
-                      <MessageSquare className="w-6 h-6" />
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-white/15 backdrop-blur-sm text-white flex items-center justify-center shrink-0">
+                      <MessageSquare className="w-5 h-5" />
                     </div>
-                    <div>
-                      <h3 className="text-base sm:text-lg font-black tracking-tight">
-                        Tumia PapoPay Kwenye WhatsApp (In-Chat Checkout)
+                    <div className="min-w-0">
+                      <h3 className="text-sm sm:text-base font-black tracking-tight">
+                        PapoPay Kwenye WhatsApp
                       </h3>
-                      <p className="text-xs text-emerald-100 mt-0.5">
-                        Angalia salio, tuma pesa 0% ada, lipa LUKU, toa pesa kwa Wakala, gawana bili na tuma kadi za Review &amp; Pay moja kwa moja ndani ya WhatsApp.
+                      <p className="text-[11px] sm:text-xs text-emerald-100 mt-0.5 line-clamp-2">
+                        Angalia salio, tuma pesa 0% ada, lipa LUKU na unda kadi za malipo moja kwa moja ndani ya WhatsApp.
                       </p>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -2693,150 +3153,58 @@ export default function PapoPayHome() {
                         setCreatedPayLink(null);
                         setIsPayLinkModalOpen(true);
                       }}
-                      className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold text-xs flex items-center justify-center gap-1.5 backdrop-blur-xs cursor-pointer"
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Link2 className="w-4 h-4" />
-                      <span>Unda Link ya Malipo</span>
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>Unda Link</span>
                     </button>
-                    <div className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-white text-[#075E54] font-black text-xs flex items-center justify-center gap-2 group-hover:bg-emerald-50 transition-colors">
-                      <span>Fungua PapoPay WhatsApp</span>
-                      <ArrowUpRight className="w-4 h-4" />
+                    <div className="min-h-[40px] px-3 py-2 rounded-xl bg-white text-[#075E54] font-black text-xs flex items-center justify-center gap-1.5 group-hover:bg-emerald-50 transition-colors">
+                      <span>Fungua Chat</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
                     </div>
                   </div>
                 </div>
 
-              </div>
-
-              {/* ANALYTICS CHARTS & SPARKLINE CARDS */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                
-                {/* Deposits Chart Card */}
-                <div className="p-5 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5 text-emerald-600">
-                        <Download className="w-4 h-4" />
-                        <span className="text-sm font-black text-neutral-900 dark:text-white">Deposits</span>
-                      </div>
-                      <span className="text-xs text-neutral-400">Siku 7 zilizopita</span>
+                {/* NFC Tap & Daladala Compact Banner */}
+                <div className="p-4 rounded-2xl sm:rounded-3xl bg-gradient-to-r from-blue-900 via-indigo-950 to-neutral-900 text-white shadow-md flex flex-col justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
+                      <Radio className="w-3 h-3 animate-pulse" />
+                      <span>NFC Tap &amp; Pay Tanzania 🇹🇿</span>
                     </div>
-                    <span className="text-lg font-black font-mono text-emerald-600">
-                      TZS 255,000
-                    </span>
+                    <h3 className="text-sm sm:text-base font-black tracking-tight">
+                      Lipa Mgahawani au Nauli ya Daladala kwa Kugusa
+                    </h3>
+                    <p className="text-[11px] sm:text-xs text-neutral-300 line-clamp-2">
+                      Gusa simu yako au kadi ya PapoPay kwenye meza au kwa konda bila kusubiri chenji.
+                    </p>
                   </div>
 
-                  {/* Sparkline chart */}
-                  <div className="pt-4 pb-2">
-                    <div className="h-28 w-full flex items-end justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-2 relative">
-                      <div className="absolute inset-0 flex flex-col justify-between pointer-events-none opacity-30">
-                        <div className="border-b border-dashed border-neutral-300 dark:border-neutral-700 w-full" />
-                        <div className="border-b border-dashed border-neutral-300 dark:border-neutral-700 w-full" />
-                      </div>
-                      <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 700 100">
-                        <path
-                          d="M 10 80 Q 150 20 300 60 T 690 10"
-                          fill="none"
-                          stroke="#10b981"
-                          strokeWidth="3"
-                        />
-                      </svg>
-                    </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectSection('make_payment');
+                        setNfcSubCategory('restaurant');
+                      }}
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-xs flex items-center justify-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
+                    >
+                      <Utensils className="w-3.5 h-3.5" />
+                      <span>Mgahawani</span>
+                    </button>
 
-                    <div className="flex justify-between text-[11px] font-bold text-neutral-400 mt-2">
-                      <span>Jpili</span>
-                      <span>Jtatu</span>
-                      <span>Jnne</span>
-                      <span>Ttano</span>
-                      <span>Alh</span>
-                      <span>Iju</span>
-                      <span>Jmosi</span>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectSection('make_payment');
+                        setNfcSubCategory('transit');
+                      }}
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white font-black text-xs flex items-center justify-center gap-1.5 backdrop-blur-md transition-transform active:scale-95 cursor-pointer"
+                    >
+                      <Bus className="w-3.5 h-3.5" />
+                      <span>Daladala</span>
+                    </button>
                   </div>
-                </div>
-
-                {/* Withdrawals Chart Card */}
-                <div className="p-5 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5 text-rose-500">
-                        <ArrowUpRight className="w-4 h-4" />
-                        <span className="text-sm font-black text-neutral-900 dark:text-white">Matumizi &amp; Nauli</span>
-                      </div>
-                      <span className="text-xs text-neutral-400">Siku 7 zilizopita</span>
-                    </div>
-                    <span className="text-lg font-black font-mono text-rose-500">
-                      TZS 56,100
-                    </span>
-                  </div>
-
-                  {/* Sparkline chart */}
-                  <div className="pt-4 pb-2">
-                    <div className="h-28 w-full flex items-end justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-2 relative">
-                      <div className="absolute inset-0 flex flex-col justify-between pointer-events-none opacity-30">
-                        <div className="border-b border-dashed border-neutral-300 dark:border-neutral-700 w-full" />
-                        <div className="border-b border-dashed border-neutral-300 dark:border-neutral-700 w-full" />
-                      </div>
-                      <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 700 100">
-                        <path
-                          d="M 10 90 Q 200 40 400 80 T 690 30"
-                          fill="none"
-                          stroke="#f43f5e"
-                          strokeWidth="3"
-                        />
-                      </svg>
-                    </div>
-
-                    <div className="flex justify-between text-[11px] font-bold text-neutral-400 mt-2">
-                      <span>Jpili</span>
-                      <span>Jtatu</span>
-                      <span>Jnne</span>
-                      <span>Ttano</span>
-                      <span>Alh</span>
-                      <span>Iju</span>
-                      <span>Jmosi</span>
-                    </div>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* QUICK NFC TAP HIGHLIGHT ON WEB VIEW */}
-              <div className="p-6 rounded-3xl bg-gradient-to-r from-blue-900 via-indigo-950 to-neutral-900 text-white shadow-xl flex flex-col md:flex-row items-center justify-between gap-6 relative overflow-hidden">
-                <div className="space-y-2 z-10 max-w-xl">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-bold border border-emerald-500/30">
-                    <Radio className="w-3.5 h-3.5 animate-pulse" />
-                    <span>NFC Tap &amp; Pay Tanzania 🇹🇿</span>
-                  </div>
-                  <h3 className="text-xl sm:text-2xl font-black tracking-tight">
-                    Lipa Bili ya Mgahawa au Nauli ya Daladala kwa Kugusa Simu
-                  </h3>
-                  <p className="text-xs sm:text-sm text-neutral-300">
-                    Huna haja ya kubeba fedha taslimu au kusubiri chenji. Gusa simu yako au kadi ya PapoPay kwenye meza ya mgahawa au kwa konda kulipa papo hapo.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-3 shrink-0 z-10">
-                  <button
-                    onClick={() => {
-                      setActiveSection('make_payment');
-                      setNfcSubCategory('restaurant');
-                    }}
-                    className="px-5 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 transition-transform active:scale-95"
-                  >
-                    <Utensils className="w-4 h-4" />
-                    <span>Mgahawani (Mezani)</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setActiveSection('make_payment');
-                      setNfcSubCategory('transit');
-                    }}
-                    className="px-5 py-3 rounded-2xl bg-white/20 hover:bg-white/30 text-white font-black text-xs uppercase tracking-wider backdrop-blur-md flex items-center gap-2 transition-transform active:scale-95"
-                  >
-                    <Bus className="w-4 h-4" />
-                    <span>Nauli ya Daladala</span>
-                  </button>
                 </div>
               </div>
 
@@ -4842,6 +5210,55 @@ export default function PapoPayHome() {
 
         </main>
       </div>
+
+      {/* ========================================================================= */}
+      {/* MOBILE FIXED BOTTOM BAR MENU (COMPACT THUMB NAVIGATION) */}
+      {/* ========================================================================= */}
+      <nav
+        aria-label="Menyu ya Chini ya PapoPay"
+        className="fixed bottom-0 inset-x-0 z-[140] lg:hidden bg-white/95 dark:bg-[#111625]/95 backdrop-blur-md border-t border-neutral-200/80 dark:border-neutral-800 px-1.5 pt-1 pb-1.5 shadow-[0_-6px_24px_rgba(0,0,0,0.08)]"
+        style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
+      >
+        <div className="grid grid-cols-5 items-center max-w-lg mx-auto">
+          {[
+            { id: 'overview' as const, label: 'Nyumbani', icon: LayoutGrid },
+            { id: 'make_payment' as const, label: 'NFC/Uso', icon: Radio },
+            { id: 'transfer_exchange' as const, label: 'Tuma', icon: Send },
+            { id: 'mobile_recharge' as const, label: 'LUKU/Bili', icon: Zap },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeSection === tab.id && !isMobileDrawerOpen;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => selectSection(tab.id)}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors cursor-pointer ${
+                  isActive
+                    ? 'text-[#3b66f5] font-black'
+                    : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white font-semibold'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${isActive ? 'scale-110' : ''} transition-transform`} />
+                <span className="text-[10px] leading-none">{tab.label}</span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setIsMobileDrawerOpen(true)}
+            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors cursor-pointer ${
+              isMobileDrawerOpen || !['overview', 'make_payment', 'transfer_exchange', 'mobile_recharge'].includes(activeSection)
+                ? 'text-[#3b66f5] font-black'
+                : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white font-semibold'
+            }`}
+          >
+            <Menu className="w-4 h-4" />
+            <span className="text-[10px] leading-none">Menyu</span>
+          </button>
+        </div>
+      </nav>
 
       {/* ========================================================================= */}
       {/* MODAL 1: TOP-UP / DEPOSIT MODAL */}
