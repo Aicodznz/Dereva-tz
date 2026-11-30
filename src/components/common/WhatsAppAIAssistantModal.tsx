@@ -4,7 +4,7 @@ import {
   X, Send, Bot, Share2,
   CheckCheck, FileText, Car, ShoppingBag,
   ExternalLink, Copy, Check, ArrowRight, ShieldCheck,
-  RefreshCw, Info, Wallet, CreditCard, Link2
+  RefreshCw, Info, Wallet, CreditCard, Link2, Camera
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -44,6 +44,7 @@ export default function WhatsAppAIAssistantModal({
   const [isLoading, setIsLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const chatBottomRef = useRef<HTMLDivElement>(null);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
 
   const [assistantPhone, setAssistantPhone] = useState('0712345678');
   const [customerPhone, setCustomerPhone] = useState(currentRide?.customerPhone || currentOrder?.customerPhone || '0712345678');
@@ -149,6 +150,80 @@ Bonyeza vitufe hapo chini au andika unachohitaji!`,
     }
   };
 
+  const handleSendImageAttachment = async (file: File) => {
+    if (!file || isLoading) return;
+    setIsLoading(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Imeshindikana kusoma picha'));
+        reader.readAsDataURL(file);
+      });
+
+      // Downscale on canvas so WhatsApp selfie payload fits cleanly below 350KB
+      const compressedDataUrl = await new Promise<string>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const maxSide = 720;
+          const scale = Math.min(1, maxSide / Math.max(img.width || 720, img.height || 720));
+          const w = Math.max(1, Math.round((img.width || 480) * scale));
+          const h = Math.max(1, Math.round((img.height || 480) * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', 0.84));
+          } else {
+            resolve(dataUrl);
+          }
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      });
+
+      const [, rawBase64 = ''] = compressedDataUrl.split(',');
+      const userMsg: SimulatedMessage = {
+        id: `u-img-${Date.now()}`,
+        sender: 'user',
+        text: '📸 Selfie ya WhatsApp Face Pay',
+        media: [{ url: compressedDataUrl, caption: 'Selfie Iliyotumwa' }],
+        time: nowTime(),
+      };
+      setMessages((prev) => [...prev, userMsg]);
+
+      const res = await fetch('/api/meta/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          senderId: 'user-demo-' + (customerPhone || 'guest').replace(/\D/g, ''),
+          channel: 'whatsapp',
+          imageBase64: rawBase64,
+          mimeType: 'image/jpeg',
+        }),
+      });
+      if (!res.ok) throw new Error('Hitilafu kwenye kukagua selfie');
+      const data = await res.json();
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `b-${Date.now()}`,
+          sender: 'bot',
+          text: data.reply || 'Selfie imepokelewa!',
+          media: Array.isArray(data.media) ? data.media : undefined,
+          interactive: data.interactive || undefined,
+          time: nowTime(),
+        },
+      ]);
+    } catch {
+      toast.error('Imeshindikana kutuma selfie. Jaribu tena.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const handleLaunchPapoPayCheckoutInChat = () => {
     const amt = Math.max(100, parseInt(payAmount.replace(/\D/g, ''), 10) || 15000);
     const refCode = `PP-${Math.floor(100000 + Math.random() * 899999)}`;
@@ -213,6 +288,8 @@ Bonyeza vitufe hapo chini au andika unachohitaji!`,
   };
 
   const sampleQuickPrompts = [
+    { label: '😎 Lipa kwa Uso', query: 'Lipa kwa uso' },
+    { label: '📸 Sajili Uso', query: 'Sajili uso' },
     { label: '💳 PapoPay Menu', query: 'PapoPay' },
     { label: '💸 Tuma Pesa', query: 'Tuma pesa' },
     { label: '⚡ Lipa LUKU', query: 'LUKU 10000 14285930219' },
@@ -460,11 +537,33 @@ Bonyeza vitufe hapo chini au andika unachohitaji!`,
             {/* Pinned Input Bar */}
             <div className="p-2.5 bg-[#202c33] border-t border-white/5 flex items-center gap-2 shrink-0">
               <input
+                ref={mediaInputRef}
+                type="file"
+                accept="image/*"
+                capture="user"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handleSendImageAttachment(file);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => mediaInputRef.current?.click()}
+                disabled={isLoading}
+                className="w-10 h-10 rounded-full bg-[#2a3942] hover:bg-[#374a56] disabled:opacity-40 text-cyan-300 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                title="Piga au Tuma Selfie ya Face Pay"
+                aria-label="Tuma Selfie"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+              <input
                 type="text"
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-                placeholder="Andika ujumbe (Mf. PapoPay, Tuma pesa, LUKU)..."
+                placeholder="Andika ujumbe (Mf. Lipa kwa uso, PapoPay, LUKU)..."
                 className="flex-1 min-h-[40px] bg-[#2a3942] border border-transparent focus:border-[#00a884] outline-none rounded-full px-4 py-2 text-xs text-white placeholder-neutral-400 transition-colors"
               />
               <button
