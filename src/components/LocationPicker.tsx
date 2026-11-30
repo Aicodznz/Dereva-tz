@@ -425,6 +425,7 @@ export default function LocationPicker({
   const [selectedVendor, setSelectedVendor] = useState<any>(null);
   const [selectedVendorReviews, setSelectedVendorReviews] = useState<any[]>([]);
   const [suggestions, setSuggestions] = useState<any[]>([]);
+  const shouldFetchSuggestionsRef = React.useRef(false);
   const [mapType, setMapType] = useState<'standard' | 'satellite'>('standard');
   const [showHeatMap, setShowHeatMap] = useState(false);
   const [isMapExpanded, setIsMapExpanded] = useState(false);
@@ -760,15 +761,20 @@ export default function LocationPicker({
     localStorage.setItem('recent_places', JSON.stringify(updated));
   };
 
-  // Debounced search for suggestions
+  // Debounced search for suggestions ONLY when user actively types in the search box
   useEffect(() => {
+    const trimmed = address.trim();
+    if (!shouldFetchSuggestionsRef.current) {
+      return;
+    }
+
     const delayDebounceFn = setTimeout(() => {
-      if (address.length > 2 && !isSearching) {
-        fetchSuggestions(address);
-      } else if (address.length <= 2) {
+      if (trimmed.length >= 3 && !isSearching && shouldFetchSuggestionsRef.current) {
+        fetchSuggestions(trimmed);
+      } else if (trimmed.length < 3) {
         setSuggestions([]);
       }
-    }, 1000); // Increased to 1s to match Nominatim rate limits
+    }, 650);
 
     return () => clearTimeout(delayDebounceFn);
   }, [address]);
@@ -816,6 +822,8 @@ export default function LocationPicker({
           const newPos = new L.LatLng(vendor.location.lat, vendor.location.lng);
           setPosition(newPos);
           setSelectedVendor(vendor);
+          shouldFetchSuggestionsRef.current = false;
+          setSuggestions([]);
           setAddress(vendor.address || vendor.businessName);
         }
       }
@@ -900,6 +908,8 @@ export default function LocationPicker({
 
 // Reverse geocoding function (offline-first with online proxy & local fallback)
   const reverseGeocode = async (lat: number, lng: number) => {
+    shouldFetchSuggestionsRef.current = false;
+    setSuggestions([]);
     try {
       const data = await reverseGeocodeOfflineFirst(lat, lng, 18);
       if (
@@ -909,20 +919,26 @@ export default function LocationPicker({
         data.display_name !== "Unknown Location" &&
         data.display_name !== "Eneo Halijapatikana"
       ) {
+        shouldFetchSuggestionsRef.current = false;
         setAddress(data.display_name);
         return;
       }
+      shouldFetchSuggestionsRef.current = false;
       setAddress(getNearestPopularPlace(lat, lng));
     } catch {
+      shouldFetchSuggestionsRef.current = false;
       setAddress(getNearestPopularPlace(lat, lng));
     }
   };
 
   // Search function (offline-first)
   const handleSearch = async (query: string) => {
-    if (!query || query.length < 3) return;
+    const trimmed = (query || '').trim();
+    if (!trimmed || trimmed.length < 3) return;
     setIsSearching(true);
     setError(null);
+    shouldFetchSuggestionsRef.current = false;
+    setSuggestions([]);
     try {
       const extraPlaces = vendors
         .filter((v: any) => Number.isFinite(Number(v?.location?.lat)) && Number.isFinite(Number(v?.location?.lng)))
@@ -932,7 +948,7 @@ export default function LocationPicker({
           lat: Number(v.location.lat),
           lng: Number(v.location.lng),
         }));
-      const data = await searchPlacesOfflineFirst(query, {
+      const data = await searchPlacesOfflineFirst(trimmed, {
         limit: 1,
         extraPlaces,
       });
@@ -940,6 +956,7 @@ export default function LocationPicker({
         const newPos = safeLatLng(data[0].lat, data[0].lon ?? data[0].lng);
         setPosition(newPos);
         setUserOrigin(newPos);
+        shouldFetchSuggestionsRef.current = false;
         setAddress(data[0].display_name);
       } else {
         setError('Mahali hapajapatikana. Jaribu kusechi tena.');
@@ -1079,13 +1096,9 @@ export default function LocationPicker({
 
             {/* Search & Input */}
             {!isMapViewOnly && !isMapExpanded && (
-              <motion.div 
-                initial={{ opacity: 1, height: 'auto' }}
-                animate={{ opacity: isMapExpanded ? 0 : 1, height: isMapExpanded ? 0 : 'auto' }}
-                className="px-3.5 py-2.5 space-y-2 bg-white dark:bg-neutral-900 sticky top-0 z-20 overflow-hidden"
-              >
-                {/* Unified Search Input + GPS Quick Button */}
-                <div className="flex items-center gap-2">
+              <div className="px-3.5 py-2.5 space-y-2 bg-white dark:bg-neutral-900 relative z-[1600] shrink-0 overflow-visible">
+                {/* Unified Search Input + GPS Quick Button + Floating Dropdown */}
+                <div className="relative flex items-center gap-2 z-[1700]">
                   <div className="relative flex-1 group">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400 group-focus-within:text-orange-500 transition-colors" />
                     <Input 
@@ -1093,15 +1106,26 @@ export default function LocationPicker({
                       className="pl-9 pr-9 h-11 bg-neutral-50 dark:bg-neutral-800/90 border border-neutral-200/80 dark:border-neutral-700/80 rounded-xl text-xs sm:text-sm font-medium focus-visible:ring-2 focus-visible:ring-orange-500/40 text-neutral-900 dark:text-white"
                       value={address}
                       onChange={(e) => {
-                        setAddress(e.target.value);
-                        if (e.target.value.length === 0) setSuggestions([]);
+                        const val = e.target.value;
+                        shouldFetchSuggestionsRef.current = true;
+                        setAddress(val);
+                        if (val.trim().length < 3) setSuggestions([]);
                       }}
-                      onKeyDown={(e) => e.key === 'Enter' && handleSearch(address)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleSearch(address);
+                        }
+                      }}
                     />
-                    {address && (
+                    {address && !isSearching && (
                       <button
                         type="button"
-                        onClick={() => { setAddress(''); setSuggestions([]); }}
+                        onClick={() => {
+                          shouldFetchSuggestionsRef.current = false;
+                          setAddress('');
+                          setSuggestions([]);
+                        }}
                         className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-0.5 cursor-pointer"
                         title="Futa"
                       >
@@ -1126,38 +1150,53 @@ export default function LocationPicker({
                     {isLocating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Navigation className="w-3.5 h-3.5 fill-current" />}
                     <span className="hidden xs:inline sm:inline text-[11px]">Nilipo</span>
                   </button>
-                </div>
 
-                {/* Autocomplete Suggestions */}
-                <AnimatePresence>
-                  {suggestions.length > 0 && (
-                    <motion.div 
-                      initial={{ opacity: 0, y: -8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -8 }}
-                      className="bg-white dark:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700 rounded-xl shadow-xl max-h-48 overflow-y-auto no-scrollbar"
-                    >
-                      {suggestions.map((suggestion, index) => (
-                        <button
-                          key={`location-suggest-${suggestion.place_id || index}`}
-                          onClick={() => {
-                            const newPos = safeLatLng(suggestion.lat, suggestion.lon ?? suggestion.lng);
-                            setPosition(newPos);
-                            setAddress(suggestion.display_name);
-                            setSuggestions([]);
-                          }}
-                          className="w-full px-3 py-2 text-left hover:bg-neutral-50 dark:hover:bg-neutral-700/50 flex items-start gap-2.5 border-b border-neutral-100 dark:border-neutral-700/50 last:border-0 transition-colors cursor-pointer"
-                        >
-                          <MapPin className="w-3.5 h-3.5 mt-0.5 text-orange-500 shrink-0" />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-bold text-neutral-900 dark:text-white leading-tight truncate">{suggestion.display_name.split(',')[0]}</p>
-                            <p className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium truncate">{suggestion.display_name}</p>
-                          </div>
-                        </button>
-                      ))}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                  {/* Floating Autocomplete Suggestions (renders cleanly over map) */}
+                  <AnimatePresence>
+                    {suggestions.length > 0 && (
+                      <motion.div 
+                        initial={{ opacity: 0, y: -6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -6 }}
+                        className="absolute left-0 right-0 top-full mt-1.5 z-[1800] bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-[0_18px_40px_rgba(0,0,0,0.22)] max-h-56 overflow-y-auto no-scrollbar"
+                      >
+                        <div className="px-3 py-1.5 border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/90 dark:bg-neutral-800/80 flex items-center justify-between sticky top-0">
+                          <span className="text-[9.5px] font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                            Chagua Eneo
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSuggestions([])}
+                            className="text-[10px] font-bold text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 cursor-pointer"
+                          >
+                            Funga
+                          </button>
+                        </div>
+                        {suggestions.map((suggestion, index) => (
+                          <button
+                            key={`location-suggest-${suggestion.place_id || index}`}
+                            type="button"
+                            onClick={() => {
+                              const newPos = safeLatLng(suggestion.lat, suggestion.lon ?? suggestion.lng);
+                              shouldFetchSuggestionsRef.current = false;
+                              setPosition(newPos);
+                              setUserOrigin(newPos);
+                              setAddress(suggestion.display_name);
+                              setSuggestions([]);
+                            }}
+                            className="w-full px-3 py-2.5 text-left hover:bg-orange-50/70 dark:hover:bg-neutral-800 flex items-start gap-2.5 border-b border-neutral-100 dark:border-neutral-800 last:border-0 transition-colors cursor-pointer"
+                          >
+                            <MapPin className="w-3.5 h-3.5 mt-0.5 text-orange-500 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-neutral-900 dark:text-white leading-tight truncate">{suggestion.display_name.split(',')[0]}</p>
+                              <p className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium truncate">{suggestion.display_name}</p>
+                            </div>
+                          </button>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
                 
                 {error && (
                   <motion.div 
@@ -1181,7 +1220,10 @@ export default function LocationPicker({
                     {recentPlaces.slice(0, 3).map((place, i) => (
                       <button
                         key={`recent-place-${place.address}-${i}`}
+                        type="button"
                         onClick={() => {
+                          shouldFetchSuggestionsRef.current = false;
+                          setSuggestions([]);
                           setPosition(new L.LatLng(place.lat, place.lng));
                           setAddress(place.address);
                         }}
@@ -1194,7 +1236,7 @@ export default function LocationPicker({
                     ))}
                   </div>
                 )}
-              </motion.div>
+              </div>
             )}
 
             {/* Map Area */}
@@ -1506,10 +1548,10 @@ export default function LocationPicker({
 
               {/* Clean Location Mode Floating Helper Pill */}
               {categoryFilter === 'location_only' && (
-                <div className="absolute top-12 left-1/2 -translate-x-1/2 z-[1000] pointer-events-none transition-all">
+                <div className="absolute bottom-12 left-1/2 -translate-x-1/2 z-[1000] pointer-events-none transition-all max-w-[92%]">
                   <div className="bg-neutral-900/90 dark:bg-black/90 backdrop-blur-md text-white text-[10px] font-bold px-3 py-1 rounded-full shadow-lg border border-orange-500/40 flex items-center gap-1.5 whitespace-nowrap">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                    <span>Lokesheni Tu: Gusa ramani popote kuchagua anwani</span>
+                    <span className="truncate">Gusa ramani popote kuchagua anwani</span>
                   </div>
                 </div>
               )}
@@ -2049,13 +2091,13 @@ export default function LocationPicker({
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
                         {currentMode === 'pickup' ? 'Mahali pa Kuchukulia' : currentMode === 'delivery' ? 'Eneo la Kufikisha' : 'Anwani Iliyochaguliwa'}
                       </span>
                       
                       {/* Compact Quick Save Chips */}
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1 flex-wrap">
                         {[
                           { id: 'Home', icon: '🏠', label: 'Nyumbani' },
                           { id: 'Work', icon: '💼', label: 'Ofisini' },

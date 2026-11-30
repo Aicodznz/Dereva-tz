@@ -5,11 +5,12 @@ import {
   Camera, RefreshCw, Zap, Sparkles, Smile, Eye, UserCheck, 
   Store, Bus, Utensils, Receipt, Printer, ArrowRight, 
   Volume2, VolumeX, ShieldAlert, Activity, Check, QrCode,
-  UserX, UserPlus
+  UserX, UserPlus, Keyboard
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from './BiometricFaceCanvas';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
+import { AirVirtualKeyboard } from './AirVirtualKeyboard';
 import { ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
 import {
   subscribeEnrolledFaceCustomers,
@@ -98,6 +99,9 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
   const [isGateOpen, setIsGateOpen] = useState(false);
   const [faceRecognitionStatus, setFaceRecognitionStatus] = useState<'idle' | 'unregistered'>('idle');
   const [isKioskEnrollOpen, setIsKioskEnrollOpen] = useState(false);
+  const [airKeyboardField, setAirKeyboardField] = useState<'pin' | 'phone' | null>(null);
+  const [kioskPin, setKioskPin] = useState('');
+  const [kioskPhoneNote, setKioskPhoneNote] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [fps, setFps] = useState(30);
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
@@ -705,6 +709,16 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                   <Smile className="w-4 h-4" />
                   <span>Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAirKeyboardField('pin')}
+                  className="min-h-[46px] px-3.5 py-2 rounded-2xl border border-cyan-500/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  title="Fungua Virtual Air-Keyboard ya PIN, Namba au Python Agent"
+                >
+                  <Keyboard className="w-4 h-4" />
+                  <span>Air-Keyboard</span>
+                </button>
               </div>
 
               {/* Simulated Customer Switcher & Live Switch */}
@@ -836,6 +850,36 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                     Bofya &ldquo;{kioskMode === 'transit_gate' ? 'Soma Uso & Fungua Geti' : 'Thibitisha Malipo'}&rdquo; kutambua uso kwenye kamera.
                   </div>
                 )}
+
+                {/* Touchless Air-Keyboard Status & Quick Trigger */}
+                <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <span className="text-[11px] text-neutral-400 block">
+                      {kioskPin.length === 4
+                        ? 'Air-PIN Imewekwa (••••)'
+                        : kioskPhoneNote
+                        ? `Rejea / Simu: ${kioskPhoneNote}`
+                        : 'Uthibitisho wa ziada bila kugusa (PIN / Namba)'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setAirKeyboardField('pin')}
+                      className="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      <span>Air-PIN</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAirKeyboardField('phone')}
+                      className="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Namba / Jina
+                    </button>
+                  </div>
+                </div>
 
                 {/* If Retail Checkout: Show YOLO Detected Items Breakdown */}
                 {kioskMode === 'retail_checkout' && (
@@ -1012,6 +1056,39 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             setFaceRecognitionStatus('idle');
             speak(`Hongera ${enrolledCustomer.name.split(' ')[0]}! Uso wako umesajiliwa kwenye Kiosk. Sasa unaweza kupita au kulipa.`);
             toast.success(`Uso wa ${enrolledCustomer.name} umesajiliwa kikamilifu kwenye Kiosk!`, { icon: '🎉' });
+          }}
+        />
+
+        {/* Real-Time Touchless Air-Keyboard + Python Kiosk Agent Bridge */}
+        <AirVirtualKeyboard
+          isOpen={airKeyboardField !== null}
+          onClose={() => setAirKeyboardField(null)}
+          title={
+            airKeyboardField === 'pin'
+              ? 'Kiosk Air-PIN (Bila Kugusa Skrini)'
+              : 'Andika Namba au Rejea Hewani (Kiosk Air-Keyboard)'
+          }
+          mode={airKeyboardField === 'pin' ? 'pin' : 'qwerty'}
+          allowModeSwitch={true}
+          masked={airKeyboardField === 'pin'}
+          maxLength={airKeyboardField === 'pin' ? 4 : 20}
+          externalVideoRef={videoRef}
+          value={airKeyboardField === 'pin' ? kioskPin : kioskPhoneNote}
+          onChange={(nextVal) => {
+            if (airKeyboardField === 'pin') {
+              setKioskPin(nextVal.replace(/\D/g, '').slice(0, 4));
+            } else {
+              setKioskPhoneNote(nextVal);
+            }
+          }}
+          onSubmit={(finalVal) => {
+            if (airKeyboardField === 'pin' && finalVal.length === 4) {
+              toast.success('Air-PIN ya Kiosk imepokelewa');
+            } else if (finalVal.trim()) {
+              toast.success(`Imewekwa kwenye Kiosk: ${finalVal}`);
+            }
+            setAirKeyboardField(null);
+            triggerHapticTap();
           }}
         />
       </div>

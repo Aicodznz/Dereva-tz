@@ -5,12 +5,13 @@ import {
   ScanFace, CheckCircle2, AlertCircle, X, ShieldCheck, RefreshCw, 
   Volume2, VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, Clock, 
-  ShoppingBag, Plus, Trash2, Coins, ArrowRight, User
+  ShoppingBag, Plus, Trash2, Coins, ArrowRight, User, Keyboard
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from './BiometricFaceCanvas';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
+import { AirVirtualKeyboard } from './AirVirtualKeyboard';
 import {
   captureFrozenVideoCanvas,
   ensureFaceModelsLoaded,
@@ -129,6 +130,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   const [registeredPool, setRegisteredPool] = useState<RegisteredFaceCustomer[]>([]);
   const [verificationMode, setVerificationMode] = useState<'live' | 'demo_registered' | 'demo_unregistered'>('live');
   const [customerPinInput, setCustomerPinInput] = useState('');
+  const [airKeyboardTarget, setAirKeyboardTarget] = useState<'pin' | 'deposit' | 'withdraw' | null>(null);
 
   // UI state
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
@@ -1044,9 +1046,19 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-neutral-300">
-                    Kiasi Kinachowekwa (TZS):
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-neutral-300">
+                      Kiasi Kinachowekwa (TZS):
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setAirKeyboardTarget('deposit')}
+                      className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      <span>Air-Keypad</span>
+                    </button>
+                  </div>
                   <input
                     type="number"
                     value={depositAmount}
@@ -1177,9 +1189,19 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-neutral-300">
-                    Kiasi Kinachotolewa (TZS):
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-neutral-300">
+                      Kiasi Kinachotolewa (TZS):
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setAirKeyboardTarget('withdraw')}
+                      className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      <span>Air-Keypad</span>
+                    </button>
+                  </div>
                   <input
                     type="number"
                     value={withdrawAmount}
@@ -1234,10 +1256,20 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                       </div>
                     </div>
 
-                    <div className="p-3 rounded-2xl bg-black/50 border border-amber-500/30 space-y-1.5">
-                      <label className="text-[11px] font-bold text-amber-300 block">
-                        PIN ya Siri ya Mteja (Tarakimu 4) *
-                      </label>
+                    <div className="p-3 rounded-2xl bg-black/50 border border-amber-500/30 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-[11px] font-bold text-amber-300 block">
+                          PIN ya Siri ya Mteja (Tarakimu 4) *
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setAirKeyboardTarget('pin')}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Keyboard className="w-3.5 h-3.5" />
+                          <span>Air-PIN (Bila Kugusa)</span>
+                        </button>
+                      </div>
                       <input
                         type="password"
                         maxLength={4}
@@ -1470,6 +1502,45 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         initialName=""
         initialPhone=""
         setAsCurrentDeviceProfile={false}
+      />
+
+      {/* REAL-TIME TOUCHLESS AIR-KEYBOARD (PIN & AMOUNT + PYTHON AGENT BRIDGE) */}
+      <AirVirtualKeyboard
+        isOpen={airKeyboardTarget !== null}
+        onClose={() => setAirKeyboardTarget(null)}
+        title={
+          airKeyboardTarget === 'pin'
+            ? 'Ingiza PIN Bila Kugusa Skrini (Air-PIN)'
+            : airKeyboardTarget === 'deposit'
+            ? 'Andika Kiasi cha Kuweka (Air-Keypad)'
+            : 'Andika Kiasi cha Kutoa (Air-Keypad)'
+        }
+        mode={airKeyboardTarget === 'pin' ? 'pin' : 'amount'}
+        allowModeSwitch={airKeyboardTarget !== 'pin'}
+        masked={airKeyboardTarget === 'pin'}
+        maxLength={airKeyboardTarget === 'pin' ? 4 : 9}
+        externalVideoRef={videoRef}
+        value={
+          airKeyboardTarget === 'pin'
+            ? customerPinInput
+            : airKeyboardTarget === 'deposit'
+            ? (depositAmount > 0 ? String(depositAmount) : '')
+            : (withdrawAmount > 0 ? String(withdrawAmount) : '')
+        }
+        onChange={(nextVal) => {
+          const digits = nextVal.replace(/\D/g, '');
+          if (airKeyboardTarget === 'pin') {
+            setCustomerPinInput(digits.slice(0, 4));
+          } else if (airKeyboardTarget === 'deposit') {
+            setDepositAmount(digits ? Number(digits) : 0);
+          } else if (airKeyboardTarget === 'withdraw') {
+            setWithdrawAmount(digits ? Number(digits) : 0);
+          }
+        }}
+        onSubmit={() => {
+          setAirKeyboardTarget(null);
+          triggerHapticTap();
+        }}
       />
     </div>
   );

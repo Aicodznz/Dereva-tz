@@ -1033,6 +1033,8 @@ export default function TaxiBooking() {
   ) => {
     if (mode === 'destination') {
       setDestination(address);
+      setIsDestinationConfirmed(true);
+      setSuggestions([]);
       if (coords) {
         setDestPos([coords.lat, coords.lng]);
       } else {
@@ -1304,6 +1306,7 @@ export default function TaxiBooking() {
   const [destPos, setDestPos] = useState<[number, number]>([-6.8235, 39.2695]);
   const [pickup, setPickup] = useState("Mwenge, Dar es Salaam");
   const [destination, setDestination] = useState("");
+  const [isDestinationConfirmed, setIsDestinationConfirmed] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [isAutoLocated, setIsAutoLocated] = useState(true);
   
@@ -1811,7 +1814,7 @@ export default function TaxiBooking() {
 
   const { routeCoords, totalDistance, totalDuration } = useRouting(
     pickupPos,
-    destination ? destPos : [NaN, NaN],
+    isDestinationConfirmed && destination ? destPos : [NaN, NaN],
     false,
     effectiveStops
   );
@@ -2321,6 +2324,9 @@ export default function TaxiBooking() {
           setDestPos([dLat, dLng]);
         }
         setDestination(activeRide.destination.address || destination);
+        if (activeRide.destination.address) {
+          setIsDestinationConfirmed(true);
+        }
       }
 
       if (
@@ -2941,7 +2947,9 @@ const getEndPin = (etaText: string) => {
   const geocodeAddress = (query: string) => {
     if (searchTimer) clearTimeout(searchTimer);
 
-    if (!query || query.trim().length === 0) {
+    const trimmed = (query || "").trim().toLowerCase();
+    // Do not fire search or show predictions on a single character while user is still typing
+    if (trimmed.length < 2) {
       setSuggestions([]);
       return;
     }
@@ -3004,14 +3012,13 @@ const getEndPin = (etaText: string) => {
       { display_name: "Zanzibar Stone Town, Mjini Magharibi, Zanzibar, Tanzania", lat: -6.1659, lon: 39.199 },
     ];
 
-    const trimmed = query.trim().toLowerCase();
     const localFiltered = TZ_POPULAR_PLACES.filter((place) =>
       place.display_name.toLowerCase().includes(trimmed),
     ).slice(0, 10);
 
     setSuggestions(localFiltered);
 
-    if (query.length >= 1) {
+    if (trimmed.length >= 3) {
       const timer = setTimeout(async () => {
         try {
           const data = await searchPlacesOfflineFirst(query, {
@@ -3037,7 +3044,7 @@ const getEndPin = (etaText: string) => {
         } catch (error) {
           console.warn("Offline-first geocoding search fallback notice:", error);
         }
-      }, 450);
+      }, 550);
       setSearchTimer(timer);
     }
   };
@@ -3057,6 +3064,7 @@ const getEndPin = (etaText: string) => {
     } else {
       setDestPos(pos);
       setDestination(suggestion.display_name);
+      setIsDestinationConfirmed(true);
     }
     
     // Set a flag that we just selected a suggestion to block any ghost-clicks for 400ms
@@ -3127,6 +3135,7 @@ const getEndPin = (etaText: string) => {
     } else {
       setDestPos([lat, lng]);
       setDestination("Inatafuta eneo... 📍");
+      setIsDestinationConfirmed(true);
       
       const addr = await reverseGeocode(lat, lng);
       setDestination(addr || "Eneo Halijapatikana");
@@ -3139,7 +3148,7 @@ const getEndPin = (etaText: string) => {
 
   const confirmBooking = async () => {
     console.log("Confirming booking for ride option:", selectedRide?.id);
-    if (!selectedRide || !destination) {
+    if (!selectedRide || !isDestinationConfirmed || !destination) {
       toast.error("Tafadhali chagua unapoenda");
       return;
     }
@@ -3798,8 +3807,8 @@ const getEndPin = (etaText: string) => {
   };
 
   const getDynamicPrice = (vehicleId: string, vehicleConfig: any) => {
-    // Standard fallbacks if no destination or route is loaded
-    const isPreRoute = !destination || !totalDistance || totalDistance <= 0;
+    // Standard fallbacks if no confirmed destination or route is loaded
+    const isPreRoute = !isDestinationConfirmed || !destination || !totalDistance || totalDistance <= 0;
     
     // Simulate standard reference trip if showing initial prices on opening
     const distKm = isPreRoute ? 3.0 : totalDistance / 1000;
@@ -4313,12 +4322,13 @@ const getEndPin = (etaText: string) => {
                   </div>
 
                   {/* Center Search / Active Route Bar */}
-                  {destination ? (
+                  {isDestinationConfirmed && destination ? (
                     <div className={`flex-1 flex items-center h-10 sm:h-12 backdrop-blur-xl rounded-xl sm:rounded-2xl shadow-md px-2.5 sm:px-3 gap-2 pointer-events-auto border ${theme === 'dark' ? 'bg-[#111118]/95 border-neutral-800 text-neutral-200' : 'bg-white/95 border-neutral-200/80 text-neutral-800'}`}>
                       <button
                         type="button"
                         onClick={() => {
-                          setDestination("");
+                          setIsDestinationConfirmed(false);
+                          setSuggestions([]);
                           setSettingMode("destination");
                         }}
                         className="p-1 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 active:scale-90 transition-all text-neutral-600 dark:text-neutral-300"
@@ -4365,9 +4375,18 @@ const getEndPin = (etaText: string) => {
                           type="text"
                           value={destination}
                           onChange={(e) => {
-                            setDestination(e.target.value);
+                            const val = e.target.value;
+                            setDestination(val);
+                            setIsDestinationConfirmed(false);
                             setSettingMode("destination");
-                            geocodeAddress(e.target.value);
+                            geocodeAddress(val);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && suggestions.length > 0) {
+                              e.preventDefault();
+                              selectSuggestion(suggestions[0]);
+                              setIsMinimized(false);
+                            }
                           }}
                           onFocus={() => {
                             setSettingMode("destination");
@@ -4385,7 +4404,8 @@ const getEndPin = (etaText: string) => {
                           onClick={(e) => {
                             e.stopPropagation();
                             setDestination("");
-                            setDestPos(null);
+                            setIsDestinationConfirmed(false);
+                            setSuggestions([]);
                             setSettingMode("destination");
                           }}
                           className="w-6 h-6 rounded-full hover:bg-neutral-200 dark:hover:bg-neutral-800 flex items-center justify-center text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 shrink-0 active:scale-90 transition-all"
@@ -4603,7 +4623,7 @@ const getEndPin = (etaText: string) => {
                     {!activeStandTrip && activeRide?.status !== "on_trip" && step !== "searching" && (
                       <Marker position={pickupPos} icon={getStartPin(etaPickupText)} />
                     )}
-                    {!activeStandTrip && destination && (
+                    {!activeStandTrip && isDestinationConfirmed && destination && (
                       <Marker 
                         position={destPos} 
                         icon={getEndPin(etaDestText)} 
@@ -4789,6 +4809,7 @@ const getEndPin = (etaText: string) => {
                                       setPickupPos([stRoute.standLocation.lat, stRoute.standLocation.lng]);
                                       setDestination(stRoute.destination.name);
                                       setDestPos([stRoute.destination.lat, stRoute.destination.lng]);
+                                      setIsDestinationConfirmed(true);
                                       setShareMode('share');
                                       setPapoShareSubOption('stendi');
                                       setSelectedMapStandRoute(null);
@@ -5016,7 +5037,7 @@ const getEndPin = (etaText: string) => {
                         );
                       })()
                     ) : (
-                      !activeStandTrip && destination && (
+                      !activeStandTrip && isDestinationConfirmed && destination && (
                         routeCoords && routeCoords.length > 1 ? (
                           <AnimatedRoute positions={routeCoords} color="#00E5A0" />
                         ) : (
@@ -5143,8 +5164,8 @@ const getEndPin = (etaText: string) => {
                         ["arriving", "on_trip", "found", "driver_arriving", "driver_arrived"].includes(step)
                           ? 'bottom-[310px] sm:bottom-[330px]'
                           : (isMinimized || isMapFullscreen)
-                            ? (!destination ? 'bottom-[195px] sm:bottom-[205px]' : 'bottom-[110px] sm:bottom-[120px]')
-                            : (destination ? 'bottom-[440px] sm:bottom-[460px]' : 'bottom-[450px] sm:bottom-[470px]')
+                            ? (!(isDestinationConfirmed && destination) ? 'bottom-[195px] sm:bottom-[205px]' : 'bottom-[110px] sm:bottom-[120px]')
+                            : (isDestinationConfirmed && destination ? 'bottom-[440px] sm:bottom-[460px]' : 'bottom-[450px] sm:bottom-[470px]')
                       }`}
                     >
                       {/* 1. Dynamic Compass Needle Button (True North Indicator + Heading-Up Toggle) */}
@@ -5343,9 +5364,9 @@ const getEndPin = (etaText: string) => {
                         {t('where_to_go')}
                       </p>
                       <p
-                        className={`text-sm font-bold truncate ${destination ? (theme === 'dark' ? 'text-neutral-200' : 'text-neutral-800') : (theme === 'dark' ? 'text-neutral-600' : 'text-neutral-400')}`}
+                        className={`text-sm font-bold truncate ${isDestinationConfirmed && destination ? (theme === 'dark' ? 'text-neutral-200' : 'text-neutral-800') : (theme === 'dark' ? 'text-neutral-600' : 'text-neutral-400')}`}
                       >
-                        {destination || t('type_destination_placeholder')}
+                        {(isDestinationConfirmed && destination) || t('type_destination_placeholder')}
                       </p>
                     </div>
                   </div>
@@ -5590,8 +5611,17 @@ const getEndPin = (etaText: string) => {
                             type="text"
                             value={destination}
                             onChange={(e) => {
-                              setDestination(e.target.value);
-                              geocodeAddress(e.target.value);
+                              const val = e.target.value;
+                              setDestination(val);
+                              setIsDestinationConfirmed(false);
+                              setSettingMode("destination");
+                              geocodeAddress(val);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && suggestions.length > 0) {
+                                e.preventDefault();
+                                selectSuggestion(suggestions[0]);
+                              }
                             }}
                             onFocus={() => setSettingMode("destination")}
                             className={`w-full bg-transparent text-[13px] font-black border-none outline-none p-0 focus:ring-0 leading-tight ${theme === 'dark' ? 'text-neutral-100 placeholder:text-neutral-700' : 'text-neutral-850 placeholder:text-neutral-400'}`}
@@ -5605,7 +5635,8 @@ const getEndPin = (etaText: string) => {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setDestination("");
-                                setDestPos(null);
+                                setIsDestinationConfirmed(false);
+                                setSuggestions([]);
                                 setSettingMode("destination");
                               }}
                               className="p-1.5 rounded-xl hover:bg-neutral-200 dark:hover:bg-neutral-800 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 transition-all"
@@ -5632,7 +5663,7 @@ const getEndPin = (etaText: string) => {
                       </div>
 
                       {/* Pickup Input (Bottom - Automatic GPS) - Inafichwa mteja akishachagua eneo anapokwenda (UNAKWENDA WAPI) */}
-                      {!destination && (
+                      {!(isDestinationConfirmed && destination) && (
                         <div 
                           className={`flex items-center gap-3.5 bg-neutral-50/70 dark:bg-neutral-900/60 border p-3.5 rounded-2xl cursor-pointer group transition-all duration-300 shadow-inner ${
                             settingMode === "pickup" 
@@ -5804,8 +5835,8 @@ const getEndPin = (etaText: string) => {
                     </div>
                   )}
 
-                  {/* 36% OFF Promotion Applied Ribbon when destination is set */}
-                  {destination && (
+                  {/* 36% OFF Promotion Applied Ribbon when destination is confirmed */}
+                  {isDestinationConfirmed && destination && (
                     <div className="w-full px-3 py-1.5 rounded-xl bg-emerald-500/10 dark:bg-emerald-950/30 border border-emerald-500/25 flex items-center justify-between text-emerald-700 dark:text-emerald-300 shadow-xs">
                       <div className="flex items-center gap-1.5">
                         <span className="text-[8.5px] font-black bg-emerald-600 text-white px-1.5 py-0.5 rounded uppercase tracking-wider">
@@ -5824,7 +5855,7 @@ const getEndPin = (etaText: string) => {
                   {/* Promotional banners are hidden in the ride booking drawer to keep sheet compact and map visible */}
                   {null}
 
-                  {destination && (
+                  {isDestinationConfirmed && destination && (
                     <div className={`relative w-full py-0.5 transition-all duration-200 ${suggestions.length > 0 ? "pointer-events-none opacity-20 grayscale select-none" : ""}`}>
                       {/* Left Scroll Button */}
                       <button
@@ -5967,8 +5998,8 @@ const getEndPin = (etaText: string) => {
                                 ) : (
                                   <h3 className={`text-[11px] sm:text-[11.5px] font-black leading-tight transition-colors whitespace-nowrap ${
                                     isSelected 
-                                      ? (destination && totalDistance > 0) ? "text-emerald-600 dark:text-emerald-400" : (theme === 'dark' ? 'text-white' : 'text-neutral-900')
-                                      : (destination && totalDistance > 0) ? "text-emerald-600" : (theme === 'dark' ? 'text-neutral-200' : 'text-neutral-800')
+                                      ? (isDestinationConfirmed && destination && totalDistance > 0) ? "text-emerald-600 dark:text-emerald-400" : (theme === 'dark' ? 'text-white' : 'text-neutral-900')
+                                      : (isDestinationConfirmed && destination && totalDistance > 0) ? "text-emerald-600" : (theme === 'dark' ? 'text-neutral-200' : 'text-neutral-800')
                                   }`}>
                                     TZS {ride.price.toLocaleString()}
                                   </h3>
@@ -6001,7 +6032,7 @@ const getEndPin = (etaText: string) => {
                   )}
 
                   {/* PapoShare Settings / Boda Safety (Hufichwa ikiwa mteja alichagua Solo kwenye Landing ili asisogeze chini) */}
-                  {destination && selectedRide && (
+                  {isDestinationConfirmed && destination && selectedRide && (
                     ((selectedRide.id === 'mini' || selectedRide.id === 'bajaj') && shareMode === 'share') || selectedRide.id === 'bike'
                   ) && (
                     <div className={`p-3 rounded-2xl border transition-all duration-300 ${
@@ -6210,7 +6241,7 @@ const getEndPin = (etaText: string) => {
                   )}
 
                   {/* Payment Method Selection Strip (Compact & Zero-Scroll with Popup Trigger) */}
-                  {destination && (
+                  {isDestinationConfirmed && destination && (
                     <div className={`p-2.5 rounded-2xl border transition-all duration-300 flex items-center justify-between ${
                       theme === 'dark' ? 'bg-[#161622]/90 border-neutral-800' : 'bg-white border-neutral-200/90 shadow-xs'
                     } ${suggestions.length > 0 ? "pointer-events-none opacity-20 grayscale select-none" : ""}`}>
@@ -6230,8 +6261,8 @@ const getEndPin = (etaText: string) => {
                                 ? `📱 ${selectedMobileOperator === 'mpesa' ? 'Vodacom M-Pesa' : selectedMobileOperator === 'tigopesa' ? 'Tigo Pesa' : selectedMobileOperator === 'airtel' ? 'Airtel Money' : 'HaloPesa'}` 
                                 : paymentMethod === 'wallet' 
                                   ? '👛 Papo Mkoba' 
-                                  : paymentMethod === 'card'
-                                    ? '💳 Kadi ya Benki'
+                                  : paymentMethod === 'card' 
+                                    ? '💳 Kadi ya Benki' 
                                     : '📡 NFC Tap & Pay'}
                           </p>
                           <p className="text-[8px] text-neutral-500 dark:text-neutral-400 font-medium">
@@ -6252,7 +6283,7 @@ const getEndPin = (etaText: string) => {
                   )}
 
                   {/* Modernization Options (Scheduled Rides, Multi-Stops, Loyalty Rewards) */}
-                  {destination && (
+                  {isDestinationConfirmed && destination && (
                     <div className={`p-3.5 rounded-2xl border space-y-3 transition-all ${theme === 'dark' ? 'bg-[#161622]/60 border-neutral-800' : 'bg-neutral-50 border-neutral-200/80'}`}>
                       {/* Compact Scheduled Banner (Choice was already made on landing - zero scroll) */}
                       {isScheduled && (
@@ -6406,7 +6437,7 @@ const getEndPin = (etaText: string) => {
                     onClick={() => {
                       if (justSelectedRef.current) return;
                       console.log("Confirm button click");
-                      if (destination && selectedRide) {
+                      if (isDestinationConfirmed && destination && selectedRide) {
                         if (selectedRide.available === false) {
                           toast.error(`Usafiri wa ${selectedRide.name} haukupatikana kwa sasa. Tafadhali chagua usafiri mwingine unaopatikana.`);
                           return;
@@ -6432,9 +6463,9 @@ const getEndPin = (etaText: string) => {
                         confirmBooking();
                       }
                     }}
-                    disabled={isCreatingRide || !destination || suggestions.length > 0}
+                    disabled={isCreatingRide || !isDestinationConfirmed || !destination || suggestions.length > 0}
                     className={`w-full h-14 sm:h-16 rounded-2xl font-black italic uppercase text-xs sm:text-sm tracking-wider flex items-center justify-between px-6 sm:px-8 transition-all duration-300 active:scale-98 relative overflow-hidden group shadow-lg ${
-                      (!destination || suggestions.length > 0)
+                      (!isDestinationConfirmed || !destination || suggestions.length > 0)
                         ? "bg-neutral-200 dark:bg-neutral-850 text-neutral-400 dark:text-neutral-500 border border-neutral-300/20 dark:border-neutral-800 cursor-not-allowed opacity-80"
                         : selectedRide?.available === false
                         ? "bg-rose-600 hover:bg-rose-700 text-white shadow-[0_8px_25px_rgba(225,29,72,0.35)]"
@@ -6445,7 +6476,7 @@ const getEndPin = (etaText: string) => {
                   >
                     <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/15 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-1000" />
                     <span className="relative z-10 flex items-center gap-2">
-                      {destination ? (
+                      {isDestinationConfirmed && destination ? (
                         selectedRide ? (
                           selectedRide.available === false ? (
                             <div className="flex items-center gap-2 text-left text-white">
@@ -6483,7 +6514,7 @@ const getEndPin = (etaText: string) => {
               {(isMinimized || isMapFullscreen) && (
                 <div className="w-full flex flex-col gap-2">
                   {/* Landing Choice Section (Kadi za Uchaguzi Wakati wa Kuingia): Solo vs PapoShare, Aina ya Malipo & Safari ya Badae */}
-                  {!destination && (
+                  {!(isDestinationConfirmed && destination) && (
                     <div className="flex flex-col gap-2 w-full">
                       {/* Top Action Row: Kitufe cha Aina ya Malipo & Kitufe cha Safari ya Badae (Schedule) */}
                       <div className="flex items-center gap-2 w-full">
@@ -7050,7 +7081,7 @@ const getEndPin = (etaText: string) => {
                 <div>
                   <p className="text-[9px] text-[#8a8ab0] uppercase font-black tracking-wider">Muda wa Safari</p>
                   <p className="text-xs font-black text-white mt-1">
-                    {destination ? `${Math.ceil((totalDuration || 300) / 60)} DK` : "Simulasi (10 DK)"}
+                    {isDestinationConfirmed && destination ? `${Math.ceil((totalDuration || 300) / 60)} DK` : "Simulasi (10 DK)"}
                   </p>
                 </div>
                 {waitingTime > 0 && (
@@ -7073,7 +7104,7 @@ const getEndPin = (etaText: string) => {
                   const vehicleConfig = config?.vehicles?.[id];
                   
                   // Same pricing computation as getDynamicPrice
-                  const isPreRoute = !destination || !totalDistance || totalDistance <= 0;
+                  const isPreRoute = !isDestinationConfirmed || !destination || !totalDistance || totalDistance <= 0;
                   const distKm = isPreRoute ? 3.0 : totalDistance / 1000;
                   const durMins = isPreRoute ? 10 : Math.ceil((totalDuration || 300) / 60) || 1;
 
