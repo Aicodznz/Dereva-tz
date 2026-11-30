@@ -801,14 +801,22 @@ export default function CustomerDashboard() {
     }))
   ], [adminAnnouncements, profile?.displayName]);
 
-  // Auto-slide timer for greeting / notification header (every 4.5 seconds)
+  const currentSlide = allSlides[currentSlideIndex] || allSlides[0];
+
+  // Dynamic marquee duration so short and long announcements finish reading completely before switching
+  const slideDurationSec = useMemo(() => {
+    const textLen = `${currentSlide?.title || ''} ${currentSlide?.subtitle || ''}`.trim().length;
+    return Math.max(8, Math.min(24, Math.round(5 + textLen * 0.13)));
+  }, [currentSlide?.title, currentSlide?.subtitle]);
+
+  // Safety fallback timer (only triggers if reduced-motion disables CSS animations)
   useEffect(() => {
     if (allSlides.length <= 1) return;
-    const timer = setInterval(() => {
+    const fallbackTimer = setTimeout(() => {
       setCurrentSlideIndex((prev) => (prev + 1) % allSlides.length);
-    }, 4500);
-    return () => clearInterval(timer);
-  }, [allSlides.length]);
+    }, (slideDurationSec + 3) * 1000);
+    return () => clearTimeout(fallbackTimer);
+  }, [allSlides.length, currentSlideIndex, slideDurationSec]);
 
   // Auto-slide timer for promotional banners (every 4.5 seconds with pause/resume support)
   useEffect(() => {
@@ -818,8 +826,6 @@ export default function CustomerDashboard() {
     }, 4500);
     return () => clearInterval(timer);
   }, [banners.length, isBannerAutoPlay, isBannerHovered]);
-
-  const currentSlide = allSlides[currentSlideIndex] || allSlides[0];
 
   return (
     <div className={`pb-10 space-y-2 sm:space-y-3 ${isRTL ? 'text-right' : 'text-left'}`}>
@@ -855,9 +861,21 @@ export default function CustomerDashboard() {
                 </div>
 
                 <div className="min-w-0 flex-1 overflow-hidden">
-                  {/* Single Line Sliding Ticker (Single clean text from right to left) */}
+                  {/* Single Line Sliding Ticker — completes 100% scroll before advancing to next announcement */}
                   <div className="overflow-hidden w-full relative [mask-image:linear-gradient(to_right,transparent,black_8px,black_calc(100%-8px),transparent)]">
-                    <div className="animate-single-ticker inline-flex items-center whitespace-nowrap">
+                    <div
+                      key={`ticker-${currentSlideIndex}-${allSlides.length}`}
+                      className="animate-single-ticker inline-flex items-center whitespace-nowrap"
+                      style={{
+                        animationDuration: `${slideDurationSec}s`,
+                        animationIterationCount: allSlides.length > 1 ? 1 : 'infinite',
+                      }}
+                      onAnimationEnd={() => {
+                        if (allSlides.length > 1) {
+                          setCurrentSlideIndex((prev) => (prev + 1) % allSlides.length);
+                        }
+                      }}
+                    >
                       <span className="text-xs sm:text-sm font-black italic uppercase tracking-tight text-white drop-shadow-xs">
                         {currentSlide.title}
                       </span>

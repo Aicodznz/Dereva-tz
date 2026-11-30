@@ -525,7 +525,7 @@ a.maplibregl-ctrl-logo,
 
 @keyframes singleTicker {
   0% {
-    transform: translateX(100vw);
+    transform: translateX(0);
   }
   100% {
     transform: translateX(-100%);
@@ -534,8 +534,11 @@ a.maplibregl-ctrl-logo,
 
 .animate-single-ticker {
   display: inline-flex;
+  padding-left: 100%;
   white-space: nowrap;
-  animation: singleTicker 22s linear infinite;
+  animation-name: singleTicker;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
   will-change: transform;
 }
 

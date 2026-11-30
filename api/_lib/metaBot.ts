@@ -13812,7 +13812,7 @@ async function routeToServiceFlow(
     }
 
     if (session.step === 'PAPOPAY_FACE_ENROLL_SELFIE') {
-      const mediaKey = `${channel}:${senderId}`;
+      const mediaKey = `${channel}:${session.senderId}`;
       const mediaBuf = pendingWhatsAppFaceMedia.get(mediaKey);
       pendingWhatsAppFaceMedia.delete(mediaKey);
 
@@ -13904,7 +13904,7 @@ async function routeToServiceFlow(
     }
 
     if (session.step === 'PAPOPAY_FACE_PAY_SELFIE') {
-      const mediaKey = `${channel}:${senderId}`;
+      const mediaKey = `${channel}:${session.senderId}`;
       const mediaBuf = pendingWhatsAppFaceMedia.get(mediaKey);
       pendingWhatsAppFaceMedia.delete(mediaKey);
 
