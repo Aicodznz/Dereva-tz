@@ -18,6 +18,7 @@ import { pushNotificationService } from '../../utils/pushNotificationService';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
 import {
+  captureFrozenVideoCanvas,
   captureMultiFrameFaceEnrollment,
   ensureFaceModelsLoaded,
   extractFaceBiometrics,
@@ -26,6 +27,7 @@ import {
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
 import {
+  getCachedRegisteredCustomers,
   loadRegisteredFaceCustomers,
   subscribeEnrolledFaceCustomers,
   saveEnrolledFaceCustomer,
@@ -282,6 +284,8 @@ export default function WakalaDashboard() {
   const [isFloatModalOpen, setIsFloatModalOpen] = useState(false);
   const [floatTopUpAmount, setFloatTopUpAmount] = useState('1000000');
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
+  const [capturedScanPreview, setCapturedScanPreview] = useState<string | null>(null);
+  const searchRunIdRef = useRef<number>(0);
 
   // History ledger
   const [transactions, setTransactions] = useState<any[]>([
@@ -472,17 +476,24 @@ export default function WakalaDashboard() {
     } else {
       facePresenceCountRef.current = 0;
 
-      // When person steps away from the camera, return to idle standby after 3.5 seconds
-      if ((searchState === 'customer_found' || searchState === 'unregistered') && !isCustomerConfirmed && !faceAbsentTimeoutRef.current) {
+      // When person steps away from the camera, return to idle standby (only if not actively enrolling)
+      if (
+        (searchState === 'customer_found' || searchState === 'unregistered') &&
+        !isCustomerConfirmed &&
+        !isEnrollOpen &&
+        !isQuickEnrolling &&
+        !quickEnrollName.trim() &&
+        !quickEnrollPhone.trim() &&
+        !faceAbsentTimeoutRef.current
+      ) {
         faceAbsentTimeoutRef.current = setTimeout(() => {
-          if (!isCustomerConfirmed) {
+          if (!isCustomerConfirmed && !isEnrollOpen && !isQuickEnrolling) {
             setSearchState('idle_no_face');
             setMatchedCustomer(null);
             setActiveSubject(null);
-            speak("Mteja ameondoka mbele ya kamera. Mfumo unarudi kusubiri mteja mpya.");
           }
           faceAbsentTimeoutRef.current = null;
-        }, 3500);
+        }, searchState === 'unregistered' ? 7500 : 4000);
       }
     }
   };
@@ -510,21 +521,50 @@ export default function WakalaDashboard() {
   // EXECUTE LIVE CAMERA SEARCH (Real 128-D 1:N biometric recognition of the exact customer in front of camera)
   const executeLiveCameraSearch = async () => {
     if (isSearchingRef.current) return;
+
+    const videoEl = videoRef.current;
+    if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) {
+      setSearchState('idle_no_face');
+      toast.error("Kamera bado haijaanza kutoa picha. Hakikisha ruhusa ya kamera imewashwa au tumia orodha ya wateja.", { icon: '📷' });
+      return;
+    }
+
+    // CAPTURE FROZEN FRAME IMMEDIATELY AT T=0 BEFORE ANY NETWORK WAIT OR OVERLAY!
+    // This guarantees that even if the customer steps out of camera while it says "Inatafuta...", we already captured their face!
+    const isMirrored = cameraFacing === 'user';
+    const frozenCanvas = captureFrozenVideoCanvas(videoEl, isMirrored, 640);
+    if (!frozenCanvas) {
+      setSearchState('idle_no_face');
+      toast.error("Picha ya kamera haikupatikana. Tafadhali jaribu tena.", { icon: '📷' });
+      return;
+    }
+
+    let frozenPreviewUrl = '';
+    try {
+      frozenPreviewUrl = frozenCanvas.toDataURL('image/jpeg', 0.85);
+    } catch {}
+
+    const runId = ++searchRunIdRef.current;
+    const blinkSnap = liveBlinks;
+    const smileSnap = liveSmiling;
+
     isSearchingRef.current = true;
+    setCapturedScanPreview(frozenPreviewUrl || null);
     setSearchState('searching_db');
     setMatchedCustomer(null);
     setIsCustomerConfirmed(false);
-    setSearchProgress(20);
+    setSearchProgress(25);
 
-    speak("Uso umepatikana. Inalinganisha alama za uso kwenye mfumo wa PapoPay...");
+    speak("Picha imechukuliwa. Inatafuta kwenye mfumo wa PapoPay...");
 
     try {
-      setSearchProgress(45);
-      // Load freshest registered customers from Firestore + localStorage
-      const freshReal = await loadRegisteredFaceCustomers();
+      // Load freshest registered customers (with fast 2.2s timeout + instant local cache fallback)
+      const freshReal = await loadRegisteredFaceCustomers().catch(() => getCachedRegisteredCustomers());
+      if (searchRunIdRef.current !== runId) return;
+
       const mergedList = mergeCustomersWithDemo(freshReal);
       setCustomers(mergedList);
-      setSearchProgress(70);
+      setSearchProgress(62);
 
       // Prepare biometric candidates (real enrolled customers with face descriptors/photos; exclude mock stock demo faces unless explicitly tested)
       const candidates: RegisteredFaceCustomer[] = mergedList
@@ -547,25 +587,18 @@ export default function WakalaDashboard() {
           source: c.source
         }));
 
-      const videoEl = videoRef.current;
-      if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) {
-        isSearchingRef.current = false;
-        setSearchState('idle_no_face');
-        toast.error("Kamera bado haijaanza kutoa picha. Hakikisha ruhusa ya kamera imewashwa au tumia orodha ya wateja.", { icon: '📷' });
-        return;
-      }
-
-      const result = await identifyCustomerFromCamera(videoEl, candidates, {
-        mirrored: cameraFacing === 'user',
+      const result = await identifyCustomerFromCamera(frozenCanvas, candidates, {
+        mirrored: false, // frozenCanvas was already mirrored when captured
         maxDistance: 0.50,
-        enforceQuality: true,
+        enforceQuality: false,
         requireLiveness: requireSmileOrBlink,
         livenessSignals: {
-          blinkCount: liveBlinks,
-          isSmiling: liveSmiling
+          blinkCount: blinkSnap,
+          isSmiling: smileSnap
         }
       });
 
+      if (searchRunIdRef.current !== runId) return;
       setSearchProgress(100);
       isSearchingRef.current = false;
 
@@ -711,23 +744,26 @@ export default function WakalaDashboard() {
 
       if (videoRef.current && videoRef.current.readyState >= 2) {
         const res = await captureMultiFrameFaceEnrollment(videoRef.current, 2, cameraFacing === 'user');
-        if (!res.ok) {
-          setIsQuickEnrolling(false);
-          toast.error(res.message, { icon: '⚠️' });
-          return;
+        if (res.ok) {
+          descriptor = res.descriptor;
+          photo = res.photoUrl;
         }
-        descriptor = res.descriptor;
-        photo = res.photoUrl;
-      } else if (activeSubject?.avatar && activeSubject.avatar.startsWith('data:')) {
+      }
+
+      if (!descriptor && regDescriptor && regDescriptor.length === 128) {
+        descriptor = regDescriptor;
+        photo = regPhotoPreview || activeSubject?.avatar || '';
+      }
+
+      if (!descriptor && activeSubject?.avatar && activeSubject.avatar.startsWith('data:')) {
         const res = await extractFaceBiometrics(activeSubject.avatar);
-        if (!res.ok) {
-          setIsQuickEnrolling(false);
-          toast.error(res.message, { icon: '⚠️' });
-          return;
+        if (res.ok) {
+          descriptor = res.descriptor;
+          photo = res.photoUrl;
         }
-        descriptor = res.descriptor;
-        photo = res.photoUrl;
-      } else {
+      }
+
+      if (!descriptor) {
         setIsQuickEnrolling(false);
         toast.error("Hakikisha uso wa mteja unaonekana wazi mbele ya kamera ili kusajili!");
         return;
@@ -2045,28 +2081,49 @@ export default function WakalaDashboard() {
                   <motion.div
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    className="absolute inset-0 z-30 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center"
+                    className="absolute inset-0 z-30 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-4 sm:p-6 text-center"
                   >
-                    <div className="w-16 h-16 rounded-full bg-cyan-500/20 border-2 border-cyan-400 text-cyan-400 flex items-center justify-center mb-3 shadow-[0_0_30px_#06b6d4]">
-                      <Search className="w-8 h-8 animate-pulse" />
+                    <div className="relative w-16 h-16 rounded-full bg-cyan-500/20 border-2 border-cyan-400 text-cyan-400 flex items-center justify-center mb-2.5 shadow-[0_0_30px_#06b6d4] overflow-hidden">
+                      {capturedScanPreview ? (
+                        <img
+                          src={capturedScanPreview}
+                          alt="Picha Iliyonaswa"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Search className="w-8 h-8 animate-pulse" />
+                      )}
                     </div>
-                    <span className="px-3 py-1 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-mono font-bold uppercase mb-1">
-                      Biometric Query Engine
+                    <span className="px-3 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-mono font-bold uppercase mb-1">
+                      Picha Imenaswa ✓ · 1:N Query
                     </span>
-                    <h3 className="text-lg font-black text-white">
+                    <h3 className="text-base sm:text-lg font-black text-white">
                       Inatafuta kwenye mfumo wa PapoPay...
                     </h3>
-                    <p className="text-xs text-neutral-300 mt-1 max-w-xs">
-                      Inalinganisha sura ya mteja na kanzidata ya akaunti (12,450 records)
+                    <p className="text-[11px] sm:text-xs text-neutral-300 mt-1 max-w-xs">
+                      Inalinganisha sura iliyonaswa na akaunti zilizosajiliwa
                     </p>
 
-                    <div className="w-56 bg-white/10 rounded-full h-2 mt-4 overflow-hidden border border-white/20">
+                    <div className="w-56 bg-white/10 rounded-full h-2 mt-3.5 overflow-hidden border border-white/20">
                       <div
                         className="bg-gradient-to-r from-cyan-400 to-emerald-400 h-full transition-all duration-300"
                         style={{ width: `${searchProgress}%` }}
                       />
                     </div>
-                    <span className="text-[10px] font-mono text-cyan-300 mt-1.5">{searchProgress}% Rekodi Zimechanganuliwa</span>
+                    <div className="flex items-center gap-3 mt-2">
+                      <span className="text-[10px] font-mono text-cyan-300">{searchProgress}% Inachanganua</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          searchRunIdRef.current++;
+                          isSearchingRef.current = false;
+                          setSearchState('idle_no_face');
+                        }}
+                        className="px-2.5 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-bold text-neutral-200 cursor-pointer"
+                      >
+                        Ghairi
+                      </button>
+                    </div>
                   </motion.div>
                 )}
 

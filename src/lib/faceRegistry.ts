@@ -70,6 +70,20 @@ const LOCAL_REGISTRY_KEY = 'papopay_customers_registry';
 const LOCAL_PRIMARY_FACE_KEY = 'papopay_registered_face';
 const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80';
 
+let cachedCustomersPool: RegisteredFaceCustomer[] = [];
+let lastPoolFetchMs = 0;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))
+  ]);
+}
+
+export function getCachedRegisteredCustomers(): RegisteredFaceCustomer[] {
+  return cachedCustomersPool.length > 0 ? cachedCustomersPool : readLocalRegisteredCustomers();
+}
+
 function safeParseArray(raw: string | null): any[] {
   if (!raw) return [];
   try {
@@ -221,70 +235,86 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
     });
   };
 
+  cachedCustomersPool.forEach(put);
   readLocalRegisteredCustomers().forEach(put);
 
   try {
     const faceQ = query(collection(db, 'users'), where('hasFaceEnrolled', '==', true), limit(150));
-    const snap = await getDocs(faceQ);
-    snap.forEach((d) => {
-      const data = d.data() as any;
-      const phone = data.phone || data.phoneNumber || '';
-      const norm = normalizeTzPhone(data.normalizedPhone || phone);
-      put({
-        id: d.id,
-        uid: d.id,
-        name: data.fullName || data.displayName || 'Mteja wa PapoPay',
-        phone,
-        normalizedPhone: norm,
-        walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
-        faceEmbeddingId: data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`,
-        faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
-        faceTemplates: sanitizeTemplates(data.faceTemplates),
-        biometricProfile: data.biometricProfile,
-        photoUrl: data.facePhotoUrl || data.photoURL || DEFAULT_AVATAR,
-        isRegistered: Boolean(data.hasFaceEnrolled),
-        hasAccountButNoFace: !data.hasFaceEnrolled,
-        nidaNumber: data.nidaNumber,
-        pin: data.pin,
-        dailyLimit: data.faceDailyLimit || 500000,
-        enrolledAt: data.faceRegisteredAt,
-        source: 'firestore'
-      });
-    });
-
     const custQ = query(collection(db, 'users'), where('role', '==', 'customer'), limit(100));
-    const custSnap = await getDocs(custQ);
-    custSnap.forEach((d) => {
-      const data = d.data() as any;
-      const phone = data.phone || data.phoneNumber || '';
-      const norm = normalizeTzPhone(data.normalizedPhone || phone);
-      if (!phone && !data.fullName && !data.displayName) return;
-      put({
-        id: d.id,
-        uid: d.id,
-        name: data.fullName || data.displayName || 'Mteja wa PapoPay',
-        phone,
-        normalizedPhone: norm,
-        walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
-        faceEmbeddingId: data.hasFaceEnrolled ? (data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`) : 'NOT_ENROLLED',
-        faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
-        faceTemplates: sanitizeTemplates(data.faceTemplates),
-        biometricProfile: data.biometricProfile,
-        photoUrl: data.facePhotoUrl || data.photoURL || DEFAULT_AVATAR,
-        isRegistered: Boolean(data.hasFaceEnrolled),
-        hasAccountButNoFace: !data.hasFaceEnrolled,
-        nidaNumber: data.nidaNumber,
-        pin: data.pin,
-        dailyLimit: data.faceDailyLimit || 500000,
-        enrolledAt: data.faceRegisteredAt,
-        source: 'firestore'
+
+    const [snap, custSnap] = await withTimeout(
+      Promise.all([getDocs(faceQ).catch(() => null), getDocs(custQ).catch(() => null)]),
+      2200,
+      [null, null]
+    );
+
+    if (snap) {
+      snap.forEach((d) => {
+        const data = d.data() as any;
+        const phone = data.phone || data.phoneNumber || '';
+        const norm = normalizeTzPhone(data.normalizedPhone || phone);
+        put({
+          id: d.id,
+          uid: d.id,
+          name: data.fullName || data.displayName || 'Mteja wa PapoPay',
+          phone,
+          normalizedPhone: norm,
+          walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
+          faceEmbeddingId: data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`,
+          faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
+          faceTemplates: sanitizeTemplates(data.faceTemplates),
+          biometricProfile: data.biometricProfile,
+          photoUrl: data.facePhotoUrl || data.photoURL || DEFAULT_AVATAR,
+          isRegistered: Boolean(data.hasFaceEnrolled),
+          hasAccountButNoFace: !data.hasFaceEnrolled,
+          nidaNumber: data.nidaNumber,
+          pin: data.pin,
+          dailyLimit: data.faceDailyLimit || 500000,
+          enrolledAt: data.faceRegisteredAt,
+          source: 'firestore'
+        });
       });
-    });
+    }
+
+    if (custSnap) {
+      custSnap.forEach((d) => {
+        const data = d.data() as any;
+        const phone = data.phone || data.phoneNumber || '';
+        const norm = normalizeTzPhone(data.normalizedPhone || phone);
+        if (!phone && !data.fullName && !data.displayName) return;
+        put({
+          id: d.id,
+          uid: d.id,
+          name: data.fullName || data.displayName || 'Mteja wa PapoPay',
+          phone,
+          normalizedPhone: norm,
+          walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
+          faceEmbeddingId: data.hasFaceEnrolled ? (data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`) : 'NOT_ENROLLED',
+          faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
+          faceTemplates: sanitizeTemplates(data.faceTemplates),
+          biometricProfile: data.biometricProfile,
+          photoUrl: data.facePhotoUrl || data.photoURL || DEFAULT_AVATAR,
+          isRegistered: Boolean(data.hasFaceEnrolled),
+          hasAccountButNoFace: !data.hasFaceEnrolled,
+          nidaNumber: data.nidaNumber,
+          pin: data.pin,
+          dailyLimit: data.faceDailyLimit || 500000,
+          enrolledAt: data.faceRegisteredAt,
+          source: 'firestore'
+        });
+      });
+    }
   } catch (err) {
     console.warn('[FaceRegistry] Firestore read warning (using local cache):', err);
   }
 
-  return hydrateMissingDescriptors(Array.from(byKey.values()));
+  const needsHydration = Date.now() - lastPoolFetchMs > 12000;
+  const resultList = needsHydration
+    ? await withTimeout(hydrateMissingDescriptors(Array.from(byKey.values())), 2000, Array.from(byKey.values()))
+    : Array.from(byKey.values());
+  cachedCustomersPool = resultList;
+  lastPoolFetchMs = Date.now();
+  return resultList;
 }
 
 /**

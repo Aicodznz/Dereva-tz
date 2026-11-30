@@ -692,6 +692,21 @@ function snapshotSourceToCanvas(
 }
 
 /**
+ * Synchronously capture a frozen frame canvas from a live video stream at T=0
+ * so biometric matching succeeds even if the user steps out of frame during DB lookup.
+ */
+export function captureFrozenVideoCanvas(
+  video: HTMLVideoElement | null,
+  mirrored = true,
+  maxSide = 640
+): HTMLCanvasElement | null {
+  if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+    return null;
+  }
+  return snapshotSourceToCanvas(video, mirrored, maxSide);
+}
+
+/**
  * Eye-aligned portrait crop (GemsLabs geometric face alignment using 68 landmarks).
  */
 export function captureAlignedFaceDataUrl(

@@ -12,6 +12,7 @@ import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from './BiometricFaceCanvas';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
 import {
+  captureFrozenVideoCanvas,
   ensureFaceModelsLoaded,
   FaceTemplateEntry,
   normalizeTzPhone
@@ -265,18 +266,19 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         return;
       }
 
-      // LIVE 1:N BIOMETRIC RECOGNITION
-      if (!videoRef.current || videoRef.current.readyState < 2 || videoRef.current.videoWidth === 0) {
+      // LIVE 1:N BIOMETRIC RECOGNITION — capture frozen frame synchronously before lookup
+      const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
+      if (!frozenCanvas) {
         setFaceSystemStatus('scanning');
         toast.error('Kamera haiko hewani. Ruhusu kamera kuskani uso.');
         return;
       }
 
       const enrolledCandidates = registeredPool.filter((c) => c.isRegistered);
-      const res = await identifyCustomerFromCamera(videoRef.current, enrolledCandidates, {
-        mirrored: true,
+      const res = await identifyCustomerFromCamera(frozenCanvas, enrolledCandidates, {
+        mirrored: false,
         maxDistance: 0.50,
-        enforceQuality: true,
+        enforceQuality: false,
         requireLiveness: requireSmileOrBlink,
         livenessSignals: {
           blinkCount: liveBlinks,

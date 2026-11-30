@@ -22,7 +22,7 @@ import {
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
-import { ensureFaceModelsLoaded } from '../../lib/faceBiometrics';
+import { captureFrozenVideoCanvas, ensureFaceModelsLoaded } from '../../lib/faceBiometrics';
 import {
   identifyCustomerFromCamera,
   loadRegisteredFaceCustomers,
@@ -206,6 +206,13 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
   const executeFinalIdentityMatch = async () => {
     if (verifyingLockRef.current) return;
+    const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
+    if (!frozenCanvas) {
+      setPhase('align_center');
+      setProgress(25);
+      return;
+    }
+
     verifyingLockRef.current = true;
     clearAllTimers();
     captureFrame();
@@ -213,15 +220,8 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     setProgress(92);
 
     try {
-      if (!videoRef.current || videoRef.current.readyState < 2) {
-        verifyingLockRef.current = false;
-        setPhase('align_center');
-        setProgress(25);
-        return;
-      }
-
-      const checkRes = await identifyCustomerFromCamera(videoRef.current, enrolledPoolRef.current, {
-        mirrored: true,
+      const checkRes = await identifyCustomerFromCamera(frozenCanvas, enrolledPoolRef.current, {
+        mirrored: false,
         maxDistance: 0.50,
         enforceAntiSpoof: true,
         requireLiveness: false,
