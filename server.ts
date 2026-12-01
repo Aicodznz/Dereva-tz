@@ -12,6 +12,12 @@ import { getDaliPayConfig, getPublicWebhookCallbackUrl, processDaliPayWebhook, v
 import { verifyAdminRequest } from "./api/_lib/adminAuth";
 import { processPapoPayWhatsAppCheckout } from "./api/_lib/papopayWhatsAppCheckout";
 import { processWhatsAppFaceCheckoutFromWeb } from "./api/_lib/whatsappFacePay";
+import {
+  listWakalaFaceCustomers,
+  upsertWakalaFaceCustomer,
+  syncLocalFaceCustomersBatch,
+  recordWakalaFaceTxServer,
+} from "./api/_lib/wakalaFaceSync";
 import { findOrEnsureWalletUser, getPapoWalletSummaryAndStatement } from "./api/_lib/papoWalletSettlement";
 import { verifyUserBearerToken } from "./api/_lib/userAuth";
 import {
@@ -1541,6 +1547,55 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     } catch (err: any) {
       console.error("[PapoPay Face Checkout] Error:", err);
       return res.status(500).json({ ok: false, error: "Hitilafu ya mfumo wakati wa kukamilisha malipo ya uso." });
+    }
+  });
+
+  // Cross-device Wakala & POS Face Biometrics Sync API (persists across Mobile, Desktop, WhatsApp & Web)
+  app.get("/api/wakala/face-customers", async (_req, res) => {
+    try {
+      const customers = await listWakalaFaceCustomers(dbAdmin);
+      return res.json({ ok: true, customers });
+    } catch (err: any) {
+      console.error("[Wakala Face List] Error:", err);
+      return res.status(500).json({ ok: false, customers: [], error: err?.message || "Imeshindwa kusoma orodha ya nyuso." });
+    }
+  });
+
+  app.post("/api/wakala/face-enroll", async (req, res) => {
+    try {
+      const result = await upsertWakalaFaceCustomer(dbAdmin, req.body || {});
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      console.error("[Wakala Face Enroll] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhifadhi usajili wa uso." });
+    }
+  });
+
+  app.post("/api/wakala/face-sync-local", async (req, res) => {
+    try {
+      const records = Array.isArray(req.body?.records) ? req.body.records : [];
+      const result = await syncLocalFaceCustomersBatch(dbAdmin, records);
+      return res.json(result);
+    } catch (err: any) {
+      console.error("[Wakala Face Local Sync] Error:", err);
+      return res.status(500).json({ ok: false, syncedCount: 0, customers: [], error: err?.message });
+    }
+  });
+
+  app.post("/api/wakala/face-tx", async (req, res) => {
+    try {
+      const body = req.body || {};
+      if (!body.txId || !body.customerId) {
+        return res.status(400).json({ ok: false, error: "txId and customerId are required" });
+      }
+      const result = await recordWakalaFaceTxServer(dbAdmin, body);
+      return res.json(result);
+    } catch (err: any) {
+      console.error("[Wakala Face Tx] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhifadhi muamala." });
     }
   });
 

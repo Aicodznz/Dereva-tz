@@ -152,12 +152,19 @@ export default function WakalaDashboard() {
     customersRef.current = customers;
   }, [customers]);
 
-  // Helper to merge real Firestore/localStorage customers ahead of demo fallbacks
+  // Helper to merge real Firestore/cloud customers (face-enrolled first) ahead of demo fallbacks
   const mergeCustomersWithDemo = (realList: RegisteredFaceCustomer[]): SimulatedCustomer[] => {
     const merged: SimulatedCustomer[] = [];
     const seenPhones = new Set<string>();
 
-    realList.forEach(r => {
+    const sortedReal = [...realList].sort((a, b) => {
+      if (a.isRegistered !== b.isRegistered) return a.isRegistered ? -1 : 1;
+      const ta = a.enrolledAt ? Date.parse(a.enrolledAt) || 0 : 0;
+      const tb = b.enrolledAt ? Date.parse(b.enrolledAt) || 0 : 0;
+      return tb - ta;
+    });
+
+    sortedReal.forEach(r => {
       const norm = r.normalizedPhone || normalizeTzPhone(r.phone);
       const key = norm || r.id;
       if (key && !seenPhones.has(key)) {
@@ -192,6 +199,22 @@ export default function WakalaDashboard() {
     });
 
     return merged;
+  };
+
+  const [isSyncingFaces, setIsSyncingFaces] = useState(false);
+  const handleManualCloudFaceSync = async () => {
+    setIsSyncingFaces(true);
+    try {
+      const fresh = await loadRegisteredFaceCustomers();
+      const merged = mergeCustomersWithDemo(fresh);
+      setCustomers(merged);
+      const enrolledCount = merged.filter((c) => c.source !== 'demo' && c.isRegistered).length;
+      toast.success(`Imesawazisha wateja ${enrolledCount} waliosajiliwa uso kutoka mtandaoni.`);
+    } catch {
+      toast.error('Imeshindwa kusawazisha kwa muda huu.');
+    } finally {
+      setIsSyncingFaces(false);
+    }
   };
 
   // Simulated target customer currently at counter in front of camera (Mteja Husika) - starts NULL so no false customer is pre-assumed!
@@ -2554,6 +2577,15 @@ export default function WakalaDashboard() {
                     >
                       Hawana Uso ({customers.filter(c => !c.isRegistered).length})
                     </button>
+                    <button
+                      type="button"
+                      onClick={handleManualCloudFaceSync}
+                      disabled={isSyncingFaces}
+                      className="ml-auto px-2.5 py-1 rounded-lg font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/25 flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isSyncingFaces ? 'animate-spin' : ''}`} />
+                      <span>Sync</span>
+                    </button>
                   </div>
 
                   {/* Customer Cards Grid */}
@@ -2569,6 +2601,7 @@ export default function WakalaDashboard() {
                       })
                       .map((c) => {
                         const isSelected = activeSubject?.id === c.id;
+                        const initials = (c.name || 'M').trim().slice(0, 2).toUpperCase();
                         return (
                           <button
                             key={c.id}
@@ -2580,13 +2613,23 @@ export default function WakalaDashboard() {
                                 : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white hover:bg-white/10'
                             }`}
                           >
-                            <img
-                              src={c.avatar}
-                              alt={c.name}
-                              className={`w-9 h-9 rounded-xl object-cover shrink-0 border ${
+                            <div
+                              className={`relative w-9 h-9 rounded-xl shrink-0 border overflow-hidden bg-gradient-to-br from-cyan-600/40 to-blue-700/40 flex items-center justify-center text-[11px] font-black text-cyan-200 ${
                                 isSelected ? 'border-cyan-400' : 'border-white/10'
                               }`}
-                            />
+                            >
+                              <span>{initials}</span>
+                              {c.avatar && (
+                                <img
+                                  src={c.avatar}
+                                  alt={c.name}
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                  }}
+                                  className="absolute inset-0 w-full h-full object-cover"
+                                />
+                              )}
+                            </div>
                             <div className="overflow-hidden min-w-0">
                               <p className={`text-xs font-bold truncate ${isSelected ? 'text-cyan-300' : 'text-white'}`}>
                                 {c.name.split(' ')[0]} {c.name.split(' ')[1]?.[0] || ''}.
@@ -3637,38 +3680,73 @@ export default function WakalaDashboard() {
                     </button>
                   </div>
 
-                  {/* QUICK DEMO CUSTOMERS SELECTOR */}
-                  <div className="space-y-1.5">
-                    <span className="text-[10px] uppercase font-bold text-neutral-400 tracking-wider">
-                      Wateja wa Mfano (Demo Biometric Profiles):
-                    </span>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {customers.slice(0, 3).map((cust) => (
-                        <button
-                          key={cust.id}
-                          type="button"
-                          onClick={() => {
-                            setDetectionMode('test_profiles');
-                            setActiveSubject(cust);
-                            triggerFaceSearch(cust);
-                          }}
-                          className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
-                            matchedCustomer?.id === cust.id
-                              ? 'bg-cyan-500/20 border-cyan-400 text-white'
-                              : 'bg-white/5 border-white/5 text-neutral-300 hover:bg-white/10'
-                          }`}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <img src={cust.avatar} alt={cust.name} className="w-5 h-5 rounded-full object-cover" />
-                            <span className="text-xs font-bold truncate">{cust.name.split(' ')[0]}</span>
-                          </div>
-                          <p className="text-[9px] font-mono text-cyan-300 mt-0.5 truncate">
-                            TZS {cust.walletBalance.toLocaleString()}
-                          </p>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  {/* SYNCED REGISTERED CUSTOMERS + DEMO SELECTOR */}
+                  {(() => {
+                    const realEnrolled = customers.filter((c) => c.source !== 'demo' && c.isRegistered);
+                    const displayList =
+                      realEnrolled.length > 0 ? realEnrolled.slice(0, 6) : customers.slice(0, 3);
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] uppercase font-bold text-neutral-400 tracking-wider">
+                            {realEnrolled.length > 0
+                              ? `Wateja Waliosajiliwa Uso (${realEnrolled.length} Mfumoni):`
+                              : 'Wateja wa Mfano (Demo Biometric Profiles):'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleManualCloudFaceSync}
+                            disabled={isSyncingFaces}
+                            className="px-2 py-0.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <RefreshCw className={`w-2.5 h-2.5 ${isSyncingFaces ? 'animate-spin' : ''}`} />
+                            <span>{isSyncingFaces ? 'Inasawazisha...' : 'Sync Sasa'}</span>
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {displayList.map((cust) => {
+                            const initials = (cust.name || 'M').trim().slice(0, 2).toUpperCase();
+                            return (
+                              <button
+                                key={cust.id}
+                                type="button"
+                                onClick={() => {
+                                  setDetectionMode('test_profiles');
+                                  setActiveSubject(cust);
+                                  triggerFaceSearch(cust);
+                                }}
+                                className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                  matchedCustomer?.id === cust.id
+                                    ? 'bg-cyan-500/20 border-cyan-400 text-white'
+                                    : 'bg-white/5 border-white/5 text-neutral-300 hover:bg-white/10'
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <div className="relative w-5 h-5 rounded-full overflow-hidden shrink-0 bg-gradient-to-br from-cyan-600/50 to-blue-700/50 flex items-center justify-center text-[8px] font-black text-cyan-100">
+                                    <span>{initials}</span>
+                                    {cust.avatar && (
+                                      <img
+                                        src={cust.avatar}
+                                        alt={cust.name}
+                                        onError={(e) => {
+                                          (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                        }}
+                                        className="absolute inset-0 w-full h-full object-cover"
+                                      />
+                                    )}
+                                  </div>
+                                  <span className="text-xs font-bold truncate">{cust.name.split(' ')[0]}</span>
+                                </div>
+                                <p className="text-[9px] font-mono text-cyan-300 mt-0.5 truncate">
+                                  TZS {cust.walletBalance.toLocaleString()}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 

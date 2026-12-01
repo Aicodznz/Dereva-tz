@@ -10,7 +10,8 @@ import {
   updateDoc,
   where
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, db } from '../firebase';
 import {
   extractFaceBiometrics,
   matchFaceDescriptor,
@@ -72,6 +73,16 @@ const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1534528741775-53994a69
 
 let cachedCustomersPool: RegisteredFaceCustomer[] = [];
 let lastPoolFetchMs = 0;
+let lastLocalSyncSignature = '';
+const inTabListeners = new Set<(customers: RegisteredFaceCustomer[]) => void>();
+
+function notifyInTabListeners(list: RegisteredFaceCustomer[]) {
+  inTabListeners.forEach((cb) => {
+    try {
+      cb(list);
+    } catch {}
+  });
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   return Promise.race([
@@ -198,8 +209,72 @@ export function readLocalRegisteredCustomers(): RegisteredFaceCustomer[] {
   return Array.from(map.values());
 }
 
+async function fetchServerFaceCustomers(): Promise<RegisteredFaceCustomer[]> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch('/api/wakala/face-customers', {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!data?.ok || !Array.isArray(data.customers)) return [];
+    return data.customers.map((c: any) => ({
+      ...c,
+      source: 'firestore' as const
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function backfillUnsyncedLocalCustomers(
+  localCustomers: RegisteredFaceCustomer[],
+  remoteCustomers: RegisteredFaceCustomer[]
+): Promise<RegisteredFaceCustomer[] | null> {
+  const realLocal = localCustomers.filter(
+    (c) => c.isRegistered && c.id && !c.id.startsWith('cust_') && (c.normalizedPhone || c.uid)
+  );
+  if (realLocal.length === 0) return null;
+
+  const remoteByPhone = new Map<string, RegisteredFaceCustomer>();
+  for (const r of remoteCustomers) {
+    if (r.normalizedPhone) remoteByPhone.set(r.normalizedPhone, r);
+    if (r.id) remoteByPhone.set(r.id, r);
+  }
+
+  const missingOrIncomplete = realLocal.filter((loc) => {
+    const match = (loc.normalizedPhone && remoteByPhone.get(loc.normalizedPhone)) || remoteByPhone.get(loc.id);
+    if (!match || !match.isRegistered) return true;
+    const hasLocalDesc = Array.isArray(loc.faceDescriptor) && loc.faceDescriptor.length === 128;
+    const hasRemoteDesc = Array.isArray(match.faceDescriptor) && match.faceDescriptor.length === 128;
+    return hasLocalDesc && !hasRemoteDesc;
+  });
+
+  if (missingOrIncomplete.length === 0) return null;
+  const sig = missingOrIncomplete.map((m) => `${m.normalizedPhone || m.id}:${Boolean(m.faceDescriptor)}`).join('|');
+  if (sig === lastLocalSyncSignature) return null;
+  lastLocalSyncSignature = sig;
+
+  try {
+    const res = await fetch('/api/wakala/face-sync-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ records: missingOrIncomplete })
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (json?.ok && Array.isArray(json.customers)) {
+      return json.customers.map((c: any) => ({ ...c, source: 'firestore' as const }));
+    }
+  } catch {}
+  return null;
+}
+
 /**
- * Load all face-registered & account-holding customers from Firestore `users` merged with localStorage.
+ * Load all face-registered & account-holding customers from Server Admin API + Firestore `users` merged with localStorage.
  */
 export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCustomer[]> {
   const byKey = new Map<string, RegisteredFaceCustomer>();
@@ -215,6 +290,10 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
     byKey.set(key, {
       ...prev,
       ...cust,
+      name:
+        cust.name && cust.name !== 'Mteja wa PapoPay'
+          ? cust.name
+          : prev.name,
       faceDescriptor:
         Array.isArray(cust.faceDescriptor) && cust.faceDescriptor.length === 128
           ? cust.faceDescriptor
@@ -229,31 +308,47 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
       walletBalance:
         cust.source === 'firestore'
           ? cust.walletBalance
+          : prev.source === 'firestore'
+          ? prev.walletBalance
           : Math.max(prev.walletBalance, cust.walletBalance),
+      source: cust.source === 'firestore' || prev.source === 'firestore' ? 'firestore' : cust.source,
       isRegistered: cust.isRegistered || prev.isRegistered,
       hasAccountButNoFace: !(cust.isRegistered || prev.isRegistered)
     });
   };
 
+  const localList = readLocalRegisteredCustomers();
   cachedCustomersPool.forEach(put);
-  readLocalRegisteredCustomers().forEach(put);
+  localList.forEach(put);
+
+  const remoteAcc: RegisteredFaceCustomer[] = [];
 
   try {
-    const faceQ = query(collection(db, 'users'), where('hasFaceEnrolled', '==', true), limit(150));
-    const custQ = query(collection(db, 'users'), where('role', '==', 'customer'), limit(100));
+    const serverPromise = fetchServerFaceCustomers();
+    const clientFirestorePromise = auth.currentUser
+      ? withTimeout(
+          Promise.all([
+            getDocs(query(collection(db, 'users'), where('hasFaceEnrolled', '==', true), limit(200))).catch(() => null),
+            getDocs(query(collection(db, 'users'), where('role', '==', 'customer'), limit(120))).catch(() => null)
+          ]),
+          2200,
+          [null, null]
+        )
+      : Promise.resolve([null, null] as [any, any]);
 
-    const [snap, custSnap] = await withTimeout(
-      Promise.all([getDocs(faceQ).catch(() => null), getDocs(custQ).catch(() => null)]),
-      2200,
-      [null, null]
-    );
+    const [serverCustomers, [snap, custSnap]] = await Promise.all([serverPromise, clientFirestorePromise]);
+
+    for (const sc of serverCustomers) {
+      remoteAcc.push(sc);
+      put(sc);
+    }
 
     if (snap) {
-      snap.forEach((d) => {
+      snap.forEach((d: any) => {
         const data = d.data() as any;
         const phone = data.phone || data.phoneNumber || '';
         const norm = normalizeTzPhone(data.normalizedPhone || phone);
-        put({
+        const entry: RegisteredFaceCustomer = {
           id: d.id,
           uid: d.id,
           name: data.fullName || data.displayName || 'Mteja wa PapoPay',
@@ -272,17 +367,19 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
           dailyLimit: data.faceDailyLimit || 500000,
           enrolledAt: data.faceRegisteredAt,
           source: 'firestore'
-        });
+        };
+        remoteAcc.push(entry);
+        put(entry);
       });
     }
 
     if (custSnap) {
-      custSnap.forEach((d) => {
+      custSnap.forEach((d: any) => {
         const data = d.data() as any;
         const phone = data.phone || data.phoneNumber || '';
         const norm = normalizeTzPhone(data.normalizedPhone || phone);
         if (!phone && !data.fullName && !data.displayName) return;
-        put({
+        const entry: RegisteredFaceCustomer = {
           id: d.id,
           uid: d.id,
           name: data.fullName || data.displayName || 'Mteja wa PapoPay',
@@ -301,16 +398,26 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
           dailyLimit: data.faceDailyLimit || 500000,
           enrolledAt: data.faceRegisteredAt,
           source: 'firestore'
-        });
+        };
+        remoteAcc.push(entry);
+        put(entry);
       });
     }
+
+    // Automatically push any localStorage-only enrolled faces (from Phone/prior offline sessions) up to Firestore!
+    if (localList.length > 0) {
+      const syncedRemote = await backfillUnsyncedLocalCustomers(localList, remoteAcc);
+      if (syncedRemote) {
+        syncedRemote.forEach(put);
+      }
+    }
   } catch (err) {
-    console.warn('[FaceRegistry] Firestore read warning (using local cache):', err);
+    console.warn('[FaceRegistry] Cloud sync warning (using local cache):', err);
   }
 
   const needsHydration = Date.now() - lastPoolFetchMs > 12000;
   const resultList = needsHydration
-    ? await withTimeout(hydrateMissingDescriptors(Array.from(byKey.values())), 2000, Array.from(byKey.values()))
+    ? await withTimeout(hydrateMissingDescriptors(Array.from(byKey.values())), 2200, Array.from(byKey.values()))
     : Array.from(byKey.values());
   cachedCustomersPool = resultList;
   lastPoolFetchMs = Date.now();
@@ -318,31 +425,71 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
 }
 
 /**
- * Subscribe in real time to Firestore enrolled users so Wakala terminals stay synced across tabs/devices.
+ * Subscribe in real time to Firestore + Cloud API enrolled users so Phone & Desktop Wakala terminals stay synced.
  */
 export function subscribeEnrolledFaceCustomers(
   onUpdate: (customers: RegisteredFaceCustomer[]) => void
 ): () => void {
   let active = true;
-  loadRegisteredFaceCustomers().then((initial) => {
-    if (active) onUpdate(initial);
+  let unsubSnapshot: (() => void) | null = null;
+
+  const refresh = async () => {
+    const merged = await loadRegisteredFaceCustomers();
+    if (active) onUpdate(merged);
+  };
+
+  inTabListeners.add(onUpdate);
+  refresh();
+
+  const attachSnapshot = () => {
+    if (unsubSnapshot) {
+      unsubSnapshot();
+      unsubSnapshot = null;
+    }
+    if (!auth.currentUser) return;
+    const q = query(collection(db, 'users'), where('hasFaceEnrolled', '==', true), limit(200));
+    unsubSnapshot = onSnapshot(
+      q,
+      () => {
+        refresh();
+      },
+      (err) => {
+        console.warn('[FaceRegistry] Live snapshot warning:', err);
+      }
+    );
+  };
+
+  const unsubAuth = onAuthStateChanged(auth, () => {
+    attachSnapshot();
+    refresh();
   });
 
-  const q = query(collection(db, 'users'), where('hasFaceEnrolled', '==', true), limit(150));
-  const unsub = onSnapshot(
-    q,
-    async () => {
-      const merged = await loadRegisteredFaceCustomers();
-      if (active) onUpdate(merged);
-    },
-    (err) => {
-      console.warn('[FaceRegistry] Live snapshot warning:', err);
+  const handleFocus = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    refresh();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleFocus);
+  }
+
+  // Keep Desktop/Mobile in sync every 12s even when logged in without Firebase Auth (Demo/PIN Wakala session)
+  const pollTimer = setInterval(() => {
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      refresh();
     }
-  );
+  }, 12000);
 
   return () => {
     active = false;
-    unsub();
+    inTabListeners.delete(onUpdate);
+    if (unsubSnapshot) unsubSnapshot();
+    unsubAuth();
+    clearInterval(pollTimer);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleFocus);
+    }
   };
 }
 
@@ -424,67 +571,90 @@ export async function saveEnrolledFaceCustomer(
     source: 'firestore'
   };
 
+  let persistedCustomer: RegisteredFaceCustomer | null = null;
   try {
-    const userRef = doc(db, 'users', docId);
-    const firestorePayload: any = {
-      uid: docId,
-      fullName: cleanName,
-      displayName: cleanName,
-      phone: cleanPhone,
-      phoneNumber: cleanPhone,
-      normalizedPhone: normPhone,
-      hasFaceEnrolled: true,
-      facePhotoUrl: input.photoUrl,
-      faceEmbeddingId: input.embeddingId,
-      faceDescriptor: input.faceDescriptor,
-      faceDailyLimit: input.dailyLimit || 500000,
-      faceRegisteredAt: nowIso,
-      pin: finalPin,
-      walletBalance: finalBalance,
-      updatedAt: serverTimestamp()
-    };
-    if (cleanTemplates) firestorePayload.faceTemplates = cleanTemplates;
-    if (input.biometricProfile) firestorePayload.biometricProfile = input.biometricProfile;
-    if (input.nidaNumber) firestorePayload.nidaNumber = input.nidaNumber;
-    if (!input.uid) {
-      firestorePayload.role = 'customer';
-      firestorePayload.createdAt = serverTimestamp();
+    const serverRes = await fetch('/api/wakala/face-enroll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...input,
+        uid: docId,
+        walletBalance: finalBalance,
+        pin: finalPin,
+        enrolledAt: nowIso
+      })
+    });
+    if (serverRes.ok) {
+      const json = await serverRes.json();
+      if (json?.ok && json.customer) {
+        persistedCustomer = { ...json.customer, source: 'firestore' };
+        docId = persistedCustomer.id || docId;
+      }
     }
-    await setDoc(userRef, firestorePayload, { merge: true });
   } catch (err) {
-    console.error('[FaceRegistry] Failed persisting enrolled face to Firestore:', err);
+    console.warn('[FaceRegistry] Server API enroll fallback:', err);
   }
+
+  // Mirror direct Firestore write only when the current Firebase Auth user owns this docId
+  if (!persistedCustomer && auth.currentUser && auth.currentUser.uid === docId) {
+    try {
+      const userRef = doc(db, 'users', docId);
+      const firestorePayload: any = {
+        uid: docId,
+        fullName: cleanName,
+        displayName: cleanName,
+        phone: cleanPhone,
+        phoneNumber: cleanPhone,
+        normalizedPhone: normPhone,
+        hasFaceEnrolled: true,
+        facePhotoUrl: input.photoUrl,
+        faceEmbeddingId: input.embeddingId,
+        faceDescriptor: input.faceDescriptor,
+        faceDailyLimit: input.dailyLimit || 500000,
+        faceRegisteredAt: nowIso,
+        updatedAt: serverTimestamp()
+      };
+      if (cleanTemplates) firestorePayload.faceTemplates = cleanTemplates;
+      if (input.biometricProfile) firestorePayload.biometricProfile = input.biometricProfile;
+      if (input.nidaNumber) firestorePayload.nidaNumber = input.nidaNumber;
+      await setDoc(userRef, firestorePayload, { merge: true });
+    } catch (err) {
+      console.warn('[FaceRegistry] Client Firestore mirror warning:', err);
+    }
+  }
+
+  const finalRecord: RegisteredFaceCustomer = persistedCustomer || record;
 
   try {
     const localRecord = {
-      id: docId,
-      uid: docId,
+      id: finalRecord.id,
+      uid: finalRecord.uid || finalRecord.id,
       isEnrolled: true,
-      name: cleanName,
-      phone: cleanPhone,
-      normalizedPhone: normPhone,
-      embeddingId: input.embeddingId,
-      faceDescriptor: input.faceDescriptor,
-      faceTemplates: cleanTemplates,
-      biometricProfile: input.biometricProfile,
-      photoUrl: input.photoUrl,
-      walletBalance: finalBalance,
-      dailyLimit: input.dailyLimit || 500000,
-      nidaNumber: input.nidaNumber,
-      pin: finalPin,
-      enrolledAt: nowIso
+      name: finalRecord.name,
+      phone: finalRecord.phone,
+      normalizedPhone: finalRecord.normalizedPhone,
+      embeddingId: finalRecord.faceEmbeddingId,
+      faceDescriptor: finalRecord.faceDescriptor,
+      faceTemplates: finalRecord.faceTemplates,
+      biometricProfile: finalRecord.biometricProfile,
+      photoUrl: finalRecord.photoUrl,
+      walletBalance: finalRecord.walletBalance,
+      dailyLimit: finalRecord.dailyLimit || 500000,
+      nidaNumber: finalRecord.nidaNumber,
+      pin: finalRecord.pin || finalPin,
+      enrolledAt: finalRecord.enrolledAt || nowIso
     };
 
     const existingList = safeParseArray(localStorage.getItem(LOCAL_FACES_KEY));
     const filteredList = existingList.filter(
-      (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) !== normPhone && f.uid !== docId
+      (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) !== normPhone && f.uid !== finalRecord.id
     );
     filteredList.unshift(localRecord);
     localStorage.setItem(LOCAL_FACES_KEY, JSON.stringify(filteredList));
 
     const existingReg = safeParseArray(localStorage.getItem(LOCAL_REGISTRY_KEY));
     const filteredReg = existingReg.filter(
-      (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) !== normPhone && f.uid !== docId
+      (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) !== normPhone && f.uid !== finalRecord.id
     );
     filteredReg.unshift(localRecord);
     localStorage.setItem(LOCAL_REGISTRY_KEY, JSON.stringify(filteredReg));
@@ -494,7 +664,15 @@ export async function saveEnrolledFaceCustomer(
     }
   } catch {}
 
-  return record;
+  cachedCustomersPool = [
+    finalRecord,
+    ...cachedCustomersPool.filter(
+      (c) => (normPhone && c.normalizedPhone !== normPhone) && c.id !== finalRecord.id
+    )
+  ];
+  notifyInTabListeners(cachedCustomersPool);
+
+  return finalRecord;
 }
 
 /**
@@ -633,34 +811,62 @@ export async function recordWakalaFaceTransaction(params: {
     params;
   const normPhone = customer.normalizedPhone || normalizeTzPhone(customer.phone);
 
+  let serverTxOk = false;
   try {
-    if (customer.id && !customer.id.startsWith('cust_unreg_') && customer.source !== 'demo') {
-      await updateDoc(doc(db, 'users', customer.id), {
-        walletBalance: newBalance,
-        updatedAt: serverTimestamp()
-      });
-    }
-    await setDoc(doc(db, 'payments', txId), {
-      txId,
-      customerId: customer.id,
-      customerName: customer.name,
-      customerPhone: customer.phone,
-      normalizedPhone: normPhone,
-      operation: type,
-      typeLabel,
-      amount,
-      commission,
-      balanceAfter: newBalance,
-      wakalaId,
-      wakalaName,
-      securityMethod,
-      faceConfidence: faceConfidence || null,
-      extraNote: extraNote || null,
-      status: 'completed',
-      createdAt: serverTimestamp()
+    const txRes = await fetch('/api/wakala/face-tx', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerId: customer.id,
+        customerName: customer.name,
+        customerPhone: customer.phone,
+        normalizedPhone: normPhone,
+        txId,
+        type,
+        typeLabel,
+        amount,
+        commission,
+        newBalance,
+        wakalaId,
+        wakalaName,
+        securityMethod,
+        faceConfidence,
+        extraNote
+      })
     });
-  } catch (err) {
-    console.warn('[FaceRegistry] Firestore transaction persistence warning:', err);
+    serverTxOk = txRes.ok;
+  } catch {}
+
+  if (!serverTxOk && auth.currentUser) {
+    try {
+      if (customer.id && !customer.id.startsWith('cust_unreg_') && customer.source !== 'demo') {
+        await updateDoc(doc(db, 'users', customer.id), {
+          walletBalance: newBalance,
+          updatedAt: serverTimestamp()
+        });
+      }
+      await setDoc(doc(db, 'payments', txId), {
+        txId,
+        customerId: customer.id,
+        customerName: customer.name,
+        customerPhone: customer.phone,
+        normalizedPhone: normPhone,
+        operation: type,
+        typeLabel,
+        amount,
+        commission,
+        balanceAfter: newBalance,
+        wakalaId,
+        wakalaName,
+        securityMethod,
+        faceConfidence: faceConfidence || null,
+        extraNote: extraNote || null,
+        status: 'completed',
+        createdAt: serverTimestamp()
+      });
+    } catch (err) {
+      console.warn('[FaceRegistry] Firestore transaction persistence warning:', err);
+    }
   }
 
   try {
