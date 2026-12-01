@@ -44,18 +44,29 @@ import {
 import { toast } from 'sonner';
 import { db } from '../../firebase';
 import {
+  DALADALA_CORRIDORS_GEOJSON,
+  DALADALA_STOPS_GEOJSON,
   GEOLIBRE_BASEMAPS,
   GeoLibreBasemapId,
   MAPBOX_STYLE_URLS,
   attachOffline3DFallback,
   buildCircleGeoJsonPolygon,
+  buildSpatialDemandLayersData,
+  evaluateVendorOpenStatus,
   getMapboxToken,
   normalizeLatLngList,
   resolveBasemapStyleSync,
   resolveMapboxAccessToken,
   stripMapWatermarks,
 } from '../../lib/geoLibreEngine';
-import { GeoLibreBasemapPillBar } from '../map/GeoLibreControls';
+import {
+  OPTICS_MODES,
+  PapoEyeCameraReadout,
+  PapoEyeCommandHUD,
+  PapoEyeOpticsMode,
+  PapoEyeSosItem,
+  TanzaniaFlyHub,
+} from './PapoEyeCommandHUD';
 import { logUserActivity } from '../../utils/userActivityTracker';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -199,18 +210,39 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
   const [inspectorTab, setInspectorTab] = useState<'user' | 'global'>('user');
   const [activityFilter, setActivityFilter] = useState<'all' | 'auth' | 'navigation' | 'commerce' | 'admin'>('all');
 
-  // Map state
+  // Map & PapoEye 3D Command Center state
   const mapboxToken = useMemo(() => getMapboxToken(), []);
   const useMapbox = Boolean(mapboxToken);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<mapboxgl.Map | null>(null);
   const markersRef = useRef<Map<string, mapboxgl.Marker>>(new Map());
   const rideMarkersRef = useRef<mapboxgl.Marker[]>([]);
+  const vendorMarkersRef = useRef<mapboxgl.Marker[]>([]);
+  const orbitFrameRef = useRef<number | null>(null);
+
   const [basemap, setBasemap] = useState<GeoLibreBasemapId>('street_3d');
+  const [opticsMode, setOpticsMode] = useState<PapoEyeOpticsMode>('standard');
+  const [is3DView, setIs3DView] = useState(true);
+  const [isOrbiting, setIsOrbiting] = useState(false);
+  const [isMapExpanded, setIsMapExpanded] = useState(false);
   const [mapReady, setMapReady] = useState(false);
+
   const [showGeofences, setShowGeofences] = useState(true);
   const [showRidesLayer, setShowRidesLayer] = useState(true);
   const [showOfflinePins, setShowOfflinePins] = useState(false);
+  const [showDemandHeat, setShowDemandHeat] = useState(false);
+  const [showVendorsLayer, setShowVendorsLayer] = useState(false);
+  const [showBrtLayer, setShowBrtLayer] = useState(false);
+  const [show3DBuildings, setShow3DBuildings] = useState(true);
+
+  const [cameraReadout, setCameraReadout] = useState<PapoEyeCameraReadout>({
+    lat: -6.7924,
+    lng: 39.2083,
+    zoom: 11.6,
+    pitch: 48,
+    bearing: -10,
+  });
+  const [metaSosAlerts, setMetaSosAlerts] = useState<any[]>([]);
 
   // Remote control inputs
   const [alertMessage, setAlertMessage] = useState('');
@@ -223,6 +255,29 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 20000);
     return () => window.clearInterval(id);
+  }, []);
+
+  // Poll open SOS alerts from backend dispatch endpoint cleanly
+  useEffect(() => {
+    let active = true;
+    const fetchSos = async () => {
+      try {
+        const res = await fetch('/api/meta/sos-alerts');
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (active && Array.isArray(data?.alerts)) {
+          setMetaSosAlerts(data.alerts.filter((a: any) => a?.status === 'open'));
+        }
+      } catch {
+        // Ignore network/offline errors cleanly
+      }
+    };
+    fetchSos();
+    const timer = window.setInterval(fetchSos, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   // Sync external initial selection from AdminDashboard Users tab
@@ -571,7 +626,53 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
       .sort((a, b) => (b.timeMs || 0) - (a.timeMs || 0));
   }, [selectedUser, selectedUserLogs, orders, activeRides, activityFilter]);
 
-  // Initialize Mapbox GL Live Map
+  // Combine real active SOS-flagged rides & Meta WhatsApp SOS alerts for Command Dispatch
+  const sosItems = useMemo<PapoEyeSosItem[]>(() => {
+    const items: PapoEyeSosItem[] = [];
+
+    activeRides.forEach((ride) => {
+      const isSos =
+        ride?.sosTriggered === true ||
+        String(ride?.status || '').toLowerCase() === 'sos' ||
+        Boolean(ride?.emergencyReportedAt);
+      if (!isSos) return;
+      const driverRow = mergedUsers.find(
+        (u) => u.uid === ride.driverId || u.uid === ride.riderId
+      );
+      const lat = Number(driverRow?.lat ?? ride?.driverLocation?.lat ?? ride?.pickup?.lat);
+      const lng = Number(driverRow?.lng ?? ride?.driverLocation?.lng ?? ride?.pickup?.lng);
+      items.push({
+        id: `ride-sos-${ride.id}`,
+        title: `SOS Safari: ${ride.customerName || ride.driverName || ride.bookingCode || 'Dharura'}`,
+        subtitle: ride.destinationAddress || ride.pickupName || 'Dharura ya barabarani',
+        lat: Number.isFinite(lat) ? lat : null,
+        lng: Number.isFinite(lng) ? lng : null,
+        severity: 'high',
+        uid: ride.driverId || ride.customerId,
+      });
+    });
+
+    metaSosAlerts.forEach((alert) => {
+      const driverRow = mergedUsers.find(
+        (u) =>
+          (alert.driverPhone && u.phone && u.phone.includes(String(alert.driverPhone).slice(-6))) ||
+          (alert.customerPhone && u.phone && u.phone.includes(String(alert.customerPhone).slice(-6)))
+      );
+      items.push({
+        id: `meta-sos-${alert.id}`,
+        title: `SOS ${alert.customerName || alert.bookingCode || 'Mteja'}`,
+        subtitle: `${alert.pickupName || ''} -> ${alert.destinationName || ''}`.trim() || 'WhatsApp SOS',
+        lat: driverRow?.lat ?? null,
+        lng: driverRow?.lng ?? null,
+        severity: alert.severity || 'high',
+        uid: driverRow?.uid,
+      });
+    });
+
+    return items;
+  }, [activeRides, metaSosAlerts, mergedUsers]);
+
+  // Initialize Mapbox GL PapoEye 3D Map
   useEffect(() => {
     if (!mapContainerRef.current) return;
     const accessToken = resolveMapboxAccessToken(mapboxToken);
@@ -583,34 +684,107 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
       style: resolveBasemapStyleSync(basemap, useMapbox) as any,
       center: [39.2083, -6.7924],
       zoom: 11.6,
+      pitch: 48,
+      bearing: -10,
+      antialias: true,
       attributionControl: false,
     });
-    map.addControl(new mapboxgl.NavigationControl({ showCompass: true }), 'bottom-right');
+    map.addControl(new mapboxgl.NavigationControl({ showCompass: true, visualizePitch: true }), 'bottom-right');
     mapRef.current = map;
     stripMapWatermarks(map);
     const detachOffline = attachOffline3DFallback(map, () => prevBasemapRef.current);
 
+    let camRaf = 0;
+    const syncCamera = () => {
+      if (camRaf) return;
+      camRaf = window.requestAnimationFrame(() => {
+        camRaf = 0;
+        if (!mapRef.current) return;
+        const c = mapRef.current.getCenter();
+        setCameraReadout({
+          lat: c.lat,
+          lng: c.lng,
+          zoom: mapRef.current.getZoom(),
+          pitch: mapRef.current.getPitch(),
+          bearing: mapRef.current.getBearing(),
+        });
+      });
+    };
+
+    const stopOrbitOnInteract = () => {
+      setIsOrbiting(false);
+    };
+
     map.on('load', () => {
       stripMapWatermarks(map);
       setMapReady(true);
+      syncCamera();
     });
     map.on('style.load', () => {
       stripMapWatermarks(map);
       setMapReady(true);
     });
+    map.on('move', syncCamera);
+    map.on('dragstart', stopOrbitOnInteract);
+    map.on('wheel', stopOrbitOnInteract);
+    map.on('touchstart', stopOrbitOnInteract);
 
     return () => {
+      if (camRaf) window.cancelAnimationFrame(camRaf);
+      if (orbitFrameRef.current) window.cancelAnimationFrame(orbitFrameRef.current);
       detachOffline();
       markersRef.current.forEach((m) => m.remove());
       markersRef.current.clear();
       rideMarkersRef.current.forEach((m) => m.remove());
       rideMarkersRef.current = [];
+      vendorMarkersRef.current.forEach((m) => m.remove());
+      vendorMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
       setMapReady(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Trigger map resize cleanly when theater expansion changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const t = window.setTimeout(() => {
+      try {
+        map.resize();
+      } catch {}
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [isMapExpanded]);
+
+  // Smooth 360 Auto-Orbit camera loop when enabled
+  useEffect(() => {
+    if (!isOrbiting) {
+      if (orbitFrameRef.current) {
+        window.cancelAnimationFrame(orbitFrameRef.current);
+        orbitFrameRef.current = null;
+      }
+      return;
+    }
+    let lastTime = performance.now();
+    const tick = (now: number) => {
+      const map = mapRef.current;
+      if (!map) return;
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      const nextBearing = (map.getBearing() + dt * 10) % 360;
+      map.setBearing(nextBearing);
+      orbitFrameRef.current = window.requestAnimationFrame(tick);
+    };
+    orbitFrameRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (orbitFrameRef.current) {
+        window.cancelAnimationFrame(orbitFrameRef.current);
+        orbitFrameRef.current = null;
+      }
+    };
+  }, [isOrbiting]);
 
   // Swap basemap when user clicks GeoLibreBasemapPillBar
   const prevBasemapRef = useRef<GeoLibreBasemapId>(basemap);
@@ -622,12 +796,102 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
     map.setStyle(resolveBasemapStyleSync(basemap, useMapbox) as any);
   }, [basemap, useMapbox]);
 
-  // Render Geofence Polygons/Circles + Selected User Trail on Mapbox
+  // Render Geofence Polygons, User Trail, 3D Buildings, Demand Heatmap, BRT Corridors & Active Ride Routes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady || !map.isStyleLoaded()) return;
 
-    // 1. Geofence GeoJSON
+    // 1. 3D Buildings Extrusion on Vector Styles (Mapbox composite or OpenFreeMap openmaptiles)
+    try {
+      const style = map.getStyle();
+      const sources = style?.sources || {};
+      const styleLayers = style?.layers || [];
+      const labelLayerId = styleLayers.find(
+        (l: any) => l.type === 'symbol' && l.layout?.['text-field']
+      )?.id;
+      const wantBuildings = is3DView && show3DBuildings && basemap !== 'satellite';
+
+      if ('composite' in sources) {
+        if (wantBuildings) {
+          if (!map.getLayer('papoeye-3d-buildings')) {
+            map.addLayer(
+              {
+                id: 'papoeye-3d-buildings',
+                source: 'composite',
+                'source-layer': 'building',
+                filter: ['==', 'extrude', 'true'],
+                type: 'fill-extrusion',
+                minzoom: 13.5,
+                paint: {
+                  'fill-extrusion-color': basemap === 'night' ? '#334155' : '#CBD5E1',
+                  'fill-extrusion-height': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    13.5,
+                    0,
+                    14.5,
+                    ['get', 'height'],
+                  ],
+                  'fill-extrusion-base': [
+                    'interpolate',
+                    ['linear'],
+                    ['zoom'],
+                    13.5,
+                    0,
+                    14.5,
+                    ['get', 'min_height'],
+                  ],
+                  'fill-extrusion-opacity': 0.7,
+                },
+              },
+              labelLayerId
+            );
+          } else {
+            map.setLayoutProperty('papoeye-3d-buildings', 'visibility', 'visible');
+          }
+        } else if (map.getLayer('papoeye-3d-buildings')) {
+          map.setLayoutProperty('papoeye-3d-buildings', 'visibility', 'none');
+        }
+      } else if ('openmaptiles' in sources) {
+        if (wantBuildings) {
+          if (!map.getLayer('papoeye-3d-buildings')) {
+            map.addLayer(
+              {
+                id: 'papoeye-3d-buildings',
+                source: 'openmaptiles',
+                'source-layer': 'building',
+                type: 'fill-extrusion',
+                minzoom: 13.2,
+                paint: {
+                  'fill-extrusion-color': [
+                    'interpolate',
+                    ['linear'],
+                    ['coalesce', ['get', 'render_height'], 12],
+                    0,
+                    basemap === 'night' ? '#334155' : '#CBD5E1',
+                    45,
+                    basemap === 'night' ? '#475569' : '#94A3B8',
+                    95,
+                    basemap === 'night' ? '#64748B' : '#64748B',
+                  ],
+                  'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
+                  'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+                  'fill-extrusion-opacity': 0.72,
+                },
+              },
+              labelLayerId
+            );
+          } else {
+            map.setLayoutProperty('papoeye-3d-buildings', 'visibility', 'visible');
+          }
+        } else if (map.getLayer('papoeye-3d-buildings')) {
+          map.setLayoutProperty('papoeye-3d-buildings', 'visibility', 'none');
+        }
+      }
+    } catch {}
+
+    // 2. Geofence GeoJSON
     const gfFeatures: GeoJSON.Feature[] = [];
     if (showGeofences) {
       Object.entries(pricingRules || {}).forEach(([cityKey, c]: [string, any]) => {
@@ -676,7 +940,156 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
       }
     } catch {}
 
-    // 2. Selected user movement trail LineString
+    // 3. Demand Heatmap (real orders, active rides & online users GPS)
+    try {
+      const heatData = showDemandHeat
+        ? buildSpatialDemandLayersData({ orders, rides: activeRides }).heatPoints
+        : ({ type: 'FeatureCollection', features: [] } as GeoJSON.FeatureCollection);
+
+      if (showDemandHeat) {
+        mergedUsers.forEach((u) => {
+          if (u.isOnline && u.hasGps) {
+            heatData.features.push({
+              type: 'Feature',
+              properties: { weight: u.role === 'rider' ? 0.9 : 0.65 },
+              geometry: { type: 'Point', coordinates: [u.lng!, u.lat!] },
+            });
+          }
+        });
+      }
+
+      if (!map.getSource('papoeye-demand-heat')) {
+        map.addSource('papoeye-demand-heat', { type: 'geojson', data: heatData });
+        map.addLayer({
+          id: 'papoeye-demand-heat-layer',
+          type: 'heatmap',
+          source: 'papoeye-demand-heat',
+          maxzoom: 16,
+          paint: {
+            'heatmap-weight': ['coalesce', ['get', 'weight'], 0.8],
+            'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 8, 0.7, 14, 1.8],
+            'heatmap-color': [
+              'interpolate',
+              ['linear'],
+              ['heatmap-density'],
+              0,
+              'rgba(33,102,172,0)',
+              0.25,
+              'rgba(56,189,248,0.55)',
+              0.5,
+              'rgba(250,204,21,0.75)',
+              0.75,
+              'rgba(249,115,22,0.88)',
+              1,
+              'rgba(220,38,38,0.95)',
+            ],
+            'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 9, 18, 14, 34],
+            'heatmap-opacity': 0.82,
+          },
+        });
+      } else {
+        (map.getSource('papoeye-demand-heat') as mapboxgl.GeoJSONSource).setData(heatData);
+      }
+    } catch {}
+
+    // 4. BRT / Daladala Transit Corridors & Hubs
+    try {
+      const brtLines: GeoJSON.FeatureCollection = showBrtLayer
+        ? DALADALA_CORRIDORS_GEOJSON
+        : { type: 'FeatureCollection', features: [] };
+      const brtStops: GeoJSON.FeatureCollection = showBrtLayer
+        ? DALADALA_STOPS_GEOJSON
+        : { type: 'FeatureCollection', features: [] };
+
+      if (!map.getSource('papoeye-brt-corridors')) {
+        map.addSource('papoeye-brt-corridors', { type: 'geojson', data: brtLines });
+        map.addLayer({
+          id: 'papoeye-brt-corridors-line',
+          type: 'line',
+          source: 'papoeye-brt-corridors',
+          paint: {
+            'line-color': ['coalesce', ['get', 'color'], '#06B6D4'],
+            'line-width': 3.2,
+            'line-opacity': 0.85,
+          },
+        });
+      } else {
+        (map.getSource('papoeye-brt-corridors') as mapboxgl.GeoJSONSource).setData(brtLines);
+      }
+
+      if (!map.getSource('papoeye-brt-stops')) {
+        map.addSource('papoeye-brt-stops', { type: 'geojson', data: brtStops });
+        map.addLayer({
+          id: 'papoeye-brt-stops-circle',
+          type: 'circle',
+          source: 'papoeye-brt-stops',
+          paint: {
+            'circle-radius': 5.5,
+            'circle-color': '#06B6D4',
+            'circle-stroke-width': 2,
+            'circle-stroke-color': '#ffffff',
+          },
+        });
+      } else {
+        (map.getSource('papoeye-brt-stops') as mapboxgl.GeoJSONSource).setData(brtStops);
+      }
+    } catch {}
+
+    // 5. Active Rides Route Lines (Pickup -> Dropoff)
+    try {
+      const rideRouteFeatures: GeoJSON.Feature[] = [];
+      if (showRidesLayer) {
+        activeRides.forEach((ride) => {
+          const pLat = Number(ride?.pickup?.lat);
+          const pLng = Number(ride?.pickup?.lng);
+          const dLat = Number(ride?.dropoff?.lat ?? ride?.destination?.lat);
+          const dLng = Number(ride?.dropoff?.lng ?? ride?.destination?.lng);
+          if (
+            Number.isFinite(pLat) &&
+            Number.isFinite(pLng) &&
+            Number.isFinite(dLat) &&
+            Number.isFinite(dLng)
+          ) {
+            rideRouteFeatures.push({
+              type: 'Feature',
+              properties: {
+                id: ride.id,
+                sos: ride.sosTriggered || ride.status === 'sos' ? 1 : 0,
+              },
+              geometry: {
+                type: 'LineString',
+                coordinates: [
+                  [pLng, pLat],
+                  [dLng, dLat],
+                ],
+              },
+            });
+          }
+        });
+      }
+      const rideRoutesFc: GeoJSON.FeatureCollection = {
+        type: 'FeatureCollection',
+        features: rideRouteFeatures,
+      };
+      if (!map.getSource('papoeye-ride-routes')) {
+        map.addSource('papoeye-ride-routes', { type: 'geojson', data: rideRoutesFc });
+        map.addLayer({
+          id: 'papoeye-ride-routes-line',
+          type: 'line',
+          source: 'papoeye-ride-routes',
+          paint: {
+            'line-color': ['case', ['==', ['get', 'sos'], 1], '#EF4444', '#3B82F6'],
+            'line-width': 3,
+            'line-dasharray': [2, 1.5],
+            'line-opacity': 0.9,
+          },
+        });
+      } else {
+        (map.getSource('papoeye-ride-routes') as mapboxgl.GeoJSONSource).setData(rideRoutesFc);
+      }
+    } catch {}
+
+    // 6. Selected user movement trail LineString
     const trailCoords =
       selectedUser && selectedUser.locationTrail.length >= 2
         ? selectedUser.locationTrail.map((pt) => [pt.lng, pt.lat])
@@ -713,9 +1126,23 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
         (map.getSource('selected-user-trail') as mapboxgl.GeoJSONSource).setData(trailGeoJson);
       }
     } catch {}
-  }, [mapReady, showGeofences, pricingRules, selectedUser]);
+  }, [
+    mapReady,
+    basemap,
+    is3DView,
+    show3DBuildings,
+    showGeofences,
+    showDemandHeat,
+    showBrtLayer,
+    showRidesLayer,
+    pricingRules,
+    selectedUser,
+    orders,
+    activeRides,
+    mergedUsers,
+  ]);
 
-  // Render Live User Markers + Active Rides Markers cleanly
+  // Render Live User Markers, Active Rides Markers & Vendor Markers cleanly
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -724,6 +1151,8 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
     markersRef.current.clear();
     rideMarkersRef.current.forEach((m) => m.remove());
     rideMarkersRef.current = [];
+    vendorMarkersRef.current.forEach((m) => m.remove());
+    vendorMarkersRef.current = [];
 
     const usersToPlot = mergedUsers.filter((u) => {
       if (!u.hasGps) return false;
@@ -743,7 +1172,7 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
         <div style="position:relative;display:flex;flex-direction:column;align-items:center;">
           ${
             u.isOnline
-              ? `<span style="position:absolute;inset:-4px;border-radius:9999px;background:${pinColor};opacity:0.35;animation:ping 1.8s cubic-bezier(0,0,0.2,1) infinite;"></span>`
+              ? `<span style="position:absolute;inset:-4px;border-radius:9999px;background:${pinColor};opacity:0.28;"></span>`
               : ''
           }
           <div style="
@@ -825,12 +1254,17 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
         const lng = Number(ride?.pickup?.lng);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
 
+        const isSos = ride?.sosTriggered === true || String(ride?.status || '').toLowerCase() === 'sos';
         const el = document.createElement('div');
-        el.innerHTML = `<div style="width:14px;height:14px;border-radius:4px;background:#2563EB;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.4);" title="Safari Hai"></div>`;
+        el.innerHTML = `<div style="width:14px;height:14px;border-radius:4px;background:${
+          isSos ? '#DC2626' : '#2563EB'
+        };border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.4);" title="Safari Hai"></div>`;
         const popup = new mapboxgl.Popup({ offset: 12 }).setHTML(
-          `<div style="font-size:11px;font-family:system-ui,sans-serif;"><b>Safari Hai (${escapeHtml(
-            String(ride.status || 'active').toUpperCase()
-          )})</b><br/>${escapeHtml(ride.destinationAddress || '')}</div>`
+          `<div style="font-size:11px;font-family:system-ui,sans-serif;"><b>${
+            isSos ? 'SOS SAFARI' : 'Safari Hai'
+          } (${escapeHtml(String(ride.status || 'active').toUpperCase())})</b><br/>${escapeHtml(
+            ride.destinationAddress || ''
+          )}</div>`
         );
         const rm = new mapboxgl.Marker({ element: el })
           .setLngLat([lng, lat])
@@ -839,13 +1273,91 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
         rideMarkersRef.current.push(rm);
       });
     }
-  }, [mergedUsers, selectedUid, showOfflinePins, showRidesLayer, activeRides]);
+
+    if (showVendorsLayer) {
+      vendors.forEach((v) => {
+        const lat = Number(v?.location?.lat);
+        const lng = Number(v?.location?.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return;
+        const st = evaluateVendorOpenStatus(v.operatingHours, v.hotelStatus);
+        const el = document.createElement('div');
+        el.innerHTML = `<div style="width:13px;height:13px;border-radius:999px;background:${
+          st.isOpen ? '#8B5CF6' : '#64748B'
+        };border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);" title="${escapeHtml(
+          v.businessName || 'Duka'
+        )}"></div>`;
+        const popup = new mapboxgl.Popup({ offset: 12 }).setHTML(
+          `<div style="font-size:11px;font-family:system-ui,sans-serif;"><b>${escapeHtml(
+            v.businessName || v.name || 'Duka'
+          )}</b><br/><span style="color:${st.isOpen ? '#059669' : '#DC2626'};font-weight:700;">${escapeHtml(
+            st.label
+          )}</span> • ${escapeHtml(String(v.category || 'huduma'))}</div>`
+        );
+        const vm = new mapboxgl.Marker({ element: el })
+          .setLngLat([lng, lat])
+          .setPopup(popup)
+          .addTo(map);
+        vendorMarkersRef.current.push(vm);
+      });
+    }
+  }, [mergedUsers, selectedUid, showOfflinePins, showRidesLayer, activeRides, showVendorsLayer, vendors]);
+
+  const toggle3DView = () => {
+    const map = mapRef.current;
+    const next = !is3DView;
+    setIs3DView(next);
+    if (map) {
+      map.easeTo({
+        pitch: next ? 56 : 0,
+        bearing: next ? (map.getBearing() || -12) : 0,
+        duration: 650,
+      });
+    }
+  };
+
+  const flyToHub = (hub: TanzaniaFlyHub) => {
+    const map = mapRef.current;
+    if (!map) return;
+    setIsOrbiting(false);
+    map.flyTo({
+      center: [hub.lng, hub.lat],
+      zoom: hub.zoom,
+      pitch: is3DView ? (hub.pitch ?? 56) : 0,
+      bearing: is3DView ? (hub.bearing ?? 0) : 0,
+      duration: 1100,
+    });
+  };
+
+  const flyToSos = (sos: PapoEyeSosItem) => {
+    if (sos.uid) {
+      setSelectedUid(sos.uid);
+      setInspectorTab('user');
+    }
+    const map = mapRef.current;
+    if (sos.lat !== null && sos.lng !== null && map) {
+      setIsOrbiting(false);
+      map.flyTo({
+        center: [sos.lng, sos.lat],
+        zoom: 16.2,
+        pitch: is3DView ? 58 : 0,
+        duration: 950,
+      });
+    } else {
+      toast.info(`${sos.title}: bado hajatuma GPS kamili kwenye ramani.`);
+    }
+  };
 
   const flyToUser = (u: UnifiedUserMonitorRow) => {
     setSelectedUid(u.uid);
     setInspectorTab('user');
     if (u.hasGps && mapRef.current) {
-      mapRef.current.flyTo({ center: [u.lng!, u.lat!], zoom: 14.5, duration: 750 });
+      setIsOrbiting(false);
+      mapRef.current.flyTo({
+        center: [u.lng!, u.lat!],
+        zoom: 15.2,
+        pitch: is3DView ? 54 : 0,
+        duration: 850,
+      });
     } else {
       toast.info(`${u.displayName} hana GPS ya sasa kwenye ramani bado.`);
     }
@@ -854,18 +1366,19 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
   const fitAllOnlineUsers = () => {
     const map = mapRef.current;
     if (!map) return;
+    setIsOrbiting(false);
     const pts = mergedUsers.filter((u) => u.isOnline && u.hasGps);
     if (pts.length === 0) {
-      map.flyTo({ center: [39.2083, -6.7924], zoom: 11.6, duration: 600 });
+      map.flyTo({ center: [39.2083, -6.7924], zoom: 11.6, pitch: is3DView ? 48 : 0, duration: 700 });
       return;
     }
     if (pts.length === 1) {
-      map.flyTo({ center: [pts[0].lng!, pts[0].lat!], zoom: 14, duration: 600 });
+      map.flyTo({ center: [pts[0].lng!, pts[0].lat!], zoom: 14.5, pitch: is3DView ? 54 : 0, duration: 700 });
       return;
     }
     const bounds = new mapboxgl.LngLatBounds();
     pts.forEach((p) => bounds.extend([p.lng!, p.lat!]));
-    map.fitBounds(bounds, { padding: 70, maxZoom: 14.5, duration: 700 });
+    map.fitBounds(bounds, { padding: 70, maxZoom: 14.5, duration: 750 });
   };
 
   // ==================== ADMIN REMOTE CONTROLS ====================
@@ -1131,12 +1644,12 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
             <span className="text-[11px] font-black uppercase tracking-wider text-neutral-500">
               Online Sasa
             </span>
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-4 ring-emerald-500/20" />
           </div>
           <p className="text-3xl font-black mt-1 tabular-nums text-neutral-900 dark:text-white">
             {kpis.onlineCount}
           </p>
-          <p className="text-[11px] text-neutral-500 mt-1">
+          <p className="text-[11px] text-neutral-500 mt-1 tabular-nums">
             Wateja {kpis.onlineCustomers} • Madereva {kpis.onlineDrivers} • Wauzaji {kpis.onlineVendors}
           </p>
         </Card>
@@ -1151,7 +1664,7 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
           <p className="text-3xl font-black mt-1 tabular-nums text-neutral-900 dark:text-white">
             {kpis.loginsToday}
           </p>
-          <p className="text-[11px] text-neutral-500 mt-1">
+          <p className="text-[11px] text-neutral-500 mt-1 tabular-nums">
             Jumla ya akaunti zote: {mergedUsers.length}
           </p>
         </Card>
@@ -1166,7 +1679,7 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
           <p className="text-3xl font-black mt-1 tabular-nums text-neutral-900 dark:text-white">
             {kpis.gpsLocated}
           </p>
-          <p className="text-[11px] text-neutral-500 mt-1">
+          <p className="text-[11px] text-neutral-500 mt-1 tabular-nums">
             Safari hai za sasa: {activeRides.length}
           </p>
         </Card>
@@ -1201,7 +1714,7 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
                   Bonyeza mtumiaji umwone kwenye ramani, umkontro au uone alichofanya
                 </p>
               </div>
-              <Badge className="bg-emerald-600 text-white font-black text-[10px]">
+              <Badge className="bg-emerald-600 text-white font-black text-[10px] tabular-nums">
                 {kpis.onlineCount} Online
               </Badge>
             </div>
@@ -1293,7 +1806,7 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
                         </div>
                         <span
                           className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white dark:border-neutral-900 ${
-                            u.isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-neutral-400'
+                            u.isOnline ? 'bg-emerald-500' : 'bg-neutral-400'
                           }`}
                         />
                       </div>
@@ -1372,81 +1885,57 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
           </div>
         </Card>
 
-        {/* Right Side: Live Map + Inspector/Controls (8 cols) */}
+        {/* Right Side: PapoEye 3D Command Map + Inspector/Controls (8 cols) */}
         <div className="xl:col-span-8 space-y-6">
-          {/* Interactive Mapbox Live Map */}
-          <Card className="rounded-[2rem] overflow-hidden border border-neutral-200 dark:border-neutral-800 shadow-2xl relative h-[430px] bg-neutral-950">
-            <div ref={mapContainerRef} className="w-full h-full" />
+          {/* Interactive PapoEye 3D Spatial Command Map */}
+          <Card
+            className={`rounded-[2rem] overflow-hidden border border-neutral-200 dark:border-neutral-800 shadow-2xl relative bg-neutral-950 transition-[height] duration-200 ${
+              isMapExpanded ? 'h-[660px]' : 'h-[480px]'
+            }`}
+          >
+            <div
+              ref={mapContainerRef}
+              className="w-full h-full transition-[filter] duration-300"
+              style={{
+                filter:
+                  (OPTICS_MODES.find((m) => m.id === opticsMode) || OPTICS_MODES[0]).canvasFilter,
+              }}
+            />
 
-            {/* Top Left: Basemap Style Selector */}
-            <div className="absolute top-4 left-4 z-10 flex flex-wrap items-center gap-2">
-              <GeoLibreBasemapPillBar basemap={basemap} onChange={setBasemap} />
-              <button
-                type="button"
-                onClick={fitAllOnlineUsers}
-                className="px-3 py-1.5 rounded-xl bg-neutral-950/85 text-white border border-white/15 text-[11px] font-bold flex items-center gap-1.5 hover:bg-neutral-900 cursor-pointer shadow-lg"
-                title="Onyesha watumiaji wote walioko online"
-              >
-                <Compass className="w-3.5 h-3.5 text-orange-400" />
-                Onyesha Wote
-              </button>
-            </div>
-
-            {/* Top Right: Layer Controls */}
-            <div className="absolute top-4 right-4 z-10 flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowOfflinePins((v) => !v)}
-                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shadow-md cursor-pointer ${
-                  showOfflinePins
-                    ? 'bg-slate-700 text-white border-white/20'
-                    : 'bg-neutral-950/85 text-neutral-300 border-white/15'
-                }`}
-              >
-                {showOfflinePins ? 'Ficha Offline' : 'Onyesha Offline Pia'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowRidesLayer((v) => !v)}
-                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shadow-md cursor-pointer ${
-                  showRidesLayer
-                    ? 'bg-blue-600 text-white border-blue-400'
-                    : 'bg-neutral-950/85 text-neutral-300 border-white/15'
-                }`}
-              >
-                Safari Hai
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowGeofences((v) => !v)}
-                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shadow-md cursor-pointer ${
-                  showGeofences
-                    ? 'bg-orange-600 text-white border-orange-400'
-                    : 'bg-neutral-950/85 text-neutral-300 border-white/15'
-                }`}
-              >
-                Mipaka
-              </button>
-            </div>
-
-            {/* Bottom Left Legend */}
-            <div className="absolute bottom-4 left-4 z-10 px-3 py-2 rounded-xl bg-neutral-950/85 backdrop-blur-md border border-white/15 text-white flex flex-wrap items-center gap-3 text-[10px] font-bold">
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Mteja
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-orange-500" /> Dereva
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-violet-500" /> Muuzaji
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-cyan-500" /> Wakala / POS
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-600" /> Admin
-              </span>
-            </div>
+            <PapoEyeCommandHUD
+              basemap={basemap}
+              onBasemapChange={setBasemap}
+              opticsMode={opticsMode}
+              onOpticsModeChange={setOpticsMode}
+              is3DView={is3DView}
+              onToggle3D={toggle3DView}
+              isOrbiting={isOrbiting}
+              onToggleOrbit={() => setIsOrbiting((v) => !v)}
+              isExpanded={isMapExpanded}
+              onToggleExpand={() => setIsMapExpanded((v) => !v)}
+              showOfflinePins={showOfflinePins}
+              onToggleOfflinePins={() => setShowOfflinePins((v) => !v)}
+              showRidesLayer={showRidesLayer}
+              onToggleRidesLayer={() => setShowRidesLayer((v) => !v)}
+              showGeofences={showGeofences}
+              onToggleGeofences={() => setShowGeofences((v) => !v)}
+              showDemandHeat={showDemandHeat}
+              onToggleDemandHeat={() => setShowDemandHeat((v) => !v)}
+              showVendorsLayer={showVendorsLayer}
+              onToggleVendorsLayer={() => setShowVendorsLayer((v) => !v)}
+              showBrtLayer={showBrtLayer}
+              onToggleBrtLayer={() => setShowBrtLayer((v) => !v)}
+              show3DBuildings={show3DBuildings}
+              onToggle3DBuildings={() => setShow3DBuildings((v) => !v)}
+              onFitAllOnline={fitAllOnlineUsers}
+              onFlyToHub={flyToHub}
+              camera={cameraReadout}
+              sosAlerts={sosItems}
+              onFlyToSos={flyToSos}
+              activeRidesCount={activeRides.length}
+              onlineUsersCount={kpis.onlineCount}
+              vendorsCount={vendors.length}
+            />
           </Card>
 
           {/* Bottom Inspector Switcher */}
