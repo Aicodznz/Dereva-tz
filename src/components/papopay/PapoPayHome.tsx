@@ -117,7 +117,20 @@ interface WalletSettingsPayload {
   withdrawalFeeMin: number;
   withdrawalMinAmount: number;
   withdrawalMaxAmount: number;
+  facePayDefaultDailyLimit?: number;
+  lipaNambaNumber?: string;
+  lipaNambaName?: string;
   enabledNetworks: Record<'MPESA' | 'TIGO' | 'AIRTEL' | 'HALOPESA', boolean>;
+  features?: {
+    papopayEnabled?: boolean;
+    facePayEnabled?: boolean;
+    p2pEnabled?: boolean;
+    mobileWithdrawalsEnabled?: boolean;
+    paymentLinksEnabled?: boolean;
+    virtualCardsEnabled?: boolean;
+    wakalaKioskEnabled?: boolean;
+    maintenanceMode?: boolean;
+  };
   b2cProvider?: string;
   daliPayDisbursementApiDisabled?: boolean;
 }
@@ -1369,6 +1382,18 @@ export default function PapoPayHome() {
   // Real Backend Mobile Money Withdrawal Handler (M-Pesa / Tigo Pesa / Airtel Money / HaloPesa)
   const handleExecuteMobileWithdrawal = async () => {
     setWithdrawError(null);
+    if (walletSettings.features?.maintenanceMode || walletSettings.features?.papopayEnabled === false) {
+      const msg = 'Huduma za PapoPay ziko katika matengenezo ya muda mfupi. Tafadhali jaribu baadaye.';
+      setWithdrawError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (walletSettings.features?.mobileWithdrawalsEnabled === false) {
+      const msg = 'Utoaji wa fedha kwenda mitandao ya simu umesimamishwa kwa muda na msimamizi.';
+      setWithdrawError(msg);
+      toast.error(msg);
+      return;
+    }
     const amt = Math.round(Number(withdrawAmount || 0));
     if (!amt || amt < Number(walletSettings.withdrawalMinAmount || 1000)) {
       const msg = `Kiwango cha chini cha kutoa kwenda mtandao wa simu ni TZS ${Number(walletSettings.withdrawalMinAmount || 1000).toLocaleString()}.`;
@@ -1764,6 +1789,11 @@ export default function PapoPayHome() {
 
   return (
     <div className="min-h-screen bg-[#f8f9fd] dark:bg-[#0b0f19] text-neutral-900 dark:text-neutral-100 font-sans selection:bg-blue-100 selection:text-blue-900">
+      {(walletSettings.features?.maintenanceMode || walletSettings.features?.papopayEnabled === false) && (
+        <div className="bg-amber-600 text-white px-4 py-2.5 text-center text-xs sm:text-sm font-bold">
+          PapoPay ipo kwenye hali ya matengenezo (Maintenance Mode). Baadhi ya miamala imezuiwa kwa muda na msimamizi.
+        </div>
+      )}
       
       {/* ========================================================================= */}
       {/* PAPOPAY SUB-HEADER BAR (CLEAN & COLLISION-FREE ON MOBILE & DESKTOP) */}

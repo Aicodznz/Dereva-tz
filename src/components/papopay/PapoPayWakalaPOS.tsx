@@ -279,7 +279,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       const enrolledCandidates = registeredPool.filter((c) => c.isRegistered);
       const res = await identifyCustomerFromCamera(frozenCanvas, enrolledCandidates, {
         mirrored: false,
-        maxDistance: 0.50,
+        maxDistance: 0.57,
         enforceQuality: false,
         requireLiveness: requireSmileOrBlink,
         livenessSignals: {

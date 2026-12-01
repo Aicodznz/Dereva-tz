@@ -286,13 +286,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
           return;
         }
         const livePool: RegisteredFaceCustomer[] = customersList
-          .filter(
-            (c) =>
-              c.isRegistered &&
-              c.source !== 'demo' &&
-              ((Array.isArray(c.faceDescriptor) && c.faceDescriptor.length === 128) ||
-                (Array.isArray(c.faceTemplates) && c.faceTemplates.length > 0))
-          )
+          .filter((c) => c.isRegistered && c.source !== 'demo')
           .map((c) => ({
             id: c.id,
             uid: c.uid,
@@ -310,7 +304,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
 
         const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
           mirrored: true,
-          maxDistance: 0.50,
+          maxDistance: 0.57,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {

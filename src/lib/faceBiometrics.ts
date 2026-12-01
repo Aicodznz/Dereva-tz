@@ -196,12 +196,12 @@ export function cosineSimilarity(a: number[] | Float32Array, b: number[] | Float
 export function distanceToConfidencePct(distance: number): number {
   if (!Number.isFinite(distance) || distance >= 1.2) return 0;
   if (distance <= 0.24) return 99.6;
-  if (distance <= 0.50) {
-    const t = (distance - 0.24) / (0.50 - 0.24);
-    return Number((99.5 - t * 15.5).toFixed(1));
+  if (distance <= 0.57) {
+    const t = (distance - 0.24) / (0.57 - 0.24);
+    return Number((99.5 - t * 21.5).toFixed(1));
   }
-  const t = Math.min(1, (distance - 0.50) / 0.40);
-  return Number(Math.max(5, 83.0 - t * 73.0).toFixed(1));
+  const t = Math.min(1, (distance - 0.57) / 0.35);
+  return Number(Math.max(5, 76.0 - t * 66.0).toFixed(1));
 }
 
 export async function ensureFaceModelsLoaded(): Promise<void> {
@@ -692,6 +692,32 @@ function snapshotSourceToCanvas(
 }
 
 /**
+ * Create a padded canvas around a tight headshot/selfie crop so TinyFaceDetector
+ * can lock onto faces that fill >75% of the frame (e.g., stored 240x240 thumbnails or WhatsApp selfies).
+ */
+function buildPaddedReferenceCanvas(sourceCanvas: HTMLCanvasElement, padRatio = 0.38): HTMLCanvasElement {
+  const w = sourceCanvas.width;
+  const h = sourceCanvas.height;
+  const padX = Math.round(w * padRatio);
+  const padY = Math.round(h * padRatio);
+  const totalW = Math.max(384, w + padX * 2);
+  const totalH = Math.max(384, h + padY * 2);
+  const out = document.createElement('canvas');
+  out.width = totalW;
+  out.height = totalH;
+  const ctx = out.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return sourceCanvas;
+  ctx.fillStyle = '#141923';
+  ctx.fillRect(0, 0, totalW, totalH);
+  const drawW = totalW - Math.round(totalW * padRatio * 1.15);
+  const drawH = Math.round((h / Math.max(1, w)) * drawW);
+  const dx = Math.round((totalW - drawW) / 2);
+  const dy = Math.round((totalH - drawH) / 2);
+  ctx.drawImage(sourceCanvas, dx, dy, drawW, drawH);
+  return out;
+}
+
+/**
  * Synchronously capture a frozen frame canvas from a live video stream at T=0
  * so biometric matching succeeds even if the user steps out of frame during DB lookup.
  */
@@ -890,7 +916,13 @@ export async function detectLiveFaceFrame(
  */
 export async function extractFaceBiometrics(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | string,
-  options?: { mirrored?: boolean; requireSingleFace?: boolean; allowAngledPose?: boolean; enforceQuality?: boolean }
+  options?: {
+    mirrored?: boolean;
+    requireSingleFace?: boolean;
+    allowAngledPose?: boolean;
+    enforceQuality?: boolean;
+    isReferencePortrait?: boolean;
+  }
 ): Promise<FaceExtractionResult> {
   try {
     await ensureFaceModelsLoaded();
@@ -940,7 +972,7 @@ export async function extractFaceBiometrics(
     let activeCanvas = lowLightEnhanced ? enhanceLowLightCanvas(workCanvas) : workCanvas;
 
     let detections = await faceapi
-      .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.44 }))
+      .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: options?.isReferencePortrait ? 0.30 : 0.42 }))
       .withFaceLandmarks()
       .withFaceExpressions()
       .withFaceDescriptors();
@@ -951,10 +983,28 @@ export async function extractFaceBiometrics(
         activeCanvas = enhanceLowLightCanvas(workCanvas);
       }
       detections = await faceapi
-        .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.34 }))
+        .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.28 }))
         .withFaceLandmarks()
         .withFaceExpressions()
         .withFaceDescriptors();
+    }
+
+    // Pass 3: Padded reference fallback for tightly cropped selfies / WhatsApp avatars / compressed frames
+    if (!detections || detections.length === 0) {
+      const paddedRaw = buildPaddedReferenceCanvas(workCanvas, 0.38);
+      const paddedEnhanced = rawBrightness < 55 ? enhanceLowLightCanvas(paddedRaw) : paddedRaw;
+      const paddedDet = await faceapi
+        .detectAllFaces(
+          paddedEnhanced,
+          new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: options?.isReferencePortrait ? 0.18 : 0.24 })
+        )
+        .withFaceLandmarks()
+        .withFaceExpressions()
+        .withFaceDescriptors();
+      if (paddedDet && paddedDet.length > 0) {
+        detections = paddedDet;
+        activeCanvas = paddedEnhanced;
+      }
     }
 
     if (!detections || detections.length === 0) {
@@ -980,7 +1030,8 @@ export async function extractFaceBiometrics(
     });
 
     const box = primary.detection.box;
-    if (box.width < 36 || box.height < 36) {
+    const minBoxPx = options?.isReferencePortrait ? 20 : 36;
+    if (box.width < minBoxPx || box.height < minBoxPx) {
       return {
         ok: false,
         reason: 'low_quality',
@@ -990,7 +1041,7 @@ export async function extractFaceBiometrics(
 
     const ptsPx = primary.landmarks.positions.map((p) => ({ x: p.x, y: p.y }));
     const quality = evaluateFaceRoiQuality(activeCanvas, box, ptsPx, {
-      allowAngledPose: Boolean(options?.allowAngledPose)
+      allowAngledPose: Boolean(options?.allowAngledPose || options?.isReferencePortrait)
     });
     const antiSpoof = evaluateFaceAntiSpoof(workCanvas, box, ptsPx);
 
@@ -1005,8 +1056,8 @@ export async function extractFaceBiometrics(
 
     const descriptor = l2Normalize(Array.from(primary.descriptor));
     const landmarks = ptsPx.map((p) => ({
-      x: Number((p.x / workCanvas.width).toFixed(4)),
-      y: Number((p.y / workCanvas.height).toFixed(4))
+      x: Number((p.x / activeCanvas.width).toFixed(4)),
+      y: Number((p.y / activeCanvas.height).toFixed(4))
     }));
     const photoUrl = captureAlignedFaceDataUrl(activeCanvas, box, ptsPx);
 
@@ -1123,7 +1174,7 @@ export function captureRawVideoSnapshot(video: HTMLVideoElement | null, mirrored
 export function matchFaceDescriptor<T extends BiometricCandidate>(
   probeDescriptor: number[],
   candidates: T[],
-  maxDistance = 0.50
+  maxDistance = 0.57
 ): FaceMatchResult<T> {
   const validCandidates = candidates.filter((c) => {
     if (c.isRegistered === false) return false;
@@ -1199,7 +1250,8 @@ export function matchFaceDescriptor<T extends BiometricCandidate>(
     };
   }
 
-  if (second && best.distance > 0.42 && second.distance - best.distance < 0.03) {
+  // Only flag ambiguous when BOTH candidates legitimately fall inside the match threshold and are nearly tied
+  if (second && second.distance <= maxDistance && best.distance > 0.45 && second.distance - best.distance < 0.018) {
     return {
       matched: false,
       candidate: best.candidate,

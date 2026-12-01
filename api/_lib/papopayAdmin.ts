@@ -1,0 +1,1036 @@
+import crypto from 'node:crypto';
+import { cleanUndefined } from './getFirestoreDb.js';
+import { getPapoPayTreasurySettings } from './payoutProviders.js';
+import { deriveCanonicalWalletId } from './walletEngine.js';
+import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
+import { normalizeUsername } from './userAuth.js';
+import {
+  clearWakalaFaceMirrorEntry,
+  listWakalaFaceCustomers,
+  normalizeTzPhoneServer,
+  updateWakalaFaceMirrorLimit,
+} from './wakalaFaceSync.js';
+import { createEnhancedPaymentLink, markEnhancedPaymentLinkPaid } from './whatsappFlows.js';
+
+function toEpochMs(val: any): number {
+  if (!val) return 0;
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val?.toMillis === 'function') {
+    try {
+      return Number(val.toMillis()) || 0;
+    } catch {
+      return 0;
+    }
+  }
+  if (typeof val?._seconds === 'number') {
+    return val._seconds * 1000;
+  }
+  const parsed = Date.parse(String(val));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function makeAdminRef(prefix: string): string {
+  const rand = crypto.randomBytes(2).toString('hex').toUpperCase();
+  const tail = String(Date.now()).slice(-6);
+  return `${prefix}-${tail}-${rand}`;
+}
+
+async function writeAuditLog(
+  dbAdmin: any,
+  entry: {
+    action: string;
+    actorUid: string;
+    actorEmail?: string;
+    targetUid?: string;
+    refCode?: string;
+    amount?: number;
+    details?: Record<string, any>;
+  }
+): Promise<void> {
+  if (!dbAdmin) return;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const docId = `AUD-PP-${nowMs}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  await dbAdmin
+    .collection('admin_audit_logs')
+    .doc(docId)
+    .set(
+      cleanUndefined({
+        id: docId,
+        action: entry.action,
+        actorUid: entry.actorUid,
+        actorEmail: entry.actorEmail || null,
+        targetUid: entry.targetUid || null,
+        refCode: entry.refCode || null,
+        amount: typeof entry.amount === 'number' ? entry.amount : undefined,
+        details: entry.details || {},
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+      })
+    )
+    .catch(() => {});
+}
+
+export async function getPapoPayAdminOverview(dbAdmin: any) {
+  if (!dbAdmin) {
+    throw new Error('Database unavailable');
+  }
+
+  const [
+    settings,
+    usersSnap,
+    disbSnap,
+    linksSnap,
+    txSnap,
+    paymentsSnap,
+    ordersSnap,
+    auditSnap,
+    faceCustomersList,
+  ] = await Promise.all([
+    getPapoPayTreasurySettings(dbAdmin),
+    dbAdmin.collection('users').limit(350).get().catch(() => ({ docs: [] })),
+    dbAdmin.collection('disbursements').limit(150).get().catch(() => ({ docs: [] })),
+    dbAdmin.collection('payment_links').limit(120).get().catch(() => ({ docs: [] })),
+    dbAdmin.collection('wallet_transactions').limit(200).get().catch(() => ({ docs: [] })),
+    dbAdmin.collection('payments').limit(150).get().catch(() => ({ docs: [] })),
+    dbAdmin.collection('orders').limit(120).get().catch(() => ({ docs: [] })),
+    dbAdmin.collection('admin_audit_logs').limit(100).get().catch(() => ({ docs: [] })),
+    listWakalaFaceCustomers(dbAdmin).catch(() => []),
+  ]);
+
+  const wallets: any[] = [];
+  const wakalas: any[] = [];
+  const faceMap = new Map<string, any>();
+
+  for (const fc of faceCustomersList || []) {
+    const key = fc.uid || fc.id;
+    faceMap.set(key, {
+      uid: fc.uid || fc.id,
+      walletId: `PP${String(fc.normalizedPhone || key).slice(-7)}`,
+      displayName: fc.name,
+      phone: fc.phone || fc.normalizedPhone || '',
+      walletBalance: Number(fc.walletBalance || 0),
+      faceEmbeddingId: fc.faceEmbeddingId || 'NOT_ENROLLED',
+      hasFaceEnrolled: Boolean(fc.isRegistered),
+      hasDescriptor: Array.isArray(fc.faceDescriptor) && fc.faceDescriptor.length === 128,
+      templateCount: Array.isArray(fc.faceTemplates) ? fc.faceTemplates.length : 0,
+      dailyLimit: Number(fc.dailyLimit || settings.facePayDefaultDailyLimit || 500000),
+      photoUrl: fc.photoUrl || null,
+      enrolledAt: fc.enrolledAt || null,
+    });
+  }
+
+  let totalAvailableFloat = 0;
+  let totalReservedFloat = 0;
+  let totalPoints = 0;
+  let frozenWallets = 0;
+  let totalWakalaFloat = 0;
+  let activeWakalas = 0;
+
+  for (const docSnap of usersSnap.docs || []) {
+    const u = docSnap.data() || {};
+    const uid = docSnap.id;
+    const walletBalance = Number(u.walletBalance || 0);
+    const reservedBalance = Number(u.reservedBalance || 0);
+    const points = Number(u.points || 0);
+    const walletFrozen = Boolean(u.walletFrozen || u.isCardFrozen || u.status === 'blocked');
+    const walletId = deriveCanonicalWalletId(u, uid);
+    const displayName = String(
+      u.displayName || u.fullName || u.name || u.businessName || (u.username ? `@${u.username}` : `Mteja ${walletId}`)
+    ).trim();
+    const phone = String(u.phoneNumber || u.phone || u.normalizedPhone || '').trim();
+    const hasPinSet = Boolean(u.walletPinHash || u.walletPin || u.pin);
+    const hasFaceEnrolled = Boolean(u.hasFaceEnrolled);
+    const hasDescriptor = Array.isArray(u.faceDescriptor) && u.faceDescriptor.length === 128;
+
+    totalAvailableFloat += walletBalance;
+    totalReservedFloat += reservedBalance;
+    totalPoints += points;
+    if (walletFrozen) frozenWallets += 1;
+
+    const walletRow = {
+      uid,
+      walletId,
+      displayName,
+      username: u.username ? `@${String(u.username).replace(/^@+/, '')}` : null,
+      phone,
+      email: u.email || null,
+      role: String(u.role || 'customer'),
+      status: String(u.status || 'active'),
+      approvalStatus: String(u.approvalStatus || (u.kycVerified ? 'approved' : 'pending')),
+      kycVerified: Boolean(u.kycVerified || u.approvalStatus === 'approved'),
+      walletBalance,
+      reservedBalance,
+      points,
+      walletFrozen,
+      hasPinSet,
+      hasFaceEnrolled,
+      faceEmbeddingId: hasFaceEnrolled ? String(u.faceEmbeddingId || `EMB-${uid.slice(0, 6)}`) : null,
+      hasDescriptor,
+      faceDailyLimit: Number(u.faceDailyLimit || settings.facePayDefaultDailyLimit || 500000),
+      photoUrl: u.facePhotoUrl || u.photoURL || u.avatarUrl || null,
+      wakalaFloatBalance: typeof u.wakalaFloatBalance === 'number' ? u.wakalaFloatBalance : null,
+      createdAt: u.createdAt ? new Date(toEpochMs(u.createdAt) || Date.now()).toISOString() : null,
+      createdAtMs: toEpochMs(u.createdAt || u.updatedAt),
+    };
+
+    wallets.push(walletRow);
+
+    if (String(u.role || '').toLowerCase() === 'wakala' || typeof u.wakalaFloatBalance === 'number') {
+      const floatBal = Number(u.wakalaFloatBalance || 0);
+      totalWakalaFloat += floatBal;
+      if (u.status !== 'blocked' && u.approvalStatus !== 'suspended') {
+        activeWakalas += 1;
+      }
+      wakalas.push({
+        uid,
+        walletId,
+        displayName,
+        businessName: String(u.businessName || u.wakalaBusinessName || displayName),
+        location: String(u.location || u.address || u.region || 'Tanzania'),
+        phone,
+        email: u.email || null,
+        status: String(u.status || 'active'),
+        approvalStatus: String(u.approvalStatus || 'approved'),
+        wakalaFloatBalance: floatBal,
+        walletBalance,
+        commissionRate: Number(u.commissionRate ?? 1.2),
+        nidaNumber: u.nidaNumber || null,
+        tinNumber: u.tinNumber || null,
+        createdAtMs: walletRow.createdAtMs,
+      });
+    }
+
+    if (hasFaceEnrolled || u.faceEmbeddingId) {
+      faceMap.set(uid, {
+        uid,
+        walletId,
+        displayName,
+        phone,
+        walletBalance,
+        faceEmbeddingId: String(u.faceEmbeddingId || `EMB-FS-${uid.slice(0, 6)}`),
+        hasFaceEnrolled,
+        hasDescriptor,
+        templateCount: Array.isArray(u.faceTemplates) ? u.faceTemplates.length : 0,
+        dailyLimit: Number(u.faceDailyLimit || settings.facePayDefaultDailyLimit || 500000),
+        photoUrl: u.facePhotoUrl || u.photoURL || null,
+        enrolledAt: u.faceRegisteredAt || walletRow.createdAt || null,
+      });
+    }
+  }
+
+  wallets.sort((a, b) => {
+    const scoreA = a.walletBalance + a.reservedBalance;
+    const scoreB = b.walletBalance + b.reservedBalance;
+    if (scoreA !== scoreB) return scoreB - scoreA;
+    return Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0);
+  });
+
+  wakalas.sort((a, b) => Number(b.wakalaFloatBalance || 0) - Number(a.wakalaFloatBalance || 0));
+
+  const faceProfiles = Array.from(faceMap.values())
+    .filter((f) => f.hasFaceEnrolled)
+    .sort((a, b) => toEpochMs(b.enrolledAt) - toEpochMs(a.enrolledAt));
+
+  const disbursements = (disbSnap.docs || [])
+    .map((d: any) => ({ id: d.id, ...(d.data() || {}), createdAtMs: toEpochMs(d.data()?.createdAtMs || d.data()?.createdAt) }))
+    .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
+
+  const nowMs = Date.now();
+  const paymentLinks = (linksSnap.docs || [])
+    .map((d: any) => {
+      const data = d.data() || {};
+      const status =
+        data.status === 'pending' && data.expiresAtMs && nowMs > Number(data.expiresAtMs)
+          ? 'expired'
+          : String(data.status || 'pending');
+      return {
+        id: d.id,
+        ...data,
+        status,
+        createdAtMs: toEpochMs(data.createdAtMs || data.createdAt),
+      };
+    })
+    .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
+
+  const transactions = (txSnap.docs || [])
+    .map((d: any) => {
+      const data = d.data() || {};
+      return {
+        id: d.id,
+        ...data,
+        createdAtMs: toEpochMs(data.createdAtMs || data.createdAt),
+      };
+    })
+    .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
+
+  const payments = (paymentsSnap.docs || [])
+    .map((d: any) => {
+      const data = d.data() || {};
+      return {
+        id: d.id,
+        ...data,
+        createdAtMs: toEpochMs(data.createdAtMs || data.createdAt),
+      };
+    })
+    .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
+
+  const papopayOrders = (ordersSnap.docs || [])
+    .map((d: any) => {
+      const data = d.data() || {};
+      return {
+        id: d.id,
+        ...data,
+        createdAtMs: toEpochMs(data.createdAtMs || data.createdAt),
+      };
+    })
+    .filter(
+      (o: any) =>
+        o.paymentMethod === 'lipanamba' ||
+        o.paymentMethod === 'papopay' ||
+        o.channel === 'papopay' ||
+        o.orderType === 'wallet_topup' ||
+        Boolean(o.lipaNambaRef)
+    )
+    .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
+
+  const auditLogs = (auditSnap.docs || [])
+    .map((d: any) => {
+      const data = d.data() || {};
+      return {
+        id: d.id,
+        ...data,
+        createdAtMs: toEpochMs(data.createdAtMs || data.createdAt),
+      };
+    })
+    .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
+
+  const pendingDisbursements = disbursements.filter(
+    (d: any) =>
+      d.status === 'pending' ||
+      d.status === 'pending_admin_settlement' ||
+      d.status === 'pending_provider_webhook' ||
+      d.status === 'processing'
+  );
+  const pendingWithdrawalAmount = pendingDisbursements.reduce(
+    (sum: number, d: any) => sum + Number(d.amount || 0),
+    0
+  );
+  const collectedFees = transactions
+    .filter((t: any) => t.type === 'TRANSACTION_FEE' || (t.type === 'MOBILE_MONEY_WITHDRAWAL' && t.status === 'completed'))
+    .reduce((sum: number, t: any) => sum + Number(t.type === 'TRANSACTION_FEE' ? t.amount || 0 : t.fee || 0), 0);
+
+  const activePaymentLinks = paymentLinks.filter((l: any) => l.status === 'pending');
+  const paidPaymentLinks = paymentLinks.filter((l: any) => l.status === 'paid');
+  const paidPaymentLinksVolume = paidPaymentLinks.reduce((sum: number, l: any) => sum + Number(l.amount || 0), 0);
+  const pendingLipaNambaOrders = papopayOrders.filter(
+    (o: any) => o.paymentStatus === 'pending' || o.status === 'awaiting_payment' || o.customerReportedPaid
+  );
+
+  return {
+    summary: {
+      totalWallets: wallets.length,
+      frozenWallets,
+      totalAvailableFloat,
+      totalReservedFloat,
+      totalPoints,
+      totalWakalas: wakalas.length,
+      activeWakalas,
+      totalWakalaFloat,
+      faceEnrolledCount: faceProfiles.length,
+      faceDescriptorReadyCount: faceProfiles.filter((f) => f.hasDescriptor).length,
+      pendingDisbursementsCount: pendingDisbursements.length,
+      pendingWithdrawalAmount,
+      collectedFees,
+      activePaymentLinksCount: activePaymentLinks.length,
+      paidPaymentLinksCount: paidPaymentLinks.length,
+      paidPaymentLinksVolume,
+      pendingLipaNambaOrdersCount: pendingLipaNambaOrders.length,
+    },
+    settings,
+    wallets,
+    wakalas,
+    faceProfiles,
+    disbursements,
+    paymentLinks,
+    transactions,
+    payments,
+    papopayOrders,
+    auditLogs,
+  };
+}
+
+export type AdminWalletAction =
+  | 'credit'
+  | 'debit'
+  | 'adjust_points'
+  | 'release_reserved'
+  | 'freeze_wallet'
+  | 'unfreeze_wallet'
+  | 'reset_pin'
+  | 'approve_kyc'
+  | 'revoke_kyc'
+  | 'create_wallet';
+
+export async function adminPerformWalletAction(
+  dbAdmin: any,
+  params: {
+    action: AdminWalletAction;
+    uid?: string;
+    phone?: string;
+    displayName?: string;
+    username?: string;
+    amount?: number;
+    pointsDelta?: number;
+    reason?: string;
+    actorUid: string;
+    actorEmail?: string;
+  }
+): Promise<{ ok: boolean; message?: string; error?: string; uid?: string; newBalance?: number; phone?: string }> {
+  if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
+  const reason = String(params.reason || '').trim().slice(0, 180);
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+
+  if (params.action === 'create_wallet') {
+    const rawPhone = String(params.phone || '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 9) {
+      return { ok: false, error: 'Weka namba sahihi ya simu ya Tanzania (angalau tarakimu 9).' };
+    }
+    const cleanName = String(params.displayName || '').trim() || `Mteja ${digits.slice(-4)}`;
+    const ensured = await findOrEnsureWalletUser(dbAdmin, {
+      phone: rawPhone,
+      displayName: cleanName,
+      createIfMissing: true,
+    });
+    if (!ensured) {
+      return { ok: false, error: 'Imeshindikana kufungua pochi mpya.' };
+    }
+
+    const initialAmt = Math.max(0, Math.round(Number(params.amount || 0)));
+    if (initialAmt > 500_000_000) {
+      return { ok: false, error: 'Kiasi cha kuanzia hakipaswi kuzidi TZS 500,000,000.' };
+    }
+
+    const updates: Record<string, any> = {
+      displayName: cleanName,
+      fullName: cleanName,
+      status: 'active',
+      kycVerified: true,
+      approvalStatus: 'approved',
+      updatedAt: nowIso,
+    };
+
+    if (params.username && String(params.username).trim()) {
+      const norm = normalizeUsername(String(params.username));
+      if (!norm.valid) {
+        return { ok: false, error: norm.reason || 'Username si sahihi.' };
+      }
+      const existingUname = await dbAdmin.collection('usernames').doc(norm.lower).get().catch(() => null);
+      if (existingUname?.exists && existingUname.data()?.uid !== ensured.uid) {
+        return { ok: false, error: `Username ${norm.handle} tayari inatumiwa na mtu mwingine.` };
+      }
+      updates.username = norm.lower;
+      updates.usernameLower = norm.lower;
+      await dbAdmin
+        .collection('usernames')
+        .doc(norm.lower)
+        .set({ uid: ensured.uid, usernameLower: norm.lower, updatedAt: nowIso }, { merge: true });
+    }
+
+    const walletId = deriveCanonicalWalletId(ensured.data, ensured.uid);
+    updates.walletId = walletId;
+    await dbAdmin.collection('wallet_ids').doc(walletId).set({ uid: ensured.uid, walletId, updatedAt: nowIso }, { merge: true });
+    await dbAdmin.collection('users').doc(ensured.uid).set(cleanUndefined(updates), { merge: true });
+
+    let finalBalance = Number(ensured.data?.walletBalance || 0);
+    if (initialAmt > 0) {
+      const creditRes = await adminPerformWalletAction(dbAdmin, {
+        action: 'credit',
+        uid: ensured.uid,
+        amount: initialAmt,
+        reason: reason || 'Salio la kuanzia (Admin Provision)',
+        actorUid: params.actorUid,
+        actorEmail: params.actorEmail,
+      });
+      if (creditRes.ok && typeof creditRes.newBalance === 'number') {
+        finalBalance = creditRes.newBalance;
+      }
+    }
+
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WALLET_CREATED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: ensured.uid,
+      amount: initialAmt,
+      details: { walletId, phone: ensured.data?.phone || rawPhone, displayName: cleanName },
+    });
+
+    return {
+      ok: true,
+      uid: ensured.uid,
+      newBalance: finalBalance,
+      phone: ensured.data?.phone || rawPhone,
+      message: `PapoWallet ${walletId} imefunguliwa kwa ${cleanName}.`,
+    };
+  }
+
+  const targetUid = String(params.uid || '').trim();
+  if (!targetUid) return { ok: false, error: 'Chagua pochi ya mteja kwanza.' };
+
+  const userRef = dbAdmin.collection('users').doc(targetUid);
+  const preSnap = await userRef.get();
+  if (!preSnap?.exists) return { ok: false, error: 'Akaunti ya PapoWallet haijapatikana.' };
+  const preData = preSnap.data() || {};
+  const userPhone = String(preData.phoneNumber || preData.phone || preData.normalizedPhone || '').trim();
+
+  if (params.action === 'credit' || params.action === 'debit') {
+    const cleanAmount = Math.round(Number(params.amount || 0));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0 || cleanAmount > 500_000_000) {
+      return { ok: false, error: 'Weka kiasi sahihi kati ya TZS 1 na TZS 500,000,000.' };
+    }
+
+    const refCode = makeAdminRef(params.action === 'credit' ? 'ADM-CR' : 'ADM-DB');
+    let nextBal = 0;
+
+    await dbAdmin.runTransaction(async (tx: any) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists) throw new Error('Akaunti haijapatikana.');
+      const cur = Number(snap.data()?.walletBalance || 0);
+      if (params.action === 'debit' && cur < cleanAmount) {
+        throw new Error(`Salio halitoshi kukata (Ana TZS ${cur.toLocaleString()}).`);
+      }
+      nextBal = params.action === 'credit' ? cur + cleanAmount : Math.max(0, cur - cleanAmount);
+      tx.set(
+        userRef,
+        {
+          walletBalance: nextBal,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+    });
+
+    const isCredit = params.action === 'credit';
+    const txType = isCredit ? 'WALLET_DEPOSIT' : 'MONEY_SENT';
+    const typeLabel = isCredit ? 'Wallet Deposit (Admin)' : 'Admin Debit Adjustment';
+
+    await Promise.allSettled([
+      dbAdmin.collection('wallet_transactions').doc(refCode).set(
+        cleanUndefined({
+          id: refCode,
+          transactionId: refCode,
+          refCode,
+          ownerUid: targetUid,
+          type: txType,
+          typeLabel,
+          direction: isCredit ? 'credit' : 'debit',
+          senderUid: isCredit ? params.actorUid : targetUid,
+          senderName: isCredit ? 'PapoPay Admin Treasury' : preData.displayName || preData.fullName || targetUid,
+          recipientUid: isCredit ? targetUid : params.actorUid,
+          recipientName: isCredit ? preData.displayName || preData.fullName || targetUid : 'PapoPay Admin Treasury',
+          amount: cleanAmount,
+          fee: 0,
+          totalAmount: cleanAmount,
+          status: 'completed',
+          paymentMethod: 'PapoPay Admin',
+          title: isCredit ? 'Salio limeongezwa na Admin' : 'Makato ya Admin Treasury',
+          subtitle: reason || (isCredit ? 'Admin Wallet Credit' : 'Admin Wallet Debit'),
+          createdAt: nowIso,
+          createdAtMs: nowMs,
+        })
+      ),
+      writeAuditLog(dbAdmin, {
+        action: isCredit ? 'ADMIN_WALLET_CREDIT' : 'ADMIN_WALLET_DEBIT',
+        actorUid: params.actorUid,
+        actorEmail: params.actorEmail,
+        targetUid,
+        refCode,
+        amount: cleanAmount,
+        details: { newBalance: nextBal, reason },
+      }),
+    ]);
+
+    return {
+      ok: true,
+      uid: targetUid,
+      newBalance: nextBal,
+      phone: userPhone,
+      message: `${isCredit ? 'Imeongeza' : 'Imekata'} TZS ${cleanAmount.toLocaleString()}. Salio jipya: TZS ${nextBal.toLocaleString()}.`,
+    };
+  }
+
+  if (params.action === 'adjust_points') {
+    const delta = Math.round(Number(params.pointsDelta ?? params.amount ?? 0));
+    if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 10_000_000) {
+      return { ok: false, error: 'Weka idadi sahihi ya PapoPoints (mfano +500 au -200).' };
+    }
+    let nextPoints = 0;
+    await dbAdmin.runTransaction(async (tx: any) => {
+      const snap = await tx.get(userRef);
+      const cur = Number(snap.data()?.points || 0);
+      nextPoints = Math.max(0, cur + delta);
+      tx.set(userRef, { points: nextPoints, updatedAt: nowIso }, { merge: true });
+    });
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_POINTS_ADJUSTED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid,
+      amount: delta,
+      details: { nextPoints, reason },
+    });
+    return {
+      ok: true,
+      uid: targetUid,
+      message: `PapoPoints zimesasishwa. Salio jipya la pointi: ${nextPoints.toLocaleString()} pts.`,
+    };
+  }
+
+  if (params.action === 'release_reserved') {
+    let released = 0;
+    let nextBal = 0;
+    const refCode = makeAdminRef('ADM-REL');
+    await dbAdmin.runTransaction(async (tx: any) => {
+      const snap = await tx.get(userRef);
+      const d = snap.data() || {};
+      const reserved = Math.max(0, Number(d.reservedBalance || 0));
+      if (reserved <= 0) {
+        throw new Error('Hakuna salio lililoshikiliwa (Escrow) kwenye pochi hii.');
+      }
+      const reqAmt = params.amount && Number(params.amount) > 0 ? Math.min(reserved, Math.round(Number(params.amount))) : reserved;
+      released = reqAmt;
+      nextBal = Number(d.walletBalance || 0) + released;
+      tx.set(
+        userRef,
+        {
+          walletBalance: nextBal,
+          reservedBalance: Math.max(0, reserved - released),
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+    });
+
+    await Promise.allSettled([
+      dbAdmin.collection('wallet_transactions').doc(refCode).set(
+        cleanUndefined({
+          id: refCode,
+          transactionId: refCode,
+          refCode,
+          ownerUid: targetUid,
+          type: 'REVERSAL',
+          typeLabel: 'Escrow Released by Admin',
+          direction: 'credit',
+          senderUid: params.actorUid,
+          senderName: 'PapoPay Escrow Release',
+          recipientUid: targetUid,
+          recipientName: preData.displayName || preData.fullName || targetUid,
+          amount: released,
+          fee: 0,
+          totalAmount: released,
+          status: 'completed',
+          paymentMethod: 'PapoPay Escrow',
+          title: 'Escrow imeachiliwa kwenda salio kuu',
+          subtitle: reason || 'Admin Escrow Release',
+          createdAt: nowIso,
+          createdAtMs: nowMs,
+        })
+      ),
+      writeAuditLog(dbAdmin, {
+        action: 'ADMIN_ESCROW_RELEASED',
+        actorUid: params.actorUid,
+        actorEmail: params.actorEmail,
+        targetUid,
+        refCode,
+        amount: released,
+        details: { newBalance: nextBal, reason },
+      }),
+    ]);
+
+    return {
+      ok: true,
+      uid: targetUid,
+      newBalance: nextBal,
+      phone: userPhone,
+      message: `TZS ${released.toLocaleString()} imeachiliwa kutoka Escrow kwenda Salio Kuu.`,
+    };
+  }
+
+  if (params.action === 'freeze_wallet' || params.action === 'unfreeze_wallet') {
+    const freeze = params.action === 'freeze_wallet';
+    await userRef.set(
+      {
+        walletFrozen: freeze,
+        isCardFrozen: freeze,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    await writeAuditLog(dbAdmin, {
+      action: freeze ? 'ADMIN_WALLET_FROZEN' : 'ADMIN_WALLET_UNFROZEN',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid,
+      details: { reason },
+    });
+    return {
+      ok: true,
+      uid: targetUid,
+      phone: userPhone,
+      message: freeze ? 'Pochi imefungwa kwa muda (Frozen).' : 'Pochi imefunguliwa na iko active.',
+    };
+  }
+
+  if (params.action === 'reset_pin') {
+    await userRef.set(
+      {
+        walletPinHash: null,
+        walletPinSalt: null,
+        walletPin: null,
+        pin: null,
+        hasPinSet: false,
+        pinResetAt: nowIso,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WALLET_PIN_RESET',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid,
+      details: { reason },
+    });
+    return {
+      ok: true,
+      uid: targetUid,
+      phone: userPhone,
+      message: 'PIN ya miamala imewekwa upya. Mteja anaweza kuweka PIN mpya kwenye PapoPay.',
+    };
+  }
+
+  if (params.action === 'approve_kyc' || params.action === 'revoke_kyc') {
+    const approve = params.action === 'approve_kyc';
+    await userRef.set(
+      {
+        kycVerified: approve,
+        approvalStatus: approve ? 'approved' : 'pending',
+        status: approve ? 'active' : preData.status || 'pending',
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    await writeAuditLog(dbAdmin, {
+      action: approve ? 'ADMIN_WALLET_KYC_APPROVED' : 'ADMIN_WALLET_KYC_REVOKED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid,
+      details: { reason },
+    });
+    return {
+      ok: true,
+      uid: targetUid,
+      message: approve ? 'KYC imethibitishwa kikamilifu.' : 'Uthibitisho wa KYC umeondolewa.',
+    };
+  }
+
+  return { ok: false, error: 'Hatua ya pochi haijatambuliwa.' };
+}
+
+export async function adminManageWakala(
+  dbAdmin: any,
+  params: {
+    uid: string;
+    action: 'approve' | 'suspend' | 'topup_float' | 'deduct_float' | 'update_details';
+    amount?: number;
+    commissionRate?: number;
+    businessName?: string;
+    location?: string;
+    reason?: string;
+    actorUid: string;
+    actorEmail?: string;
+  }
+): Promise<{ ok: boolean; message?: string; error?: string; newFloat?: number }> {
+  if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
+  const uid = String(params.uid || '').trim();
+  if (!uid) return { ok: false, error: 'Chagua Wakala kwanza.' };
+
+  const userRef = dbAdmin.collection('users').doc(uid);
+  const snap = await userRef.get();
+  if (!snap?.exists) return { ok: false, error: 'Wakala hajapatikana.' };
+
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const reason = String(params.reason || '').trim().slice(0, 180);
+
+  if (params.action === 'approve' || params.action === 'suspend') {
+    const approve = params.action === 'approve';
+    await userRef.set(
+      {
+        role: 'wakala',
+        status: approve ? 'active' : 'blocked',
+        approvalStatus: approve ? 'approved' : 'suspended',
+        kycVerified: approve,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    await writeAuditLog(dbAdmin, {
+      action: approve ? 'ADMIN_WAKALA_APPROVED' : 'ADMIN_WAKALA_SUSPENDED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: { reason },
+    });
+    return {
+      ok: true,
+      message: approve ? 'Wakala ameidhinishwa rasmi.' : 'Wakala amesimamishwa kwa muda.',
+    };
+  }
+
+  if (params.action === 'topup_float' || params.action === 'deduct_float') {
+    const amt = Math.round(Number(params.amount || 0));
+    if (!Number.isFinite(amt) || amt <= 0 || amt > 500_000_000) {
+      return { ok: false, error: 'Weka kiasi sahihi cha Float (TZS 1 - 500,000,000).' };
+    }
+    let nextFloat = 0;
+    await dbAdmin.runTransaction(async (tx: any) => {
+      const s = await tx.get(userRef);
+      const cur = Number(s.data()?.wakalaFloatBalance || 0);
+      if (params.action === 'deduct_float' && cur < amt) {
+        throw new Error(`Float haitoshi kukata (Ana TZS ${cur.toLocaleString()}).`);
+      }
+      nextFloat = params.action === 'topup_float' ? cur + amt : Math.max(0, cur - amt);
+      tx.set(userRef, { wakalaFloatBalance: nextFloat, role: 'wakala', updatedAt: nowIso }, { merge: true });
+    });
+
+    const refCode = makeAdminRef('WKL-FLT');
+    await Promise.allSettled([
+      dbAdmin.collection('wallet_transactions').doc(refCode).set(
+        cleanUndefined({
+          id: refCode,
+          transactionId: refCode,
+          refCode,
+          ownerUid: uid,
+          type: params.action === 'topup_float' ? 'WALLET_DEPOSIT' : 'MONEY_SENT',
+          typeLabel: params.action === 'topup_float' ? 'Wakala Float Top-Up' : 'Wakala Float Deduction',
+          direction: params.action === 'topup_float' ? 'credit' : 'debit',
+          senderName: params.action === 'topup_float' ? 'PapoPay Admin Treasury' : snap.data()?.businessName || uid,
+          recipientName: params.action === 'topup_float' ? snap.data()?.businessName || uid : 'PapoPay Admin Treasury',
+          amount: amt,
+          fee: 0,
+          totalAmount: amt,
+          status: 'completed',
+          paymentMethod: 'Wakala Float',
+          title: params.action === 'topup_float' ? 'Kuongezewa Float ya Wakala' : 'Makato ya Float ya Wakala',
+          subtitle: reason || 'Wakala Float Settlement',
+          createdAt: nowIso,
+          createdAtMs: nowMs,
+        })
+      ),
+      writeAuditLog(dbAdmin, {
+        action: params.action === 'topup_float' ? 'ADMIN_WAKALA_FLOAT_TOPUP' : 'ADMIN_WAKALA_FLOAT_DEDUCT',
+        actorUid: params.actorUid,
+        actorEmail: params.actorEmail,
+        targetUid: uid,
+        refCode,
+        amount: amt,
+        details: { nextFloat, reason },
+      }),
+    ]);
+
+    return {
+      ok: true,
+      newFloat: nextFloat,
+      message: `Float ya Wakala imesasishwa. Float mpya: TZS ${nextFloat.toLocaleString()}.`,
+    };
+  }
+
+  if (params.action === 'update_details') {
+    const updates: Record<string, any> = { updatedAt: nowIso };
+    if (typeof params.businessName === 'string' && params.businessName.trim()) {
+      updates.businessName = params.businessName.trim().slice(0, 80);
+    }
+    if (typeof params.location === 'string' && params.location.trim()) {
+      updates.location = params.location.trim().slice(0, 120);
+    }
+    if (typeof params.commissionRate === 'number' && Number.isFinite(params.commissionRate)) {
+      updates.commissionRate = Math.max(0, Math.min(25, Number(params.commissionRate)));
+    }
+    await userRef.set(updates, { merge: true });
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WAKALA_UPDATED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: updates,
+    });
+    return { ok: true, message: 'Taarifa za Wakala zimehifadhiwa.' };
+  }
+
+  return { ok: false, error: 'Hatua ya Wakala haijatambuliwa.' };
+}
+
+export async function adminManageFaceProfile(
+  dbAdmin: any,
+  params: {
+    uid: string;
+    action: 'update_daily_limit' | 'revoke_face';
+    dailyLimit?: number;
+    reason?: string;
+    actorUid: string;
+    actorEmail?: string;
+  }
+): Promise<{ ok: boolean; message?: string; error?: string }> {
+  if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
+  const uid = String(params.uid || '').trim();
+  if (!uid) return { ok: false, error: 'Chagua wasifu wa uso kwanza.' };
+
+  const userRef = dbAdmin.collection('users').doc(uid);
+  const snap = await userRef.get();
+  const data = snap?.exists ? snap.data() || {} : {};
+  const phoneKey = normalizeTzPhoneServer(data.normalizedPhone || data.phone || data.phoneNumber || uid);
+  const nowIso = new Date().toISOString();
+
+  if (params.action === 'update_daily_limit') {
+    const cleanLimit = Math.round(Number(params.dailyLimit || 0));
+    if (!Number.isFinite(cleanLimit) || cleanLimit < 1000 || cleanLimit > 50_000_000) {
+      return { ok: false, error: 'Kikomo cha siku lazima kiwe kati ya TZS 1,000 na TZS 50,000,000.' };
+    }
+    if (snap?.exists) {
+      await userRef.set({ faceDailyLimit: cleanLimit, updatedAt: nowIso }, { merge: true });
+    }
+    updateWakalaFaceMirrorLimit(uid, cleanLimit);
+    if (phoneKey) updateWakalaFaceMirrorLimit(phoneKey, cleanLimit);
+
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_FACE_LIMIT_UPDATED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      amount: cleanLimit,
+      details: { reason: params.reason },
+    });
+    return { ok: true, message: `Kikomo cha FacePay kwa siku kimewekwa TZS ${cleanLimit.toLocaleString()}.` };
+  }
+
+  if (params.action === 'revoke_face') {
+    if (snap?.exists) {
+      await userRef.set(
+        {
+          hasFaceEnrolled: false,
+          faceDescriptor: null,
+          faceTemplates: null,
+          faceEmbeddingId: null,
+          biometricProfile: null,
+          faceRevokedAt: nowIso,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+    }
+    clearWakalaFaceMirrorEntry(uid);
+    if (phoneKey) clearWakalaFaceMirrorEntry(phoneKey);
+
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_FACE_BIOMETRIC_REVOKED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: { reason: params.reason || 'Revoked by Admin' },
+    });
+    return { ok: true, message: 'Usajili wa Uso (FacePay) umeondolewa kwa usalama.' };
+  }
+
+  return { ok: false, error: 'Hatua ya FacePay haijatambuliwa.' };
+}
+
+export async function adminManagePaymentLink(
+  dbAdmin: any,
+  params: {
+    action: 'create' | 'mark_paid' | 'cancel';
+    refCode?: string;
+    title?: string;
+    amountTZS?: number;
+    customerPhone?: string;
+    customerName?: string;
+    transactionRef?: string;
+    methodLabel?: string;
+    expiresHours?: number;
+    actorUid: string;
+    actorEmail?: string;
+  }
+): Promise<{ ok: boolean; message?: string; error?: string; record?: any }> {
+  if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
+
+  if (params.action === 'create') {
+    const title = String(params.title || '').trim();
+    const amount = Math.round(Number(params.amountTZS || 0));
+    if (!title || !Number.isFinite(amount) || amount < 100) {
+      return { ok: false, error: 'Weka kichwa cha malipo na kiasi (angalau TZS 100).' };
+    }
+    const record = await createEnhancedPaymentLink(dbAdmin, {
+      title: title.slice(0, 80),
+      amountTZS: amount,
+      customerPhone: params.customerPhone ? String(params.customerPhone).trim() : undefined,
+      customerName: params.customerName ? String(params.customerName).trim().slice(0, 60) : undefined,
+      expiresHours: Number(params.expiresHours || 48),
+    });
+
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_PAYMENT_LINK_CREATED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      refCode: record.refCode,
+      amount,
+      details: { title, checkoutUrl: record.checkoutUrl },
+    });
+
+    return { ok: true, message: `Link #${record.refCode} imeundwa.`, record };
+  }
+
+  const refCode = String(params.refCode || '').trim();
+  if (!refCode) return { ok: false, error: 'Taja RefCode ya Payment Link.' };
+  const snap = await dbAdmin.collection('payment_links').doc(refCode).get();
+  if (!snap?.exists) return { ok: false, error: `Link #${refCode} haipo.` };
+
+  if (params.action === 'mark_paid') {
+    await markEnhancedPaymentLinkPaid(dbAdmin, refCode, {
+      status: 'paid',
+      methodLabel: params.methodLabel || 'Admin Manual Settlement',
+      transactionRef: params.transactionRef || makeAdminRef('ADM-LNK'),
+    });
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_PAYMENT_LINK_MARKED_PAID',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      refCode,
+      amount: Number(snap.data()?.amount || 0),
+      details: { transactionRef: params.transactionRef },
+    });
+    return { ok: true, message: `Link #${refCode} imethibitishwa kama PAID.` };
+  }
+
+  if (params.action === 'cancel') {
+    await dbAdmin.collection('payment_links').doc(refCode).set(
+      {
+        status: 'cancelled',
+        cancelledAt: new Date().toISOString(),
+        cancelledBy: params.actorEmail || params.actorUid,
+      },
+      { merge: true }
+    );
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_PAYMENT_LINK_CANCELLED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      refCode,
+    });
+    return { ok: true, message: `Link #${refCode} imefutwa (Cancelled).` };
+  }
+
+  return { ok: false, error: 'Hatua ya Payment Link haijatambuliwa.' };
+}

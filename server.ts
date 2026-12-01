@@ -56,6 +56,13 @@ import {
 } from "./api/_lib/whatsappFlows";
 import { renderPapoPayVisualReceiptPngBuffer } from "./api/_lib/papoPngRenderer";
 import { lookupPublicRideByIdOrCode, pingPublicRideViewer } from "./api/_lib/publicRideTracker";
+import {
+  adminManageFaceProfile,
+  adminManagePaymentLink,
+  adminManageWakala,
+  adminPerformWalletAction,
+  getPapoPayAdminOverview,
+} from "./api/_lib/papopayAdmin";
 
 dotenv.config();
 
@@ -1933,7 +1940,11 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           withdrawalFeeMin: settings.withdrawalFeeMin,
           withdrawalMinAmount: settings.withdrawalMinAmount,
           withdrawalMaxAmount: settings.withdrawalMaxAmount,
+          facePayDefaultDailyLimit: settings.facePayDefaultDailyLimit,
+          lipaNambaNumber: settings.lipaNambaNumber,
+          lipaNambaName: settings.lipaNambaName,
           enabledNetworks: settings.enabledNetworks,
+          features: settings.features,
           b2cProvider: settings.b2cProvider,
           daliPayDisbursementApiDisabled: settings.daliPayDisbursementApiDisabled,
           networks: SUPPORTED_MOBILE_MONEY_NETWORKS.map((n) => ({
@@ -2318,7 +2329,11 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         withdrawalFeeMin: body.withdrawalFeeMin !== undefined ? Number(body.withdrawalFeeMin) : undefined,
         withdrawalMinAmount: body.withdrawalMinAmount !== undefined ? Number(body.withdrawalMinAmount) : undefined,
         withdrawalMaxAmount: body.withdrawalMaxAmount !== undefined ? Number(body.withdrawalMaxAmount) : undefined,
+        facePayDefaultDailyLimit: body.facePayDefaultDailyLimit !== undefined ? Number(body.facePayDefaultDailyLimit) : undefined,
+        lipaNambaNumber: typeof body.lipaNambaNumber === "string" ? body.lipaNambaNumber : undefined,
+        lipaNambaName: typeof body.lipaNambaName === "string" ? body.lipaNambaName : undefined,
         enabledNetworks: body.enabledNetworks,
+        features: body.features,
         b2cProvider: body.b2cProvider,
         daliPayDisbursementApiDisabled:
           typeof body.daliPayDisbursementApiDisabled === "boolean"
@@ -2331,6 +2346,205 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       return res.status(200).json(result);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to update treasury config" });
+    }
+  });
+
+  // Full PapoPay Admin Command Center Overview
+  app.get("/api/admin/papopay/overview", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const data = await getPapoPayAdminOverview(dbAdmin);
+      return res.json({ ok: true, ...data });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load PapoPay admin data" });
+    }
+  });
+
+  // PapoPay Admin Wallet Action (Credit/Debit, Points, Escrow Release, Freeze, Reset PIN, KYC, Create Wallet)
+  app.post("/api/admin/papopay/wallet-action", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const body = req.body || {};
+      const result = await adminPerformWalletAction(dbAdmin, {
+        action: body.action,
+        uid: body.uid,
+        phone: body.phone,
+        displayName: body.displayName,
+        username: body.username,
+        amount: body.amount !== undefined ? Number(body.amount) : undefined,
+        pointsDelta: body.pointsDelta !== undefined ? Number(body.pointsDelta) : undefined,
+        reason: body.reason,
+        actorUid: authRes.admin.uid,
+        actorEmail: authRes.admin.email,
+      });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+
+      const notifyPhone = String(result.phone || body.phone || "").replace(/\D/g, "");
+      if (body.notifyUser !== false && notifyPhone.length >= 9) {
+        if (body.action === "credit" && Number(body.amount || 0) > 0) {
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: notifyPhone,
+            text:
+              `💰 *SALIO LIMEONGEZWA PAPOWALLET*\n\n` +
+              `• Kiasi: *+TZS ${Number(body.amount).toLocaleString()}/=*\n` +
+              `• Salio Jipya: *TZS ${Number(result.newBalance || 0).toLocaleString()}/=*\n` +
+              `${body.reason ? `• Maelezo: ${String(body.reason).slice(0, 120)}\n` : ''}\n` +
+              `Asante kwa kutumia PapoPay!`,
+          }).catch(() => {});
+        } else if (body.action === "debit" && Number(body.amount || 0) > 0) {
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: notifyPhone,
+            text:
+              `🔔 *TAARIFA YA MAKATO PAPOWALLET*\n\n` +
+              `• Kiasi: *-TZS ${Number(body.amount).toLocaleString()}/=*\n` +
+              `• Salio Jipya: *TZS ${Number(result.newBalance || 0).toLocaleString()}/=*\n` +
+              `${body.reason ? `• Maelezo: ${String(body.reason).slice(0, 120)}\n` : ''}`,
+          }).catch(() => {});
+        } else if (body.action === "release_reserved") {
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: notifyPhone,
+            text:
+              `✅ *FEDHA ZA ESCROW ZIMEACHILIWA*\n\n` +
+              `• Salio Jipya Kuu: *TZS ${Number(result.newBalance || 0).toLocaleString()}/=*`,
+          }).catch(() => {});
+        }
+      }
+
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Wallet action failed" });
+    }
+  });
+
+  // PapoPay Admin Wakala Action (Approve, Suspend, Top-up/Deduct Float, Edit Commission)
+  app.post("/api/admin/papopay/wakala-action", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const body = req.body || {};
+      const result = await adminManageWakala(dbAdmin, {
+        uid: body.uid,
+        action: body.action,
+        amount: body.amount !== undefined ? Number(body.amount) : undefined,
+        commissionRate: body.commissionRate !== undefined ? Number(body.commissionRate) : undefined,
+        businessName: body.businessName,
+        location: body.location,
+        reason: body.reason,
+        actorUid: authRes.admin.uid,
+        actorEmail: authRes.admin.email,
+      });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Wakala action failed" });
+    }
+  });
+
+  // PapoPay Admin FacePay Action (Update Daily Limit or Revoke Biometric Face)
+  app.post("/api/admin/papopay/face-action", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const body = req.body || {};
+      const result = await adminManageFaceProfile(dbAdmin, {
+        uid: body.uid,
+        action: body.action,
+        dailyLimit: body.dailyLimit !== undefined ? Number(body.dailyLimit) : undefined,
+        reason: body.reason,
+        actorUid: authRes.admin.uid,
+        actorEmail: authRes.admin.email,
+      });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "FacePay action failed" });
+    }
+  });
+
+  // PapoPay Admin Payment Links Action (Create, Mark Paid, Cancel)
+  app.post("/api/admin/papopay/payment-link-action", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const body = req.body || {};
+      const result = await adminManagePaymentLink(dbAdmin, {
+        action: body.action,
+        refCode: body.refCode,
+        title: body.title,
+        amountTZS: body.amountTZS !== undefined ? Number(body.amountTZS) : undefined,
+        customerPhone: body.customerPhone,
+        customerName: body.customerName,
+        transactionRef: body.transactionRef,
+        methodLabel: body.methodLabel,
+        expiresHours: body.expiresHours !== undefined ? Number(body.expiresHours) : undefined,
+        actorUid: authRes.admin.uid,
+        actorEmail: authRes.admin.email,
+      });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Payment link action failed" });
+    }
+  });
+
+  // PapoPay Admin Extended Config
+  app.post("/api/admin/papopay/config", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const body = req.body || {};
+      const result = await updatePapoPayTreasuryConfig(dbAdmin, {
+        actorUid: authRes.admin.uid,
+        actorEmail: authRes.admin.email,
+        transferFeePercent: body.transferFeePercent !== undefined ? Number(body.transferFeePercent) : undefined,
+        transferFeeFlat: body.transferFeeFlat !== undefined ? Number(body.transferFeeFlat) : undefined,
+        transferFeeMin: body.transferFeeMin !== undefined ? Number(body.transferFeeMin) : undefined,
+        withdrawalFeePercent: body.withdrawalFeePercent !== undefined ? Number(body.withdrawalFeePercent) : undefined,
+        withdrawalFeeMin: body.withdrawalFeeMin !== undefined ? Number(body.withdrawalFeeMin) : undefined,
+        withdrawalMinAmount: body.withdrawalMinAmount !== undefined ? Number(body.withdrawalMinAmount) : undefined,
+        withdrawalMaxAmount: body.withdrawalMaxAmount !== undefined ? Number(body.withdrawalMaxAmount) : undefined,
+        facePayDefaultDailyLimit: body.facePayDefaultDailyLimit !== undefined ? Number(body.facePayDefaultDailyLimit) : undefined,
+        lipaNambaNumber: typeof body.lipaNambaNumber === "string" ? body.lipaNambaNumber : undefined,
+        lipaNambaName: typeof body.lipaNambaName === "string" ? body.lipaNambaName : undefined,
+        enabledNetworks: body.enabledNetworks,
+        features: body.features,
+        b2cProvider: body.b2cProvider,
+        daliPayDisbursementApiDisabled:
+          typeof body.daliPayDisbursementApiDisabled === "boolean"
+            ? body.daliPayDisbursementApiDisabled
+            : undefined,
+      });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to update PapoPay config" });
     }
   });
 

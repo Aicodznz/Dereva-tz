@@ -209,6 +209,11 @@ export default function WakalaDashboard() {
       const merged = mergeCustomersWithDemo(fresh);
       setCustomers(merged);
       const enrolledCount = merged.filter((c) => c.source !== 'demo' && c.isRegistered).length;
+      if (searchStateRef.current === 'unregistered' && !isCustomerConfirmed && !isQuickEnrolling) {
+        setSearchState('idle_no_face');
+        setMatchedCustomer(null);
+        setActiveSubject(null);
+      }
       toast.success(`Imesawazisha wateja ${enrolledCount} waliosajiliwa uso kutoka mtandaoni.`);
     } catch {
       toast.error('Imeshindwa kusawazisha kwa muda huu.');
@@ -234,6 +239,10 @@ export default function WakalaDashboard() {
   // 'customer_found' -> customer verified, waiting for confirmation or services active
   // 'unregistered' -> face present but not in system, display registration form
   const [searchState, setSearchState] = useState<'idle_no_face' | 'searching_db' | 'customer_found' | 'unregistered'>('idle_no_face');
+  const searchStateRef = useRef<'idle_no_face' | 'searching_db' | 'customer_found' | 'unregistered'>('idle_no_face');
+  useEffect(() => {
+    searchStateRef.current = searchState;
+  }, [searchState]);
   const [searchProgress, setSearchProgress] = useState<number>(0);
   const [matchedCustomer, setMatchedCustomer] = useState<SimulatedCustomer | null>(null);
   const [isCustomerConfirmed, setIsCustomerConfirmed] = useState<boolean>(false);
@@ -431,6 +440,9 @@ export default function WakalaDashboard() {
     return 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80';
   };
 
+  const lastCloudDescriptorSigRef = useRef<string>('');
+  const unregisteredRetryTimerRef = useRef<NodeJS.Timeout | null>(null);
+
   useEffect(() => {
     startCamera();
     ensureFaceModelsLoaded().catch(() => {});
@@ -440,12 +452,28 @@ export default function WakalaDashboard() {
     setIsCustomerConfirmed(false);
 
     const unsubFaces = subscribeEnrolledFaceCustomers((realList) => {
-      setCustomers(mergeCustomersWithDemo(realList));
+      const merged = mergeCustomersWithDemo(realList);
+      setCustomers(merged);
+      const sig = realList
+        .filter((c) => c.isRegistered && Array.isArray(c.faceDescriptor) && c.faceDescriptor.length === 128)
+        .map((c) => c.normalizedPhone || c.id)
+        .sort()
+        .join(',');
+      if (sig && sig !== lastCloudDescriptorSigRef.current) {
+        lastCloudDescriptorSigRef.current = sig;
+        if (searchStateRef.current === 'unregistered' && !isSearchingRef.current) {
+          setSearchState('idle_no_face');
+          setMatchedCustomer(null);
+        }
+      }
     });
 
     return () => {
       stopCamera();
       unsubFaces();
+      if (unregisteredRetryTimerRef.current) {
+        clearTimeout(unregisteredRetryTimerRef.current);
+      }
     };
   }, []);
 
@@ -493,11 +521,33 @@ export default function WakalaDashboard() {
           facePresenceCountRef.current = 0;
           executeLiveCameraSearch();
         }
+      } else if (
+        readyToVerify &&
+        searchState === 'unregistered' &&
+        !isSearchingRef.current &&
+        !isEnrollOpen &&
+        !isQuickEnrolling &&
+        !isNewCustomerModalOpen &&
+        !quickEnrollName.trim() &&
+        !quickEnrollPhone.trim() &&
+        !unregisteredRetryTimerRef.current
+      ) {
+        // Gently retry 1:N scan if face stays steady in front of camera (e.g. after cloud sync / lighting improves)
+        unregisteredRetryTimerRef.current = setTimeout(() => {
+          unregisteredRetryTimerRef.current = null;
+          if (searchStateRef.current === 'unregistered' && !isSearchingRef.current && !isNewCustomerModalOpen && !isEnrollOpen) {
+            setSearchState('idle_no_face');
+          }
+        }, 4500);
       } else if (!readyToVerify) {
         facePresenceCountRef.current = 0;
       }
     } else {
       facePresenceCountRef.current = 0;
+      if (unregisteredRetryTimerRef.current) {
+        clearTimeout(unregisteredRetryTimerRef.current);
+        unregisteredRetryTimerRef.current = null;
+      }
 
       // When person steps away from the camera, return to idle standby (only if not actively enrolling)
       if (
@@ -516,7 +566,7 @@ export default function WakalaDashboard() {
             setActiveSubject(null);
           }
           faceAbsentTimeoutRef.current = null;
-        }, searchState === 'unregistered' ? 7500 : 4000);
+        }, searchState === 'unregistered' ? 5000 : 4000);
       }
     }
   };
@@ -611,8 +661,8 @@ export default function WakalaDashboard() {
         }));
 
       const result = await identifyCustomerFromCamera(frozenCanvas, candidates, {
-        mirrored: false, // frozenCanvas was already mirrored when captured
-        maxDistance: 0.50,
+        mirrored: false, // frozenCanvas was already mirrored when captured (with mirror-invariance fallback inside)
+        maxDistance: 0.57,
         enforceQuality: false,
         requireLiveness: requireSmileOrBlink,
         livenessSignals: {
@@ -1183,11 +1233,17 @@ export default function WakalaDashboard() {
 
       // Check duplicate face against existing customers with different phone numbers
       const existingAll = await loadRegisteredFaceCustomers();
-      const dupCheck = matchFaceDescriptor(
-        descriptor,
-        existingAll.filter(c => c.isRegistered && c.normalizedPhone !== normPhone),
-        0.42
-      );
+      const otherEnrolled = existingAll.filter(c => c.isRegistered && c.normalizedPhone !== normPhone);
+      let dupCheck = matchFaceDescriptor(descriptor, otherEnrolled, 0.52);
+      if (!dupCheck.matched && photo.startsWith('data:')) {
+        const flippedRes = await extractFaceBiometrics(photo, {
+          mirrored: true,
+          isReferencePortrait: true
+        });
+        if (flippedRes.ok) {
+          dupCheck = matchFaceDescriptor(flippedRes.descriptor, otherEnrolled, 0.52);
+        }
+      }
       if (dupCheck.matched && dupCheck.candidate) {
         toast.warning(
           `Uso huu tayari umesajiliwa kwa jina la ${dupCheck.candidate.name} (${dupCheck.candidate.phone}).`,
@@ -3753,11 +3809,19 @@ export default function WakalaDashboard() {
               {/* RIGHT: MATCHED CUSTOMER WALLET & CASH OPERATIONS (KUWEKA & KUTOA PESA) */}
               <div className="lg:col-span-7 flex flex-col space-y-4">
                 {!matchedCustomer ? (
-                  /* EMPTY STATE - PROMPT TO SCAN FACE */
+                  /* EMPTY OR UNREGISTERED STATE - PROMPT TO SCAN OR REGISTER */
                   <div className="p-8 rounded-3xl bg-[#0c1424] border border-white/10 flex flex-col items-center justify-center text-center space-y-4 min-h-[380px]">
                     <div className="relative">
-                      <div className="w-20 h-20 rounded-3xl bg-cyan-500/10 border-2 border-dashed border-cyan-500/40 flex items-center justify-center text-cyan-400">
-                        <ScanFace className="w-10 h-10 animate-pulse" />
+                      <div className={`w-20 h-20 rounded-3xl border-2 border-dashed flex items-center justify-center ${
+                        searchState === 'unregistered'
+                          ? 'bg-amber-500/15 border-amber-400/50 text-amber-400'
+                          : 'bg-cyan-500/10 border-cyan-500/40 text-cyan-400'
+                      }`}>
+                        {searchState === 'unregistered' ? (
+                          <UserX className="w-10 h-10" />
+                        ) : (
+                          <ScanFace className="w-10 h-10 animate-pulse" />
+                        )}
                       </div>
                       <span className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-amber-500 text-neutral-950 flex items-center justify-center text-xs font-black">
                         !
@@ -3765,9 +3829,15 @@ export default function WakalaDashboard() {
                     </div>
 
                     <div className="max-w-md space-y-1.5">
-                      <h3 className="text-base font-bold text-white">Elekeza Kamera Kwenye Uso wa Mteja</h3>
+                      <h3 className="text-base font-bold text-white">
+                        {searchState === 'unregistered'
+                          ? 'Sura Haijatambuliwa Kwenye Mfumo'
+                          : 'Elekeza Kamera Kwenye Uso wa Mteja'}
+                      </h3>
                       <p className="text-xs text-neutral-400 leading-relaxed">
-                        Mteja hahitaji kubeba kadi wala simu! Mfumo wa AI Face Biometrics utamtambua moja kwa moja na kufungua pochi yake ya PapoPay.
+                        {searchState === 'unregistered'
+                          ? 'Ikiwa mteja huyu tayari alisajiliwa (mf. kwenye simu au WhatsApp), hakikisha mwanga unatosha kisha bofya Skani Tena au Sync Sasa. Kama ni mgeni, msajili sasa.'
+                          : 'Mteja hahitaji kubeba kadi wala simu! Mfumo wa AI Face Biometrics utamtambua moja kwa moja na kufungua pochi yake ya PapoPay.'}
                       </p>
                     </div>
 
@@ -3781,7 +3851,7 @@ export default function WakalaDashboard() {
                         className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-bold text-xs flex items-center gap-2 cursor-pointer shadow-lg shadow-cyan-500/20"
                       >
                         <Camera className="w-4 h-4" />
-                        <span>Skani Uso wa Mteja Sasa</span>
+                        <span>{searchState === 'unregistered' ? 'Skani Uso Tena Sasa' : 'Skani Uso wa Mteja Sasa'}</span>
                       </button>
 
                       <button

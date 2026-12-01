@@ -42,6 +42,7 @@ import { WidgetCanvasBuilder } from './admin/WidgetCanvasBuilder';
 import { AppModulesStudio } from './admin/AppModulesStudio';
 import { CssAnimatedTextStudio } from './admin/CssAnimatedTextStudio';
 import AdminPapoShareStendi from './admin/AdminPapoShareStendi';
+import { PapoPayAdminCenter } from './admin/PapoPayAdminCenter';
 import { GeoLibreZoneEditor, GeoLibreSpatialAnalyticsPanel, GeoEditorMode } from './admin/GeoLibreAdminStudio';
 import { normalizeLatLngList, toFirestoreLatLngList } from '../lib/geoLibreEngine';
 import { Switch } from '@/components/ui/switch';
@@ -129,7 +130,7 @@ interface ProductWithVendor extends Product {
   hidden?: boolean;
 }
 
-type AdminTab = 'overview' | 'vendors' | 'drivers' | 'products' | 'users' | 'orders' | 'banners' | 'notifications' | 'coupons' | 'settings' | 'live_map' | 'payouts' | 'analytics' | 'twilio_responder' | 'meta_mcp' | 'page_canvas' | 'app_modules' | 'text_animations' | 'paposhare_stendi';
+type AdminTab = 'overview' | 'papopay' | 'vendors' | 'drivers' | 'products' | 'users' | 'orders' | 'banners' | 'notifications' | 'coupons' | 'settings' | 'live_map' | 'payouts' | 'analytics' | 'twilio_responder' | 'meta_mcp' | 'page_canvas' | 'app_modules' | 'text_animations' | 'paposhare_stendi';
 
 interface Coupon {
   id?: string;
@@ -1268,6 +1269,7 @@ export default function AdminDashboard() {
     { id: 'meta_mcp', label: 'Meta MCP Hub', icon: Zap },
     { id: 'twilio_responder', label: 'Meta Bot Studio', icon: MessageSquare },
     { id: 'live_map', label: 'Monitor & Ramani', icon: Globe },
+    { id: 'papopay', label: 'PapoPay Manager', icon: Wallet },
     { id: 'payouts', label: 'Payouts', icon: Wallet },
     { id: 'analytics', label: 'Insights', icon: BarChart3 },
     { id: 'settings', label: t('admin_settings'), icon: Settings },
@@ -1278,6 +1280,7 @@ export default function AdminDashboard() {
       title: "Kuu (Core)",
       items: [
         { id: 'overview', label: t('admin_overview') || 'Overview', icon: BarChart3 },
+        { id: 'papopay', label: 'PapoPay Manager', icon: Wallet },
         { id: 'live_map', label: 'Monitor & Ramani', icon: Globe },
         { id: 'analytics', label: 'Insights', icon: BarChart3 },
       ]
@@ -1571,13 +1574,22 @@ export default function AdminDashboard() {
                       Wateja waliolipia kupitia Lipa Namba {PAPO_LIPA_NAMBA} huonekana hapa. Bonyeza Thibitisha Malipo ili kuongeza salio lao na kutuma risiti WhatsApp papo hapo.
                     </CardDescription>
                   </div>
-                  <Button
-                    variant="outline"
-                    onClick={() => setActiveTab('orders')}
-                    className="rounded-xl border-emerald-300 text-emerald-800 dark:text-emerald-200 font-bold text-xs shrink-0 cursor-pointer"
-                  >
-                    Fungua Oda Zote
-                  </Button>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <Button
+                      variant="outline"
+                      onClick={() => setActiveTab('papopay')}
+                      className="rounded-xl border-emerald-300 text-emerald-800 dark:text-emerald-200 font-bold text-xs shrink-0 cursor-pointer"
+                    >
+                      PapoPay Manager
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => setActiveTab('orders')}
+                      className="rounded-xl border-emerald-300 text-emerald-800 dark:text-emerald-200 font-bold text-xs shrink-0 cursor-pointer"
+                    >
+                      Fungua Oda Zote
+                    </Button>
+                  </div>
                 </CardHeader>
                 {pendingLipaNambaOrders.length > 0 && (
                   <CardContent className="space-y-3 pt-0">
@@ -2100,6 +2112,15 @@ export default function AdminDashboard() {
           </motion.div>
         )}
 
+        {activeTab === 'papopay' && (
+          <motion.div key="papopay">
+            <PapoPayAdminCenter
+              onConfirmLipaNambaOrder={confirmOrderPaymentViaServer}
+              confirmingOrderId={confirmingOrderId}
+            />
+          </motion.div>
+        )}
+
         {activeTab === 'payouts' && (
            <motion.div key="payouts" className="space-y-8">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -2111,7 +2132,14 @@ export default function AdminDashboard() {
                        Dhibiti maombi ya Mobile Money Withdrawals (M-Pesa, Tigo Pesa, Airtel, HaloPesa), Reserved Escrow, Ada &amp; Ledger.
                     </p>
                  </div>
-                 <div className="flex gap-2">
+                 <div className="flex flex-wrap gap-2">
+                    <Button
+                      onClick={() => setActiveTab('papopay')}
+                      className="rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-bold uppercase text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>Fungua PapoPay Full Manager</span>
+                    </Button>
                     <Button
                       variant="outline"
                       onClick={loadTreasuryOverview}

@@ -20,6 +20,17 @@ export const SUPPORTED_MOBILE_MONEY_NETWORKS: Array<{
   { id: 'HALOPESA', name: 'HaloPesa', shortName: 'HaloPesa', prefixes: ['062'] },
 ];
 
+export interface PapoPayFeatureToggles {
+  papopayEnabled: boolean;
+  facePayEnabled: boolean;
+  p2pEnabled: boolean;
+  mobileWithdrawalsEnabled: boolean;
+  paymentLinksEnabled: boolean;
+  virtualCardsEnabled: boolean;
+  wakalaKioskEnabled: boolean;
+  maintenanceMode: boolean;
+}
+
 export interface PapoPayTreasurySettings {
   transferFeePercent: number;
   transferFeeFlat: number;
@@ -28,7 +39,11 @@ export interface PapoPayTreasurySettings {
   withdrawalFeeMin: number;
   withdrawalMinAmount: number;
   withdrawalMaxAmount: number;
+  facePayDefaultDailyLimit: number;
+  lipaNambaNumber: string;
+  lipaNambaName: string;
   enabledNetworks: Record<MobileMoneyNetwork, boolean>;
+  features: PapoPayFeatureToggles;
   b2cProvider: 'manual_settlement' | 'dalipay_api' | 'custom_b2c';
   daliPayDisbursementApiDisabled: boolean;
   daliPayDisabledMessage?: string;
@@ -47,11 +62,24 @@ export function getDefaultPapoPayTreasurySettings(): PapoPayTreasurySettings {
     withdrawalFeeMin: 100,
     withdrawalMinAmount: 1000,
     withdrawalMaxAmount: 5000000,
+    facePayDefaultDailyLimit: 500000,
+    lipaNambaNumber: '5656565',
+    lipaNambaName: 'PAPO HAPO TRANSPORT',
     enabledNetworks: {
       MPESA: true,
       TIGO: true,
       AIRTEL: true,
       HALOPESA: true,
+    },
+    features: {
+      papopayEnabled: true,
+      facePayEnabled: true,
+      p2pEnabled: true,
+      mobileWithdrawalsEnabled: true,
+      paymentLinksEnabled: true,
+      virtualCardsEnabled: true,
+      wakalaKioskEnabled: true,
+      maintenanceMode: false,
     },
     b2cProvider: envEnabled ? 'dalipay_api' : 'manual_settlement',
     daliPayDisbursementApiDisabled: !envEnabled,
@@ -69,6 +97,7 @@ export async function getPapoPayTreasurySettings(dbAdmin: any): Promise<PapoPayT
     if (!snap?.exists) return defaults;
     const raw = snap.data() || {};
     const nets = raw.enabledNetworks || {};
+    const feat = raw.features || {};
     const daliDisabledFlag =
       typeof raw.daliPayDisbursementApiDisabled === 'boolean'
         ? raw.daliPayDisbursementApiDisabled
@@ -92,11 +121,27 @@ export async function getPapoPayTreasurySettings(dbAdmin: any): Promise<PapoPayT
       withdrawalFeeMin: Math.max(0, Number(raw.withdrawalFeeMin ?? defaults.withdrawalFeeMin)),
       withdrawalMinAmount: Math.max(100, Number(raw.withdrawalMinAmount ?? defaults.withdrawalMinAmount)),
       withdrawalMaxAmount: Math.max(1000, Number(raw.withdrawalMaxAmount ?? defaults.withdrawalMaxAmount)),
+      facePayDefaultDailyLimit: Math.max(
+        1000,
+        Number(raw.facePayDefaultDailyLimit ?? defaults.facePayDefaultDailyLimit)
+      ),
+      lipaNambaNumber: String(raw.lipaNambaNumber || defaults.lipaNambaNumber).trim().slice(0, 32),
+      lipaNambaName: String(raw.lipaNambaName || defaults.lipaNambaName).trim().slice(0, 80),
       enabledNetworks: {
         MPESA: nets.MPESA !== false,
         TIGO: nets.TIGO !== false,
         AIRTEL: nets.AIRTEL !== false,
         HALOPESA: nets.HALOPESA !== false,
+      },
+      features: {
+        papopayEnabled: feat.papopayEnabled !== false,
+        facePayEnabled: feat.facePayEnabled !== false,
+        p2pEnabled: feat.p2pEnabled !== false,
+        mobileWithdrawalsEnabled: feat.mobileWithdrawalsEnabled !== false,
+        paymentLinksEnabled: feat.paymentLinksEnabled !== false,
+        virtualCardsEnabled: feat.virtualCardsEnabled !== false,
+        wakalaKioskEnabled: feat.wakalaKioskEnabled !== false,
+        maintenanceMode: Boolean(feat.maintenanceMode),
       },
       b2cProvider: provider,
       daliPayDisbursementApiDisabled: daliDisabledFlag,

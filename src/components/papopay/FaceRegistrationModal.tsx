@@ -262,7 +262,17 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       );
 
       setAnalysisProgress(65);
-      const dupCheck = matchFaceDescriptor(centroid, otherCustomers, 0.42);
+      const otherRegistered = otherCustomers;
+      let dupCheck = matchFaceDescriptor(centroid, otherRegistered, 0.52);
+      if (!dupCheck.matched && bestSample?.photoUrl?.startsWith('data:')) {
+        const flippedSample = await extractFaceBiometrics(bestSample.photoUrl, {
+          mirrored: true,
+          isReferencePortrait: true
+        });
+        if (flippedSample.ok) {
+          dupCheck = matchFaceDescriptor(flippedSample.descriptor, otherRegistered, 0.52);
+        }
+      }
       if (dupCheck.matched && dupCheck.candidate) {
         setStep('camera_capture');
         setStageIndex(0);

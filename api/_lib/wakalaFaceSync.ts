@@ -198,7 +198,7 @@ export async function upsertWakalaFaceCustomer(
 
   const descriptor = sanitizeDescriptorServer(input.faceDescriptor);
   const templates = sanitizeTemplatesServer(input.faceTemplates);
-  const photoUrl = String(input.photoUrl || input.facePhotoUrl || '').trim() || DEFAULT_AVATAR;
+  const rawPhotoUrl = String(input.photoUrl || input.facePhotoUrl || '').trim();
 
   let docId = rawId && !rawId.startsWith('cust_') ? rawId : '';
   let existingData: any = null;
@@ -272,11 +272,16 @@ export async function upsertWakalaFaceCustomer(
       `EMB-TZ-${normPhone.slice(-4) || docId.slice(-4)}-${Math.floor(100 + Math.random() * 900)}`
   );
 
+  const resolvedPhotoUrl =
+    rawPhotoUrl && rawPhotoUrl !== DEFAULT_AVATAR
+      ? rawPhotoUrl
+      : String(existingData?.facePhotoUrl || existingData?.photoURL || DEFAULT_AVATAR);
+
   // Guard size of photoUrl so Firestore doc stays comfortably < 950KB
   const safePhotoUrl =
-    photoUrl.startsWith('data:') && photoUrl.length > 520_000
+    resolvedPhotoUrl.startsWith('data:') && resolvedPhotoUrl.length > 520_000
       ? existingData?.facePhotoUrl || DEFAULT_AVATAR
-      : photoUrl;
+      : resolvedPhotoUrl;
 
   const firestorePayload: any = cleanUndefined({
     uid: docId,
@@ -454,3 +459,34 @@ export async function recordWakalaFaceTxServer(
 
   return { ok: true };
 }
+
+export function clearWakalaFaceMirrorEntry(uidOrPhone: string): void {
+  const cleanId = String(uidOrPhone || '').trim();
+  const cleanNorm = normalizeTzPhoneServer(cleanId);
+  for (const [key, entry] of serverFaceMirror.entries()) {
+    if (
+      key === cleanId ||
+      (cleanNorm && (key === cleanNorm || entry.normalizedPhone === cleanNorm)) ||
+      entry.id === cleanId ||
+      entry.uid === cleanId
+    ) {
+      serverFaceMirror.delete(key);
+    }
+  }
+}
+
+export function updateWakalaFaceMirrorLimit(uidOrPhone: string, dailyLimit: number): void {
+  const cleanId = String(uidOrPhone || '').trim();
+  const cleanNorm = normalizeTzPhoneServer(cleanId);
+  for (const [key, entry] of serverFaceMirror.entries()) {
+    if (
+      key === cleanId ||
+      (cleanNorm && (key === cleanNorm || entry.normalizedPhone === cleanNorm)) ||
+      entry.id === cleanId ||
+      entry.uid === cleanId
+    ) {
+      serverFaceMirror.set(key, { ...entry, dailyLimit });
+    }
+  }
+}
+

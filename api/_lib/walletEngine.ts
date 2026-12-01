@@ -15,6 +15,7 @@ import {
   getPapoPayTreasurySettings,
   MobileMoneyNetwork,
   normalizeMobileMoneyNetwork,
+  PapoPayFeatureToggles,
   PapoPayTreasurySettings,
 } from './payoutProviders.js';
 import { normalizePhoneForDaliPay } from './dalipay.js';
@@ -1943,7 +1944,11 @@ export async function updatePapoPayTreasuryConfig(
     withdrawalFeeMin?: number;
     withdrawalMinAmount?: number;
     withdrawalMaxAmount?: number;
+    facePayDefaultDailyLimit?: number;
+    lipaNambaNumber?: string;
+    lipaNambaName?: string;
     enabledNetworks?: Partial<Record<MobileMoneyNetwork, boolean>>;
+    features?: Partial<PapoPayFeatureToggles>;
     b2cProvider?: PapoPayTreasurySettings['b2cProvider'];
     daliPayDisbursementApiDisabled?: boolean;
   }
@@ -1953,32 +1958,50 @@ export async function updatePapoPayTreasuryConfig(
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
 
+  const nextMin =
+    typeof params.withdrawalMinAmount === 'number' && Number.isFinite(params.withdrawalMinAmount)
+      ? Math.max(100, Math.round(params.withdrawalMinAmount))
+      : current.withdrawalMinAmount;
+  const nextMax =
+    typeof params.withdrawalMaxAmount === 'number' && Number.isFinite(params.withdrawalMaxAmount)
+      ? Math.max(nextMin, Math.round(params.withdrawalMaxAmount))
+      : Math.max(nextMin, current.withdrawalMaxAmount);
+
   const nextSettings: PapoPayTreasurySettings = {
     ...current,
-    ...(typeof params.transferFeePercent === 'number'
+    ...(typeof params.transferFeePercent === 'number' && Number.isFinite(params.transferFeePercent)
       ? { transferFeePercent: Math.max(0, Math.min(20, Number(params.transferFeePercent))) }
       : {}),
-    ...(typeof params.transferFeeFlat === 'number'
-      ? { transferFeeFlat: Math.max(0, Number(params.transferFeeFlat)) }
+    ...(typeof params.transferFeeFlat === 'number' && Number.isFinite(params.transferFeeFlat)
+      ? { transferFeeFlat: Math.max(0, Math.round(params.transferFeeFlat)) }
       : {}),
-    ...(typeof params.transferFeeMin === 'number'
-      ? { transferFeeMin: Math.max(0, Number(params.transferFeeMin)) }
+    ...(typeof params.transferFeeMin === 'number' && Number.isFinite(params.transferFeeMin)
+      ? { transferFeeMin: Math.max(0, Math.round(params.transferFeeMin)) }
       : {}),
-    ...(typeof params.withdrawalFeePercent === 'number'
+    ...(typeof params.withdrawalFeePercent === 'number' && Number.isFinite(params.withdrawalFeePercent)
       ? { withdrawalFeePercent: Math.max(0, Math.min(20, Number(params.withdrawalFeePercent))) }
       : {}),
-    ...(typeof params.withdrawalFeeMin === 'number'
-      ? { withdrawalFeeMin: Math.max(0, Number(params.withdrawalFeeMin)) }
+    ...(typeof params.withdrawalFeeMin === 'number' && Number.isFinite(params.withdrawalFeeMin)
+      ? { withdrawalFeeMin: Math.max(0, Math.round(params.withdrawalFeeMin)) }
       : {}),
-    ...(typeof params.withdrawalMinAmount === 'number'
-      ? { withdrawalMinAmount: Math.max(100, Number(params.withdrawalMinAmount)) }
+    withdrawalMinAmount: nextMin,
+    withdrawalMaxAmount: nextMax,
+    ...(typeof params.facePayDefaultDailyLimit === 'number' && Number.isFinite(params.facePayDefaultDailyLimit)
+      ? { facePayDefaultDailyLimit: Math.max(1000, Math.min(50000000, Math.round(params.facePayDefaultDailyLimit))) }
       : {}),
-    ...(typeof params.withdrawalMaxAmount === 'number'
-      ? { withdrawalMaxAmount: Math.max(1000, Number(params.withdrawalMaxAmount)) }
+    ...(typeof params.lipaNambaNumber === 'string' && params.lipaNambaNumber.trim()
+      ? { lipaNambaNumber: params.lipaNambaNumber.trim().slice(0, 32) }
+      : {}),
+    ...(typeof params.lipaNambaName === 'string' && params.lipaNambaName.trim()
+      ? { lipaNambaName: params.lipaNambaName.trim().slice(0, 80) }
       : {}),
     enabledNetworks: {
       ...current.enabledNetworks,
       ...(params.enabledNetworks || {}),
+    },
+    features: {
+      ...current.features,
+      ...(params.features || {}),
     },
     b2cProvider: params.b2cProvider || current.b2cProvider,
     daliPayDisbursementApiDisabled:

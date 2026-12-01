@@ -222,7 +222,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     try {
       const checkRes = await identifyCustomerFromCamera(frozenCanvas, enrolledPoolRef.current, {
         mirrored: false,
-        maxDistance: 0.50,
+        maxDistance: 0.57,
         enforceAntiSpoof: true,
         requireLiveness: false,
         livenessSignals: {

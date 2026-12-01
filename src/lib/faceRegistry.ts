@@ -13,6 +13,7 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import {
+  ensureFaceModelsLoaded,
   extractFaceBiometrics,
   matchFaceDescriptor,
   normalizeTzPhone,
@@ -116,42 +117,149 @@ function sanitizeTemplates(raw: any): FaceTemplateEntry[] | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+const failedHydrationRetryAt = new Map<string, number>();
+
 /**
- * Hydrate any enrolled record that has a real image (data URL or local asset) but lacks a 128-D descriptor yet.
- * Modifies records in-memory and writes back extracted descriptor cleanly.
+ * Hydrate any enrolled record that has a real portrait (WhatsApp / mobile / data URI)
+ * but lacks a 128-D descriptor yet. Extracts both normal & horizontally-mirrored templates
+ * and persists them back to Firestore + localStorage so all devices match immediately.
  */
-async function hydrateMissingDescriptors(list: RegisteredFaceCustomer[]): Promise<RegisteredFaceCustomer[]> {
+export async function hydrateMissingDescriptors(
+  list: RegisteredFaceCustomer[],
+  persistToServer = true
+): Promise<RegisteredFaceCustomer[]> {
+  const now = Date.now();
+  const candidatesToHydrate = list.filter((cust) => {
+    if (!cust.isRegistered) return false;
+    if (Array.isArray(cust.faceDescriptor) && cust.faceDescriptor.length === 128) return false;
+    if (!cust.photoUrl || cust.photoUrl === DEFAULT_AVATAR || cust.photoUrl.includes('images.unsplash.com')) {
+      return false;
+    }
+    if (!cust.photoUrl.startsWith('data:image/') && !cust.photoUrl.startsWith('https://')) {
+      return false;
+    }
+    const failKey = cust.normalizedPhone || cust.id;
+    const retryAfter = failedHydrationRetryAt.get(failKey) || 0;
+    return now >= retryAfter;
+  });
+
+  if (candidatesToHydrate.length === 0) return list;
+
+  const modelsReady = await withTimeout(
+    ensureFaceModelsLoaded()
+      .then(() => true)
+      .catch(() => false),
+    8000,
+    false
+  );
+  if (!modelsReady) return list;
+
   const updated = [...list];
-  let changed = false;
+  const newlyHydrated: RegisteredFaceCustomer[] = [];
 
   for (let i = 0; i < updated.length; i++) {
     const cust = updated[i];
-    if (
-      cust.isRegistered &&
-      (!Array.isArray(cust.faceDescriptor) || cust.faceDescriptor.length !== 128) &&
-      cust.photoUrl &&
-      cust.photoUrl.startsWith('data:')
-    ) {
-      const res = await extractFaceBiometrics(cust.photoUrl);
-      if (res.ok) {
-        updated[i] = { ...cust, faceDescriptor: res.descriptor };
-        changed = true;
+    if (!candidatesToHydrate.some((c) => c.id === cust.id && c.normalizedPhone === cust.normalizedPhone)) {
+      continue;
+    }
+
+    const res = await withTimeout(
+      extractFaceBiometrics(cust.photoUrl, {
+        mirrored: false,
+        requireSingleFace: false,
+        allowAngledPose: true,
+        enforceQuality: false,
+        isReferencePortrait: true
+      }),
+      3500,
+      null as any
+    );
+
+    if (res && res.ok) {
+      const mirroredRes = await withTimeout(
+        extractFaceBiometrics(cust.photoUrl, {
+          mirrored: true,
+          requireSingleFace: false,
+          allowAngledPose: true,
+          enforceQuality: false,
+          isReferencePortrait: true
+        }),
+        2500,
+        null as any
+      );
+
+      const templates: FaceTemplateEntry[] = [
+        ...(Array.isArray(cust.faceTemplates) ? cust.faceTemplates : []),
+        { label: 'portrait', descriptor: res.descriptor }
+      ];
+      if (mirroredRes && mirroredRes.ok) {
+        templates.push({ label: 'portrait_mirrored', descriptor: mirroredRes.descriptor });
       }
+
+      const enriched: RegisteredFaceCustomer = {
+        ...cust,
+        faceDescriptor: res.descriptor,
+        faceTemplates: templates
+      };
+      updated[i] = enriched;
+      newlyHydrated.push(enriched);
+    } else {
+      const failKey = cust.normalizedPhone || cust.id;
+      failedHydrationRetryAt.set(failKey, Date.now() + 60_000);
     }
   }
 
-  if (changed) {
+  if (newlyHydrated.length > 0) {
     try {
       const existingLocal = safeParseArray(localStorage.getItem(LOCAL_FACES_KEY));
-      if (existingLocal.length > 0) {
-        const mergedLocal = existingLocal.map((item: any) => {
-          const norm = normalizeTzPhone(item.phone || item.normalizedPhone);
-          const match = updated.find((u) => u.normalizedPhone === norm && Array.isArray(u.faceDescriptor));
-          return match ? { ...item, faceDescriptor: match.faceDescriptor } : item;
+      const mergedMap = new Map<string, any>();
+      existingLocal.forEach((item: any) => {
+        const key = normalizeTzPhone(item.phone || item.normalizedPhone) || item.uid || item.id;
+        if (key) mergedMap.set(key, item);
+      });
+      newlyHydrated.forEach((h) => {
+        const key = h.normalizedPhone || h.id;
+        const prev = mergedMap.get(key) || {};
+        mergedMap.set(key, {
+          ...prev,
+          id: h.id,
+          uid: h.uid || h.id,
+          isEnrolled: true,
+          name: h.name,
+          phone: h.phone,
+          normalizedPhone: h.normalizedPhone,
+          embeddingId: h.faceEmbeddingId,
+          faceDescriptor: h.faceDescriptor,
+          faceTemplates: h.faceTemplates,
+          photoUrl: h.photoUrl,
+          walletBalance: h.walletBalance
         });
-        localStorage.setItem(LOCAL_FACES_KEY, JSON.stringify(mergedLocal));
-      }
+      });
+      localStorage.setItem(LOCAL_FACES_KEY, JSON.stringify(Array.from(mergedMap.values())));
     } catch {}
+
+    cachedCustomersPool = updated;
+    notifyInTabListeners(updated);
+
+    if (persistToServer) {
+      Promise.allSettled(
+        newlyHydrated.map((h) =>
+          fetch('/api/wakala/face-enroll', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              uid: h.uid || h.id,
+              name: h.name,
+              phone: h.phone,
+              embeddingId: h.faceEmbeddingId,
+              faceDescriptor: h.faceDescriptor,
+              faceTemplates: h.faceTemplates,
+              walletBalance: h.walletBalance
+            })
+          })
+        )
+      ).catch(() => {});
+    }
   }
 
   return updated;
@@ -415,10 +523,17 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
     console.warn('[FaceRegistry] Cloud sync warning (using local cache):', err);
   }
 
-  const needsHydration = Date.now() - lastPoolFetchMs > 12000;
-  const resultList = needsHydration
-    ? await withTimeout(hydrateMissingDescriptors(Array.from(byKey.values())), 2200, Array.from(byKey.values()))
-    : Array.from(byKey.values());
+  const baseList = Array.from(byKey.values());
+  const hasMissingDescriptors = baseList.some(
+    (c) =>
+      c.isRegistered &&
+      (!Array.isArray(c.faceDescriptor) || c.faceDescriptor.length !== 128) &&
+      c.photoUrl &&
+      c.photoUrl.startsWith('data:image/')
+  );
+  const resultList = hasMissingDescriptors
+    ? await withTimeout(hydrateMissingDescriptors(baseList, true), 6500, baseList)
+    : baseList;
   cachedCustomersPool = resultList;
   lastPoolFetchMs = Date.now();
   return resultList;
@@ -755,8 +870,28 @@ export async function identifyCustomerFromCamera(
     };
   }
 
-  const hydratedCandidates = await hydrateMissingDescriptors(candidates);
-  const match = matchFaceDescriptor(probe.descriptor, hydratedCandidates, options?.maxDistance ?? 0.50);
+  const maxDist = options?.maxDistance ?? 0.57;
+  const hydratedCandidates = await hydrateMissingDescriptors(candidates, true);
+  let match = matchFaceDescriptor(probe.descriptor, hydratedCandidates, maxDist);
+
+  // Cross-camera mirror-invariance fallback:
+  // Photos enrolled via WhatsApp, rear camera, or upload may have opposite horizontal orientation to front webcam.
+  if ((!match.matched || match.distance > 0.46) && match.reason !== 'no_enrolled_vectors') {
+    const flippedProbe = await extractFaceBiometrics(source, {
+      mirrored: !(options?.mirrored ?? true),
+      enforceQuality: false,
+      allowAngledPose: true
+    });
+    if (flippedProbe.ok) {
+      const flippedMatch = matchFaceDescriptor(flippedProbe.descriptor, hydratedCandidates, maxDist);
+      if (
+        (flippedMatch.matched && !match.matched) ||
+        (flippedMatch.matched === match.matched && flippedMatch.distance < match.distance)
+      ) {
+        match = flippedMatch;
+      }
+    }
+  }
 
   if (match.matched && match.candidate) {
     return {
@@ -786,6 +921,8 @@ export async function identifyCustomerFromCamera(
     message:
       match.reason === 'ambiguous_match'
         ? 'Utambuzi haujawa wazi kabisa. Sogea karibu kwenye mwanga mzuri na skani tena.'
+        : match.distance <= maxDist + 0.06
+        ? 'Sura inakaribia kufanana lakini mwanga au pembe haijatosha. Sogea karibu kwenye mwanga mzuri na skani tena.'
         : 'Sura hii haijasajiliwa kwenye mfumo wa PapoPay.'
   };
 }
