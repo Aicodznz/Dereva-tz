@@ -8870,6 +8870,23 @@ export default function VendorDashboard() {
                       <Download className="w-4 h-4 mr-1.5" /> Bulk Export
                     </Button>
                     {(!staffProfile || staffProfile.role === 'manager') && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          const cmdText = vendorProfile?.category === 'restaurant' ? 'Ongeza Chakula' : 'Ongeza Bidhaa';
+                          navigator.clipboard?.writeText(cmdText).catch(() => {});
+                          toast.success(
+                            `Tuma "${cmdText}" kwenye WhatsApp ya Papo Hapo (ukitumia namba yako ya duka au tuma "Unganisha Duka" kuunganisha namba mpya) ili kupakia picha, jina na bei moja kwa moja!`,
+                            { duration: 7000 }
+                          );
+                        }}
+                        className="bg-emerald-950/50 border-emerald-700/60 text-emerald-300 hover:bg-emerald-900/60 hover:text-white rounded-2xl h-11 sm:h-12 px-4 sm:px-5 font-black uppercase tracking-widest text-[10px]"
+                      >
+                        <MessageCircle className="w-4 h-4 mr-1.5" /> Via WhatsApp
+                      </Button>
+                    )}
+                    {(!staffProfile || staffProfile.role === 'manager') && (
                       <Button 
                         onClick={() => setIsAddProductOpen(true)}
                         className="bg-orange-600 hover:bg-orange-700 rounded-2xl h-11 sm:h-12 px-4 sm:px-6 font-black uppercase tracking-widest text-[10px] shadow-xl shadow-orange-900/30 text-white"

@@ -234,6 +234,9 @@ export default function RegisterVendor() {
         businessName: formData.businessName,
         category: formData.category,
         phoneNumber: (selectedCategory === 'hotel' && formData.ownerPhone) ? formData.ownerPhone : formData.phone,
+        whatsappNumber: (selectedCategory === 'hotel' && (formData.whatsAppNumber || formData.ownerWhatsApp))
+          ? (formData.whatsAppNumber || formData.ownerWhatsApp)
+          : (formData.whatsAppNumber || formData.phone),
         status: 'pending',
         tin: formData.tinNumber,
         address: formData.fullAddress,
@@ -722,7 +725,17 @@ export default function RegisterVendor() {
 
             <div className="relative">
               <Phone className="absolute left-3 top-3 w-5 h-5 text-neutral-400" />
-              <Input type="tel" required placeholder="Business Phone Number" className="pl-10 h-12 bg-neutral-50 border-none rounded-xl" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} />
+              <Input type="tel" required placeholder="Namba ya Simu ya Biashara (mf. 0712345678)" className="pl-10 h-12 bg-neutral-50 border-none rounded-xl" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} />
+            </div>
+
+            <div className="space-y-1">
+              <div className="relative">
+                <Phone className="absolute left-3 top-3 w-5 h-5 text-emerald-500" />
+                <Input type="tel" placeholder="Namba ya WhatsApp (Hiari — kama ni tofauti)" className="pl-10 h-12 bg-neutral-50 border-none rounded-xl" value={formData.whatsAppNumber} onChange={e => setFormData({...formData, whatsAppNumber: e.target.value})} />
+              </div>
+              <p className="text-[11px] text-emerald-700 font-semibold px-1">
+                Utaweza kuongeza bidhaa/menyu na kupokea oda kupitia WhatsApp ukitumia namba hii.
+              </p>
             </div>
 
             <div className="relative">

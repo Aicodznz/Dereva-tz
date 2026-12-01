@@ -94,7 +94,7 @@ export async function findVendorForWhatsAppSender(dbAdmin: any, senderId: string
 
   if (!targetLast9 || targetLast9.length < 9) return null;
   try {
-    const snap = await dbAdmin.collection('vendors').limit(250).get();
+    const snap = await dbAdmin.collection('vendors').limit(500).get();
     const candidates: any[] = [];
     for (const d of snap.docs || []) {
       const v = d.data() || {};
@@ -111,6 +111,36 @@ export async function findVendorForWhatsAppSender(dbAdmin: any, senderId: string
         candidates.push({ id: d.id, ...v });
       }
     }
+
+    // Fallback: match via users/{uid} phone -> vendors where ownerUid == uid (for web signups)
+    if (candidates.length === 0) {
+      const userSnap = await dbAdmin.collection('users').limit(500).get().catch(() => null);
+      const matchedUids: string[] = [];
+      for (const ud of userSnap?.docs || []) {
+        const u = ud.data() || {};
+        const uPhones = [u.whatsappNumber, u.phoneNumber, u.phone, u.metaSenderId];
+        if (uPhones.some((p) => partnerPhoneLast9(p) === targetLast9)) {
+          matchedUids.push(ud.id);
+        }
+      }
+      for (const uid of matchedUids.slice(0, 5)) {
+        const directVendor = await dbAdmin.collection('vendors').doc(uid).get().catch(() => null);
+        if (directVendor?.exists) {
+          candidates.push({ id: directVendor.id, ...(directVendor.data() || {}) });
+          continue;
+        }
+        const ownedSnap = await dbAdmin
+          .collection('vendors')
+          .where('ownerUid', '==', uid)
+          .limit(3)
+          .get()
+          .catch(() => null);
+        for (const vd of ownedSnap?.docs || []) {
+          candidates.push({ id: vd.id, ...(vd.data() || {}) });
+        }
+      }
+    }
+
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => {
       const aAct = a.status === 'active' ? 1 : 0;
@@ -118,10 +148,101 @@ export async function findVendorForWhatsAppSender(dbAdmin: any, senderId: string
       if (aAct !== bAct) return bAct - aAct;
       return normalizeEpoch(b.updatedAt || b.createdAt) - normalizeEpoch(a.updatedAt || a.createdAt);
     });
-    return candidates[0];
+    const best = candidates[0];
+    // Cache metaSenderId on vendor doc so subsequent WhatsApp actions resolve instantaneously
+    if (!best.metaSenderId) {
+      const waDigits = normalizePartnerWaDigits(senderId);
+      dbAdmin
+        .collection('vendors')
+        .doc(best.id)
+        .set(
+          cleanUndefined({
+            metaSenderId: senderId,
+            whatsappNumber: best.whatsappNumber || waDigits || undefined,
+          }),
+          { merge: true }
+        )
+        .catch(() => {});
+    }
+    return best;
   } catch {
     return null;
   }
+}
+
+async function findVendorByWebsiteIdentifier(dbAdmin: any, rawQuery: string): Promise<any | null> {
+  if (!dbAdmin) return null;
+  const clean = String(rawQuery || '').trim();
+  const lower = clean.toLowerCase();
+  const qLast9 = partnerPhoneLast9(clean);
+  if (!clean || clean.length < 2) return null;
+
+  const matches: any[] = [];
+  const seenIds = new Set<string>();
+  const pushMatch = (id: string, data: any) => {
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    matches.push({ id, ...(data || {}) });
+  };
+
+  try {
+    // 1. Check email against users collection -> ownerUid / vendors doc
+    if (lower.includes('@')) {
+      const uSnap = await dbAdmin
+        .collection('users')
+        .where('email', '==', lower)
+        .limit(5)
+        .get()
+        .catch(() => null);
+      for (const ud of uSnap?.docs || []) {
+        const directV = await dbAdmin.collection('vendors').doc(ud.id).get().catch(() => null);
+        if (directV?.exists) pushMatch(directV.id, directV.data());
+        const ownedSnap = await dbAdmin
+          .collection('vendors')
+          .where('ownerUid', '==', ud.id)
+          .limit(3)
+          .get()
+          .catch(() => null);
+        for (const vd of ownedSnap?.docs || []) pushMatch(vd.id, vd.data());
+      }
+    }
+
+    // 2. Scan vendors for email, bookingCode, phone, or businessName
+    const vSnap = await dbAdmin.collection('vendors').limit(500).get().catch(() => null);
+    for (const d of vSnap?.docs || []) {
+      const v = d.data() || {};
+      const vEmail = String(v.email || v.ownerInfo?.email || '').trim().toLowerCase();
+      const vCode = String(v.bookingCode || '').trim().toLowerCase();
+      const vName = String(v.businessName || v.name || '').trim().toLowerCase();
+      const vPhones = [
+        v.whatsappNumber,
+        v.phoneNumber,
+        v.phone,
+        v.socialLinks?.whatsapp,
+        v.ownerInfo?.whatsapp,
+        v.ownerInfo?.phone,
+      ];
+
+      if (lower.includes('@') && vEmail === lower) {
+        pushMatch(d.id, v);
+      } else if (vCode && (vCode === lower || vCode.replace('#', '') === lower.replace('#', ''))) {
+        pushMatch(d.id, v);
+      } else if (qLast9.length === 9 && vPhones.some((p) => partnerPhoneLast9(p) === qLast9)) {
+        pushMatch(d.id, v);
+      } else if (!lower.includes('@') && clean.length >= 3 && vName && (vName === lower || vName.includes(lower))) {
+        pushMatch(d.id, v);
+      }
+    }
+  } catch {}
+
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => {
+    const aAct = a.status === 'active' ? 1 : 0;
+    const bAct = b.status === 'active' ? 1 : 0;
+    if (aAct !== bAct) return bAct - aAct;
+    return normalizeEpoch(b.updatedAt || b.createdAt) - normalizeEpoch(a.updatedAt || a.createdAt);
+  });
+  return matches[0];
 }
 
 export async function findDriverForWhatsAppSender(dbAdmin: any, senderId: string): Promise<any | null> {
@@ -431,14 +552,94 @@ export async function handleVendorHubOrManagement(
   const trimmed = cleanInput.trim();
   const isEn = lang === 'en';
 
-  const isMyShopCmd = /^(?:🏪\s*)?(duka\s*langu|biashara\s*yangu|my\s*shop|my\s*store|vendor\s*hub|CMD:MY_SHOP|MY_SHOP)$/i.test(trimmed);
-  const isToggleOpenCmd = /^(?:CMD:)?VENDOR_TOGGLE_OPEN$/i.test(trimmed) || /^(funga\s*duka|fungua\s*duka)$/i.test(trimmed);
-  const isAddProdCmd = /^(?:➕\s*)?(ongeza\s*bidhaa|add\s*product|CMD:VENDOR_ADD_PRODUCT|VENDOR_ADD_PRODUCT)$/i.test(trimmed);
-  const isVendorOrdersCmd = /^(?:📦\s*)?(oda\s*za\s*duka|vendor\s*orders|CMD:VENDOR_ORDERS|VENDOR_ORDERS)$/i.test(trimmed);
+  const isMyShopCmd =
+    /^(?:🏪\s*)?(duka\s*langu|mgahawa\s*wangu|biashara\s*yangu|my\s*shop|my\s*store|my\s*restaurant|vendor\s*hub|CMD:MY_SHOP|MY_SHOP)$/i.test(
+      trimmed
+    );
+  const isToggleOpenCmd =
+    /^(?:CMD:)?VENDOR_TOGGLE_OPEN$/i.test(trimmed) || /^(funga\s*duka|fungua\s*duka|funga\s*mgahawa|fungua\s*mgahawa)$/i.test(trimmed);
+  const isAddProdCmd =
+    /^(?:➕\s*)?(?:(?:nataka\s*(?:ku)?|naomba\s*(?:ku)?|nisaidie\s*(?:ku)?)?(?:ongeza|weka|post|upload|pachika|ingiza)\s*(?:bidhaa|chakula|menu|menyu|vitu|huduma|product|item|msosi)(?:\s+(?:mpya|kwenye\s+(?:duka|mgahawa)(?:\s*langu|\s*wangu)?|dukani|mgahawani))?|add\s*(?:product|item|menu|food|dish)|CMD:VENDOR_ADD_PRODUCT|VENDOR_ADD_PRODUCT)$/i.test(
+      trimmed
+    );
+  const isLinkShopCmd =
+    /^(?:🔗\s*)?(?:unganisha\s*(?:duka|mgahawa|biashara)|link\s*(?:shop|store|restaurant|business)|tayari\s*nina\s*(?:duka|mgahawa)|nilijisajili\s*(?:website|mtandaoni|kwenye\s*web)|CMD:VENDOR_LINK_SHOP|VENDOR_LINK_SHOP)$/i.test(
+      trimmed
+    );
+  const isVendorOrdersCmd = /^(?:📦\s*)?(oda\s*za\s*duka|oda\s*za\s*mgahawa|vendor\s*orders|CMD:VENDOR_ORDERS|VENDOR_ORDERS)$/i.test(trimmed);
   const isVendorMoreCmd = /^(?:CMD:)?VENDOR_MORE$/i.test(trimmed);
   const isToggleStockCmd = /^(?:📦\s*)?(badili\s*stock|stock\s*ya\s*duka|manage\s*stock|CMD:VENDOR_TOGGLE_STOCK|VENDOR_TOGGLE_STOCK)$/i.test(trimmed);
   const prodToggleMatch = trimmed.match(/^(?:CMD:)?PRD_TOGGLE:([A-Za-z0-9_-]+)$/i);
   const vendorReadyMatch = trimmed.match(/^(?:CMD:)?VENDOR_READY:([A-Za-z0-9_-]+)$/i);
+
+  // Active Website-Shop Linking Step (when vendor registered on web with different phone/email)
+  if (session.step === 'VENDOR_LINK_SHOP') {
+    const matchedVendor = await findVendorByWebsiteIdentifier(dbAdmin, trimmed);
+    if (!matchedVendor) {
+      session.details.quickReplyButtons = [
+        { id: 'CMD:REGISTER_SHOP', title: isEn ? '🏪 Register New' : '🏪 Sajili Duka Jipya' },
+        { id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' },
+      ];
+      await deps.saveSession(session, dbAdmin);
+      return isEn
+        ? `[[EN_NATIVE]]⚠️ No shop matched *"${trimmed}"*.\n\nPlease enter the exact *Email*, *Shop Name*, *Phone Number*, or *VND Code* you used on the website:`
+        : `⚠️ Hatukupata duka linalolingana na *"${trimmed}"*.\n\nAndika *Barua Pepe (Email)*, *Jina la Duka/Mgahawa*, *Namba ya Simu*, au *Msimbo (VND-...)* uliotumia kujisajili kwenye website:`;
+    }
+
+    const waDigits = normalizePartnerWaDigits(senderId);
+    if (dbAdmin) {
+      await dbAdmin
+        .collection('vendors')
+        .doc(matchedVendor.id)
+        .set(
+          cleanUndefined({
+            metaSenderId: senderId,
+            whatsappNumber: matchedVendor.whatsappNumber || waDigits || senderId,
+            socialLinks: {
+              ...(matchedVendor.socialLinks || {}),
+              whatsapp: matchedVendor.socialLinks?.whatsapp || waDigits || senderId,
+            },
+            updatedAt: new Date(),
+          }),
+          { merge: true }
+        )
+        .catch(() => {});
+    }
+
+    const wantsAddImmediately = session.details.pendingAfterLinkAction === 'add_product';
+    delete session.details.pendingAfterLinkAction;
+    session.details.activeVendorId = matchedVendor.id;
+    session.details.activeVendorOwnerUid = matchedVendor.ownerUid || matchedVendor.id;
+    session.details.activeVendorName = matchedVendor.businessName || matchedVendor.name || 'Duka';
+    session.details.activeVendorCategory = matchedVendor.category || 'ecommerce';
+    session.details.activeVendorStatus = matchedVendor.status || 'pending';
+
+    if (wantsAddImmediately && matchedVendor.status !== 'suspended') {
+      delete session.details.pendingProductPhoto;
+      session.step = 'VENDOR_ADD_PROD_PHOTO';
+      session.details.quickReplyButtons = [
+        { id: 'RUKA', title: isEn ? '⏭️ Skip Photo' : '⏭️ Ruka Picha' },
+        { id: 'CMD:MY_SHOP', title: '🏪 Duka Langu' },
+        { id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' },
+      ];
+      await deps.saveSession(session, dbAdmin);
+      return isEn
+        ? `[[EN_NATIVE]]🔗 *SHOP LINKED!* (*${session.details.activeVendorName}*)\n\n📸 Send a *photo* of your product/dish now (or tap *Skip Photo* to type *Name - Price*, e.g. *Chicken Pilau - 7500*):`
+        : `🔗 *DUKA LIMEUNGANISHWA!* (*${session.details.activeVendorName}*)\n\n📸 Tuma *picha ya bidhaa au chakula* hapa sasa (au bonyeza *Ruka Picha* kuandika *Jina - Bei*, mfano: *Pilau Kuku - 7500*):`;
+    }
+
+    session.step = 'COLLECTING_ROUTE';
+    delete session.service;
+    session.details.quickReplyButtons = [
+      { id: 'CMD:VENDOR_ADD_PRODUCT', title: '➕ Ongeza Bidhaa' },
+      { id: 'CMD:MY_SHOP', title: '🏪 Duka Langu' },
+      { id: '00', title: '🏠 Menyu Kuu' },
+    ];
+    await deps.saveSession(session, dbAdmin);
+    return isEn
+      ? `[[EN_NATIVE]]🔗 *WEBSITE SHOP LINKED SUCCESSFULLY!*\n\n🏪 *Business:* ${session.details.activeVendorName}\n\nTap *Add Product* below anytime to upload items or menu dishes directly from WhatsApp:`
+      : `🔗 *DUKA LA WEBSITE LIMEUNGANISHWA KIKAMILIFU!*\n\n🏪 *Biashara:* ${session.details.activeVendorName}\n\nBonyeza *➕ Ongeza Bidhaa* chini muda wowote kupakia bidhaa au menyu yako moja kwa moja hapa WhatsApp:`;
+  }
 
   // Active add-product steps
   if (session.step === 'VENDOR_ADD_PROD_PHOTO') {
@@ -447,22 +648,22 @@ export async function handleVendorHubOrManagement(
     if (isPhotoUploaded) {
       const cap = trimmed.slice('__WA_PHOTO_UPLOADED__'.length).replace(/^:/, '').trim();
       session.step = 'VENDOR_ADD_PROD_DETAIL';
-      if (cap && cap.includes('-')) {
+      if (cap && /\d{3,}/.test(cap)) {
         // User uploaded image WITH "Name - Price" in the caption! Save immediately!
         return await saveWhatsAppMerchantProduct(cap, session, dbAdmin, lang, deps);
       }
       await deps.saveSession(session, dbAdmin);
       return isEn
-        ? `[[EN_NATIVE]]📸 *Photo saved!* Now enter the *Product Name & Price* _(e.g. Chicken Pilau - 7500)_:`
-        : `📸 *Picha imehifadhiwa!* Sasa andika *Jina la Bidhaa na Bei* _(mfano: Pilau Kuku - 7500)_:`;
+        ? `[[EN_NATIVE]]📸 *Photo saved!* Now enter the *Product / Dish Name & Price* _(e.g. Chicken Pilau - 7500)_:`
+        : `📸 *Picha imehifadhiwa!* Sasa andika *Jina la Bidhaa / Chakula na Bei* _(mfano: Pilau Kuku - 7500)_:`;
     }
     if (isSkip) {
       delete session.details.pendingProductPhoto;
       session.step = 'VENDOR_ADD_PROD_DETAIL';
       await deps.saveSession(session, dbAdmin);
       return isEn
-        ? `🏷️ Enter the *Product Name & Price* _(e.g. Chicken Pilau - 7500)_:`
-        : `🏷️ Andika *Jina la Bidhaa na Bei* _(mfano: Pilau Kuku - 7500)_:`;
+        ? `🏷️ Enter the *Product / Dish Name & Price* _(e.g. Chicken Pilau - 7500)_\n_You can also paste multiple lines at once!_`
+        : `🏷️ Andika *Jina la Bidhaa / Chakula na Bei* _(mfano: Pilau Kuku - 7500)_\n_Unaweza pia kutuma orodha ya mistari mingi kwa pamoja!_`;
     }
     // If they typed "Name - Price" directly without skipping, process it right away!
     if (/\d{3,}/.test(trimmed) && trimmed.length >= 4) {
@@ -482,7 +683,7 @@ export async function handleVendorHubOrManagement(
     if (trimmed.length < 3) {
       return isEn
         ? `[[EN_NATIVE]]⚠️ Enter a valid product name and price (e.g. *Chicken Biryani - 8000*):`
-        : `⚠️ Andika jina sahihi la bidhaa na bei (mfano: *Biryani Kuku - 8000*):`;
+        : `⚠️ Andika jina sahihi la bidhaa/chakula na bei (mfano: *Biryani Kuku - 8000*):`;
     }
     return await saveWhatsAppMerchantProduct(trimmed, session, dbAdmin, lang, deps);
   }
@@ -502,7 +703,7 @@ export async function handleVendorHubOrManagement(
       await dbAdmin
         .collection('products')
         .doc(picked.id)
-        .set({ hidden: nextHidden, status: nextStatus, updatedAt: new Date() }, { merge: true })
+        .set({ hidden: nextHidden, status: nextStatus, inStock: !nextHidden, updatedAt: new Date() }, { merge: true })
         .catch(() => {});
       session.step = 'COLLECTING_ROUTE';
       delete session.service;
@@ -568,6 +769,7 @@ export async function handleVendorHubOrManagement(
     !isMyShopCmd &&
     !isToggleOpenCmd &&
     !isAddProdCmd &&
+    !isLinkShopCmd &&
     !isVendorOrdersCmd &&
     !isVendorMoreCmd &&
     !isToggleStockCmd &&
@@ -576,16 +778,30 @@ export async function handleVendorHubOrManagement(
     return null;
   }
 
+  if (isLinkShopCmd) {
+    session.step = 'VENDOR_LINK_SHOP';
+    delete session.service;
+    session.details.quickReplyButtons = [{ id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' }];
+    await deps.saveSession(session, dbAdmin);
+    return isEn
+      ? `[[EN_NATIVE]]🔗 *LINK YOUR WEBSITE SHOP / RESTAURANT*\n\nEnter the *Email*, *Business Name*, or *Phone Number* you registered with on the website:`
+      : `🔗 *UNGANISHA DUKA / MGAHAWA WAKO WA WEBSITE*\n\nAndika *Barua Pepe (Email)*, *Jina la Duka/Mgahawa*, au *Namba ya Simu* uliyosajilia kwenye website:`;
+  }
+
   const vendor = await findVendorForWhatsAppSender(dbAdmin, senderId);
   if (!vendor) {
+    if (isAddProdCmd) {
+      session.details.pendingAfterLinkAction = 'add_product';
+    }
     session.details.quickReplyButtons = [
-      { id: 'CMD:REGISTER_SHOP', title: isEn ? '🏪 Register Shop' : '🏪 Sajili Duka' },
+      { id: 'CMD:VENDOR_LINK_SHOP', title: isEn ? '🔗 Link Web Shop' : '🔗 Unganisha Duka' },
+      { id: 'CMD:REGISTER_SHOP', title: isEn ? '🏪 Register New' : '🏪 Sajili Duka Jipya' },
       { id: '00', title: isEn ? '🏠 Main Menu' : '🏠 Menyu Kuu' },
     ];
     await deps.saveSession(session, dbAdmin);
     return isEn
-      ? `[[EN_NATIVE]]ℹ️ No registered shop was found on this WhatsApp number yet.\n\nTap *Register Shop* below to list your business in 1 minute:`
-      : `ℹ️ Hatujapata duka lililosajiliwa kwenye namba hii bado.\n\nBonyeza *Sajili Duka* chini kuweka biashara yako ndani ya dakika 1:`;
+      ? `[[EN_NATIVE]]ℹ️ This WhatsApp number is not linked to a shop yet.\n\nIf you already registered on the website, tap *Link Web Shop* below; otherwise tap *Register New*:`
+      : `ℹ️ Namba hii ya WhatsApp haijaunganishwa na duka bado.\n\nKama tayari ulisajili duka au mgahawa kwenye *Website*, bonyeza *🔗 Unganisha Duka* chini; au *🏪 Sajili Duka Jipya*:`;
   }
 
   if (isToggleOpenCmd) {
@@ -611,8 +827,10 @@ export async function handleVendorHubOrManagement(
       return `⛔ Samahani, duka lako limezuiliwa na Admin. Wasiliana na Huduma kwa Wateja.`;
     }
     session.details.activeVendorId = vendor.id;
+    session.details.activeVendorOwnerUid = vendor.ownerUid || vendor.id;
     session.details.activeVendorName = vendor.businessName || vendor.name || 'Duka';
     session.details.activeVendorCategory = vendor.category || 'ecommerce';
+    session.details.activeVendorStatus = vendor.status || 'pending';
     delete session.details.pendingProductPhoto;
     session.step = 'VENDOR_ADD_PROD_PHOTO';
     session.details.quickReplyButtons = [
@@ -621,8 +839,8 @@ export async function handleVendorHubOrManagement(
     ];
     await deps.saveSession(session, dbAdmin);
     return isEn
-      ? `[[EN_NATIVE]]➕ *ADD PRODUCT — ${session.details.activeVendorName}*\n\n📸 Send a *photo* of the product (or tap *Skip Photo* to type Name & Price directly):`
-      : `➕ *ONGEZA BIDHAA — ${session.details.activeVendorName}*\n\n📸 Tuma *picha ya bidhaa* hapa (au bonyeza *Ruka Picha* kuandika Jina & Bei moja kwa moja):`;
+      ? `[[EN_NATIVE]]➕ *ADD PRODUCT — ${session.details.activeVendorName}*\n\n📸 Send a *photo* of the product/dish here (or tap *Skip Photo* to type *Name - Price*, e.g. *Chicken Pilau - 7500*):`
+      : `➕ *ONGEZA BIDHAA / MENYU — ${session.details.activeVendorName}*\n\n📸 Tuma *picha ya bidhaa au chakula* hapa (au bonyeza *Ruka Picha* kuandika *Jina - Bei*, mfano: *Pilau Kuku - 7500*):`;
   }
 
   if (isToggleStockCmd || prodToggleMatch) {
@@ -643,7 +861,7 @@ export async function handleVendorHubOrManagement(
         await dbAdmin
           .collection('products')
           .doc(target.id)
-          .set({ hidden: nextHidden, status: nextHidden ? 'out_of_stock' : 'available', updatedAt: new Date() }, { merge: true })
+          .set({ hidden: nextHidden, status: nextHidden ? 'out_of_stock' : 'available', inStock: !nextHidden, updatedAt: new Date() }, { merge: true })
           .catch(() => {});
         session.details.quickReplyButtons = [
           { id: 'CMD:VENDOR_TOGGLE_STOCK', title: '📦 Badili Nyingine' },
@@ -759,6 +977,19 @@ export async function handleVendorHubOrManagement(
   );
 }
 
+function parseProductNameAndPrice(line: string): { name: string; price: number } | null {
+  const cleanedLine = line.replace(/(?:\/=|\btzs\b|\btsh\b|\bsh\b)\s*$/i, '').trim();
+  const priceMatch =
+    cleanedLine.match(/(?:[-–:|@]|\btzs\b|\btsh\b)\s*([\d,]{3,})\s*$/i) ||
+    cleanedLine.match(/\s([\d,]{3,})\s*$/);
+  const price = priceMatch ? parseInt(priceMatch[1].replace(/,/g, ''), 10) : 0;
+  const itemName = priceMatch
+    ? cleanedLine.slice(0, priceMatch.index).replace(/[-–:|@]+$/, '').trim()
+    : cleanedLine;
+  if (!itemName || !Number.isFinite(price) || price <= 0) return null;
+  return { name: itemName, price };
+}
+
 async function saveWhatsAppMerchantProduct(
   rawDetail: string,
   session: PartnerSessionLike,
@@ -767,47 +998,65 @@ async function saveWhatsAppMerchantProduct(
   deps: PartnerBotDeps
 ): Promise<string> {
   const vendorId = session.details.activeVendorId || '';
+  const vendorOwnerUid = session.details.activeVendorOwnerUid || vendorId;
   const vendorName = session.details.activeVendorName || 'Duka';
   const vendorCat = session.details.activeVendorCategory || 'ecommerce';
-  const trimmed = rawDetail.trim();
-  const priceMatch = trimmed.match(/(?:[-–:|]|\btzs\b|\btsh\b)\s*([\d,]{3,})\s*$/i) || trimmed.match(/(\d{3,})\s*$/);
-  const price = priceMatch ? parseInt(priceMatch[1].replace(/,/g, ''), 10) : 0;
-  const itemName = priceMatch
-    ? trimmed.slice(0, priceMatch.index).replace(/[-–:|]+$/, '').trim()
-    : trimmed;
+  const vendorStatus = session.details.activeVendorStatus || 'active';
 
-  if (!itemName || price <= 0) {
+  const lines = rawDetail
+    .split(/\r?\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const parsedItems: Array<{ name: string; price: number }> = [];
+  for (const line of lines) {
+    const parsed = parseProductNameAndPrice(line);
+    if (parsed) parsedItems.push(parsed);
+  }
+
+  if (parsedItems.length === 0) {
     return lang === 'en'
       ? `[[EN_NATIVE]]⚠️ Please include both name and price (e.g. *Pilau Nyama - 7000*):`
       : `⚠️ Tafadhali weka jina na bei (mfano: *Pilau Nyama - 7000*):`;
   }
 
-  const prodId = `wa-prd-${Date.now().toString(36)}-${Math.floor(10 + Math.random() * 89)}`;
   const imageUrl =
     session.details.pendingProductPhoto ||
     'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';
 
   if (dbAdmin && vendorId) {
-    await dbAdmin
-      .collection('products')
-      .doc(prodId)
-      .set(
-        cleanUndefined({
-          id: prodId,
-          vendorId,
-          vendorName,
-          vendorCategory: vendorCat,
-          name: itemName,
-          price,
-          imageUrl,
-          description: `${itemName} kutoka ${vendorName}`,
-          status: 'available',
-          hidden: false,
-          source: 'whatsapp_merchant',
-          createdAt: new Date(),
-        })
-      )
-      .catch(() => {});
+    await Promise.all(
+      parsedItems.map((item, idx) => {
+        const prodId = `wa-prd-${Date.now().toString(36)}-${idx}-${Math.floor(10 + Math.random() * 89)}`;
+        return dbAdmin
+          .collection('products')
+          .doc(prodId)
+          .set(
+            cleanUndefined({
+              id: prodId,
+              vendorId,
+              vendorOwnerUid,
+              vendorName,
+              vendorCategory: vendorCat,
+              category: vendorCat,
+              name: item.name,
+              price: item.price,
+              stock: 50,
+              inStock: true,
+              unit: 'pcs',
+              imageUrl,
+              imageUrls: [imageUrl],
+              description: `${item.name} kutoka ${vendorName}`,
+              status: 'available',
+              hidden: false,
+              source: 'whatsapp_merchant',
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            })
+          )
+          .catch(() => {});
+      })
+    );
   }
 
   delete session.details.pendingProductPhoto;
@@ -820,12 +1069,32 @@ async function saveWhatsAppMerchantProduct(
   ];
   await deps.saveSession(session, dbAdmin);
 
+  const pendingNote =
+    vendorStatus !== 'active'
+      ? `\n\n⏳ _Duka lako bado linasubiri uthibitisho wa Admin — likishaidhinishwa bidhaa hizi zitaonekana moja kwa moja kwa wateja._`
+      : `\n\nWateja wanaweza kuona na kuagiza sasa hivi kwenye App na WhatsApp!`;
+
+  if (parsedItems.length === 1) {
+    const item = parsedItems[0];
+    return (
+      `✅ *BIDHAA IMEONGEZWA!*\n\n` +
+      `🏪 *Duka:* ${vendorName}\n` +
+      `🏷️ *Bidhaa:* ${item.name}\n` +
+      `💰 *Bei:* TZS ${item.price.toLocaleString()}/=` +
+      pendingNote
+    );
+  }
+
+  const listSummary = parsedItems
+    .slice(0, 12)
+    .map((it, idx) => `${idx + 1}. *${it.name}* — TZS ${it.price.toLocaleString()}/=`)
+    .join('\n');
+
   return (
-    `✅ *BIDHAA IMEONGEZWA HEWANI!*\n\n` +
-    `🏪 *Duka:* ${vendorName}\n` +
-    `🏷️ *Bidhaa:* ${itemName}\n` +
-    `💰 *Bei:* TZS ${price.toLocaleString()}/=\n\n` +
-    `Wateja wanaweza kuiona na kuiagiza sasa hivi!`
+    `✅ *BIDHAA ${parsedItems.length} ZIMEONGEZWA!*\n\n` +
+    `🏪 *Duka:* ${vendorName}\n\n` +
+    `${listSummary}` +
+    pendingNote
   );
 }
 

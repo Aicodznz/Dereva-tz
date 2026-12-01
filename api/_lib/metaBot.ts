@@ -221,6 +221,7 @@ export interface MetaSession {
     | 'VENDOR_ADD_PROD_PHOTO'
     | 'VENDOR_ADD_PROD_DETAIL'
     | 'VENDOR_STOCK_TOGGLE'
+    | 'VENDOR_LINK_SHOP'
     | 'DRV_REG_VEHICLE'
     | 'DRV_REG_NAME'
     | 'DRV_REG_PLATE'
@@ -5702,6 +5703,7 @@ export function buildWhatsAppInteractive(
       'VENDOR_ADD_PROD_PHOTO',
       'VENDOR_ADD_PROD_DETAIL',
       'VENDOR_STOCK_TOGGLE',
+      'VENDOR_LINK_SHOP',
       'DRV_REG_VEHICLE',
       'DRV_REG_NAME',
       'DRV_REG_PLATE',
@@ -6578,6 +6580,7 @@ async function handleMetaInputInternal(
     session.step.startsWith('VENDOR_REG_') ||
     session.step.startsWith('VENDOR_ADD_PROD_') ||
     session.step === 'VENDOR_STOCK_TOGGLE' ||
+    session.step === 'VENDOR_LINK_SHOP' ||
     session.step.startsWith('DRV_REG_') ||
     session.step.startsWith('FUNDI_REG_') ||
     session.step === 'REORDER_CONFIRM' ||
@@ -7933,6 +7936,7 @@ async function processMetaInputCore(
     session.step.startsWith('VENDOR_REG_') ||
     session.step.startsWith('VENDOR_ADD_PROD_') ||
     session.step === 'VENDOR_STOCK_TOGGLE' ||
+    session.step === 'VENDOR_LINK_SHOP' ||
     session.step.startsWith('DRV_REG_') ||
     session.step.startsWith('FUNDI_REG_') ||
     session.step === 'REORDER_CONFIRM' ||
@@ -7947,7 +7951,7 @@ async function processMetaInputCore(
     /\b(taxi|teksi|bajaji|boda|pikipiki|ride|usafiri|safari|kutoka|from)\b/i.test(cleanInput);
   const isVendorRegCmd =
     hasNaturalSchedRide ||
-    /^(?:🏪\s*|🚖\s*|🛠️\s*|🎁\s*|🔁\s*|🎧\s*|📅\s*|🛍️\s*|🛒\s*|🧾\s*|🤝\s*|💎\s*|🆘\s*|🚨\s*|📍\s*|⭐\s*)?(sajili\s*(?:duka|biashara|mgahawa|saluni|famasi|hoteli|dereva|bodaboda|boda|bajaji|rider|fundi)|weka\s*(?:duka|biashara)|kuwa\s*(?:mshirika|muuzaji|vendor|dereva|fundi)|register\s*(?:shop|store|business|vendor|driver|rider|fundi|handyman)|duka\s*langu|biashara\s*yangu|my\s*shop|my\s*store|vendor\s*hub|funga\s*duka|fungua\s*duka|ongeza\s*bidhaa|add\s*product|oda\s*za\s*duka|vendor\s*orders|badili\s*stock|stock\s*ya\s*duka|manage\s*stock|dereva|kazi\s*zangu|kazi\s*mpya|ingia\s*online|nenda\s*offline|driver\s*hub|bodaboda\s*hub|pointi(?:\s*zangu)?|zawadi(?:\s*zangu)?|kuponi(?:\s+.+)?|loyalty|agiza\s*tena|rudia\s*oda|reorder|ufundi\s*wangu|fundi\s*hub|kazi\s*za\s*ufundi|ongea\s+na\s+(?:mhudumu|mtu|admin|huduma)|mhudumu|msaada(?:\s+wa\s+haraka)?|human\s*(?:agent|support)|live\s*support|support|help\s*desk|ratiba|weka\s*ratiba|safari\s*ya\s*baada(?:ye|e)|schedule(?:\s*ride)?|katalogi(?:\s+.+)?|catalo(?:g|gue)(?:\s+.+)?|kikapu(?:\s*changu)?|cart|view\s*cart|my\s*cart|safisha\s*kikapu|clear\s*cart|lipia\s*kikapu|checkout(?:\s*cart)?|maliza\s*kikapu|risiti(?:\s+.+)?|receipt(?:\s+.+)?|qr(?:\s+.+)?|tiketi\s*qr(?:\s+.+)?|alika\s*rafiki|alika\s+#?[A-Za-z0-9_-]{4,20}|invite(?:\s+.+)?|referral|komboa(?:\s*pointi|\s*zawadi)?|tumia\s*pointi|redeem(?:\s*points)?|acha\s*matangazo|stop\s*promo|zima\s*ofa|ruhusu\s*ofa|ruhusu\s*matangazo|start\s*promo|sos|dharura|emergency|shiriki\s*safari|share\s*(?:trip|ride)|mtu\s*wa\s*dharura|emergency\s*contact|(?:CMD:)?(?:REGISTER_SHOP|REGISTER_DRIVER|REGISTER_FUNDI|MY_SHOP|DRIVER_HUB|DRIVER_TOGGLE_ONLINE|DRIVER_JOBS|VENDOR_ADD_PRODUCT|VENDOR_TOGGLE_OPEN|VENDOR_ORDERS|VENDOR_TOGGLE_STOCK|VENDOR_MORE|LOYALTY_INFO|REORDER_LAST|FUNDI_HUB|FUNDI_JOBS|FUNDI_TOGGLE_OPEN|HUMAN_HANDOVER|END_HANDOVER|SCHEDULE_RIDE|SCHED_DO_CONFIRM|OPEN_CATALOG|VIEW_CART|CLEAR_CART|CHECKOUT_CART|REFERRAL_INFO|REDEEM_POINTS|GET_RECEIPT|RIDE_SOS|SHARE_TRIP|SET_SOS_CONTACT)|(?:CMD:)?(?:DRV_(?:CLAIM|SKIP|RIDE_ARRIVED|RIDE_START|RIDE_DONE|ORD_PICKED|ORD_ARRIVED|ORD_POD|ORD_DONE)|VENDOR_(?:ACCEPT|REJECT|READY)|PRD_TOGGLE|FND_(?:ACCEPT|QUOTE|START|DONE)|CUST_(?:ACCEPT|REJECT)_QUOTE|CAT_ADD|RATE_ORD):.+)$/i.test(
+    /^(?:🏪\s*|🚖\s*|🛠️\s*|🎁\s*|🔁\s*|🎧\s*|📅\s*|🛍️\s*|🛒\s*|🧾\s*|🤝\s*|💎\s*|🆘\s*|🚨\s*|📍\s*|⭐\s*|➕\s*|🔗\s*)?(sajili\s*(?:duka|biashara|mgahawa|saluni|famasi|hoteli|dereva|bodaboda|boda|bajaji|rider|fundi)|weka\s*(?:duka|biashara)|kuwa\s*(?:mshirika|muuzaji|vendor|dereva|fundi)|register\s*(?:shop|store|business|vendor|driver|rider|fundi|handyman)|duka\s*langu|mgahawa\s*wangu|biashara\s*yangu|my\s*shop|my\s*store|my\s*restaurant|vendor\s*hub|funga\s*(?:duka|mgahawa)|fungua\s*(?:duka|mgahawa)|(?:(?:nataka\s*(?:ku)?|naomba\s*(?:ku)?|nisaidie\s*(?:ku)?)?(?:ongeza|weka|post|upload|pachika|ingiza)\s*(?:bidhaa|chakula|menu|menyu|vitu|huduma|product|item|msosi)(?:\s+(?:mpya|kwenye\s+(?:duka|mgahawa)(?:\s*langu|\s*wangu)?|dukani|mgahawani))?)|add\s*(?:product|item|menu|food|dish)|unganisha\s*(?:duka|mgahawa|biashara)|link\s*(?:shop|store|restaurant|business)|tayari\s*nina\s*(?:duka|mgahawa)|nilijisajili\s*(?:website|mtandaoni|kwenye\s*web)|oda\s*za\s*(?:duka|mgahawa)|vendor\s*orders|badili\s*stock|stock\s*ya\s*duka|manage\s*stock|dereva|kazi\s*zangu|kazi\s*mpya|ingia\s*online|nenda\s*offline|driver\s*hub|bodaboda\s*hub|pointi(?:\s*zangu)?|zawadi(?:\s*zangu)?|kuponi(?:\s+.+)?|loyalty|agiza\s*tena|rudia\s*oda|reorder|ufundi\s*wangu|fundi\s*hub|kazi\s*za\s*ufundi|ongea\s+na\s+(?:mhudumu|mtu|admin|huduma)|mhudumu|msaada(?:\s+wa\s+haraka)?|human\s*(?:agent|support)|live\s*support|support|help\s*desk|ratiba|weka\s*ratiba|safari\s*ya\s*baada(?:ye|e)|schedule(?:\s*ride)?|katalogi(?:\s+.+)?|catalo(?:g|gue)(?:\s+.+)?|kikapu(?:\s*changu)?|cart|view\s*cart|my\s*cart|safisha\s*kikapu|clear\s*cart|lipia\s*kikapu|checkout(?:\s*cart)?|maliza\s*kikapu|risiti(?:\s+.+)?|receipt(?:\s+.+)?|qr(?:\s+.+)?|tiketi\s*qr(?:\s+.+)?|alika\s*rafiki|alika\s+#?[A-Za-z0-9_-]{4,20}|invite(?:\s+.+)?|referral|komboa(?:\s*pointi|\s*zawadi)?|tumia\s*pointi|redeem(?:\s*points)?|acha\s*matangazo|stop\s*promo|zima\s*ofa|ruhusu\s*ofa|ruhusu\s*matangazo|start\s*promo|sos|dharura|emergency|shiriki\s*safari|share\s*(?:trip|ride)|mtu\s*wa\s*dharura|emergency\s*contact|(?:CMD:)?(?:REGISTER_SHOP|REGISTER_DRIVER|REGISTER_FUNDI|MY_SHOP|DRIVER_HUB|DRIVER_TOGGLE_ONLINE|DRIVER_JOBS|VENDOR_ADD_PRODUCT|VENDOR_TOGGLE_OPEN|VENDOR_ORDERS|VENDOR_TOGGLE_STOCK|VENDOR_LINK_SHOP|VENDOR_MORE|LOYALTY_INFO|REORDER_LAST|FUNDI_HUB|FUNDI_JOBS|FUNDI_TOGGLE_OPEN|HUMAN_HANDOVER|END_HANDOVER|SCHEDULE_RIDE|SCHED_DO_CONFIRM|OPEN_CATALOG|VIEW_CART|CLEAR_CART|CHECKOUT_CART|REFERRAL_INFO|REDEEM_POINTS|GET_RECEIPT|RIDE_SOS|SHARE_TRIP|SET_SOS_CONTACT)|(?:CMD:)?(?:DRV_(?:CLAIM|SKIP|RIDE_ARRIVED|RIDE_START|RIDE_DONE|ORD_PICKED|ORD_ARRIVED|ORD_POD|ORD_DONE)|VENDOR_(?:ACCEPT|REJECT|READY)|PRD_TOGGLE|FND_(?:ACCEPT|QUOTE|START|DONE)|CUST_(?:ACCEPT|REJECT)_QUOTE|CAT_ADD|RATE_ORD):.+)$/i.test(
       cleanInput
     );
 

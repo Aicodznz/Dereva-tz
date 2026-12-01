@@ -412,9 +412,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       // If vendor, also create a vendor profile
       if (role === 'vendor' && extraData) {
+        const rawVendorPhone = String(
+          extraData.whatsappNumber ||
+            extraData.socialLinks?.whatsapp ||
+            extraData.ownerInfo?.whatsapp ||
+            extraData.phoneNumber ||
+            extraData.phone ||
+            ''
+        ).trim();
+        const digitsOnly = rawVendorPhone.replace(/\D/g, '');
+        const normalizedWa =
+          digitsOnly.startsWith('0') && digitsOnly.length === 10
+            ? `255${digitsOnly.slice(1)}`
+            : digitsOnly.length === 9 && (digitsOnly.startsWith('6') || digitsOnly.startsWith('7'))
+            ? `255${digitsOnly}`
+            : digitsOnly;
+
         await setDoc(doc(db, 'vendors', newUser.uid), {
           ...extraData,
+          id: newUser.uid,
           ownerUid: newUser.uid,
+          email: cleanEmail,
+          phoneNumber: extraData.phoneNumber || extraData.phone || rawVendorPhone,
+          whatsappNumber: normalizedWa || rawVendorPhone,
+          socialLinks: {
+            ...(extraData.socialLinks || {}),
+            whatsapp: extraData.socialLinks?.whatsapp || normalizedWa || rawVendorPhone,
+          },
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
           rating: 0,
