@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Store, Utensils, Building2, Banknote, ArrowDownLeft, ArrowUpRight, 
-  ScanFace, CheckCircle2, AlertCircle, X, ShieldCheck, RefreshCw, 
+  ScanFace, Hand, CheckCircle2, AlertCircle, X, ShieldCheck, RefreshCw, 
   Volume2, VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, Clock, 
   ShoppingBag, Plus, Trash2, Coins, ArrowRight, User, Keyboard
@@ -10,7 +10,9 @@ import {
 import { QRCodeSVG } from 'qrcode.react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from './BiometricFaceCanvas';
+import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
+import { PalmRegistrationModal } from './PalmRegistrationModal';
 import { AirVirtualKeyboard } from './AirVirtualKeyboard';
 import {
   captureFrozenVideoCanvas,
@@ -19,8 +21,13 @@ import {
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
 import {
+  ensurePalmModelsLoaded,
+  PalmTemplateEntry
+} from '../../lib/palmBiometrics';
+import {
   subscribeEnrolledFaceCustomers,
   identifyCustomerFromCamera,
+  identifyCustomerByPalm,
   recordWakalaFaceTransaction,
   RegisteredFaceCustomer
 } from '../../lib/faceRegistry';
@@ -35,13 +42,18 @@ export interface VerifiedCustomer {
   name: string;
   phone: string;
   normalizedPhone?: string;
-  walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
   faceTemplates?: FaceTemplateEntry[];
+  hasFaceEnrolled?: boolean;
+  hasPalmEnrolled?: boolean;
+  palmEmbeddingId?: string;
+  palmDescriptor?: number[];
+  palmTemplates?: PalmTemplateEntry[];
+  palmPhotoUrl?: string;
+  palmHandedness?: 'Left' | 'Right';
   avatar: string;
   isRegistered: boolean;
-  pin?: string;
   matchConfidence?: number;
   source?: 'firestore' | 'local' | 'demo';
 }
@@ -50,11 +62,12 @@ const DEFAULT_DEMO_CUSTOMER: VerifiedCustomer = {
   id: 'cust_baraka_demo',
   name: 'Baraka Juma Mrema (Demo)',
   phone: '0754 892 100',
-  walletBalance: 3450000,
   faceEmbeddingId: 'EMB-TZ-DAR-9821-DEMO',
+  hasFaceEnrolled: true,
+  hasPalmEnrolled: true,
+  palmEmbeddingId: 'PALM-TZ-DAR-9821-DEMO',
   avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
   isRegistered: true,
-  pin: '1234',
   matchConfidence: 99.2,
   source: 'demo'
 };
@@ -123,19 +136,22 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   // Camera & Face Tracking / System Search Pipeline
   // 'scanning' -> searching/tracking face in webcam
   // 'querying' -> face detected, searching database
-  // 'matched' -> face exists in system (reveals name, phone, balance)
+  // 'matched' -> face exists in system (reveals name & phone; balance stays private to customer)
   // 'unregistered' -> face is NOT in system (prompts registration)
   const [faceSystemStatus, setFaceSystemStatus] = useState<'scanning' | 'querying' | 'matched' | 'unregistered'>('scanning');
+  const [biometricMode, setBiometricMode] = useState<'face' | 'palm'>('face');
   const [matchedCustomer, setMatchedCustomer] = useState<VerifiedCustomer | null>(null);
   const [registeredPool, setRegisteredPool] = useState<RegisteredFaceCustomer[]>([]);
   const [verificationMode, setVerificationMode] = useState<'live' | 'demo_registered' | 'demo_unregistered'>('live');
   const [customerPinInput, setCustomerPinInput] = useState('');
+  const [isDepositIdentityConfirmed, setIsDepositIdentityConfirmed] = useState(false);
   const [airKeyboardTarget, setAirKeyboardTarget] = useState<'pin' | 'deposit' | 'withdraw' | null>(null);
 
   // UI state
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFaceEnrollOpen, setIsFaceEnrollOpen] = useState(false);
+  const [isPalmEnrollOpen, setIsPalmEnrollOpen] = useState(false);
   const [isConfirmingTx, setIsConfirmingTx] = useState(false);
   const [txSuccess, setTxSuccess] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
@@ -150,11 +166,16 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   const [liveQualityHint, setLiveQualityHint] = useState('Weka uso katikati ya kamera');
   const [liveBlinks, setLiveBlinks] = useState(0);
   const [liveSmiling, setLiveSmiling] = useState(false);
+  const [livePalmConfidence, setLivePalmConfidence] = useState(0);
+  const [livePalmQualityHint, setLivePalmQualityHint] = useState('Onyesha kiganja wazi mbele ya kamera');
+  const [livePalmPinchCount, setLivePalmPinchCount] = useState(0);
+  const [livePalmObserved, setLivePalmObserved] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const isPosSearchingRef = useRef<boolean>(false);
   const posFaceDebounceRef = useRef<number>(0);
+  const posPalmDebounceRef = useRef<number>(0);
 
   const speak = (text: string) => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -210,10 +231,11 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     }
   };
 
-  // Subscribe to real Firestore + localStorage face-registered customers
+  // Subscribe to real Firestore + localStorage face & palm registered customers
   useEffect(() => {
     if (!isOpen) return;
     ensureFaceModelsLoaded().catch(() => {});
+    ensurePalmModelsLoaded().catch(() => {});
     const unsub = subscribeEnrolledFaceCustomers((loaded) => {
       setRegisteredPool(loaded);
     });
@@ -228,33 +250,49 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       setFaceSystemStatus('scanning');
       setTxSuccess(false);
       setCustomerPinInput('');
-      speak("Kamera ya Wakala ipo hewani. Simama mbele ya kamera ili sura yako itambuliwe.");
+      setIsDepositIdentityConfirmed(false);
+      speak("Kamera ya Wakala ipo hewani. Weka kiasi kisha mteja asimame mbele ya kamera.");
     } else {
       stopCamera();
       setMatchedCustomer(null);
       setFaceSystemStatus('scanning');
       setIsConfirmingTx(false);
+      setIsDepositIdentityConfirmed(false);
     }
     return () => stopCamera();
   }, [isOpen]);
 
-  // REAL 1:N BIOMETRIC SYSTEM SEARCH
+  // REAL 1:N BIOMETRIC SYSTEM SEARCH (FACE ID OR PALM PAY)
   const executeLiveSystemSearch = async (overrideMode?: 'live' | 'demo_registered' | 'demo_unregistered') => {
     const modeToUse = overrideMode || verificationMode;
     isPosSearchingRef.current = true;
     setFaceSystemStatus('querying');
     setMatchedCustomer(null);
     setCustomerPinInput('');
+    setIsDepositIdentityConfirmed(false);
 
-    speak("Uso umepatikana. Inalinganisha alama za uso kwenye mfumo wa PapoPay...");
+    speak(
+      biometricMode === 'palm'
+        ? 'Kiganja kimeonekana. Inalinganisha alama za kiganja kwenye mfumo wa PapoPay...'
+        : 'Uso umepatikana. Inalinganisha alama za uso kwenye mfumo wa PapoPay...'
+    );
 
     try {
       if (modeToUse === 'demo_unregistered') {
         setFaceSystemStatus('unregistered');
         setMatchedCustomer(null);
         triggerHapticTap();
-        speak("Samahani, sura yako haipo kwenye mfumo wa PapoPay. Tafadhali sajili uso wako sasa.");
-        toast.error("Sura Haipo Kwenye Mfumo! Tafadhali sajili uso wako.", { icon: '⚠️' });
+        speak(
+          biometricMode === 'palm'
+            ? 'Samahani, kiganja hiki hakijasajiliwa kwenye mfumo wa PapoPay. Tafadhali sajili kiganja chako sasa.'
+            : 'Samahani, sura yako haipo kwenye mfumo wa PapoPay. Tafadhali sajili uso wako sasa.'
+        );
+        toast.error(
+          biometricMode === 'palm'
+            ? 'Kiganja Hakijasajiliwa! Tafadhali sajili kiganja.'
+            : 'Sura Haipo Kwenye Mfumo! Tafadhali sajili uso wako.',
+          { icon: '⚠️' }
+        );
         return;
       }
 
@@ -272,7 +310,74 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
       if (!frozenCanvas) {
         setFaceSystemStatus('scanning');
-        toast.error('Kamera haiko hewani. Ruhusu kamera kuskani uso.');
+        toast.error('Kamera haiko hewani. Ruhusu kamera kuskani.');
+        return;
+      }
+
+      if (biometricMode === 'palm') {
+        const palmCandidates = registeredPool.filter((c) => c.hasPalmEnrolled);
+        const res = await identifyCustomerByPalm(frozenCanvas, palmCandidates, {
+          mirrored: false,
+          maxDistance: 0.34,
+          enforceQuality: false,
+          requireLiveness: requireSmileOrBlink,
+          livenessSignals: {
+            pinchCount: livePalmPinchCount,
+            livenessObserved: livePalmObserved
+          }
+        });
+
+        if (res.status === 'no_palm' || res.status === 'low_quality') {
+          setFaceSystemStatus('scanning');
+          toast.warning(res.message || 'Weka kiganja wazi mbele ya kamera kwenye mwanga mzuri na ujaribu tena.');
+          return;
+        }
+
+        if (res.status === 'spoof_suspected') {
+          setFaceSystemStatus('scanning');
+          speak('Tafadhali kunja vidole kidogo kisha uvifungue kuthibitisha uhai wa kiganja.');
+          toast.warning(res.message || 'Kunja na ufungue vidole kuthibitisha uhai wa kiganja.');
+          return;
+        }
+
+        if (res.status === 'matched' && res.customer) {
+          const c = res.customer;
+          const verified: VerifiedCustomer = {
+            id: c.id,
+            uid: c.uid,
+            name: c.name,
+            phone: c.phone,
+            normalizedPhone: c.normalizedPhone,
+            faceEmbeddingId: c.faceEmbeddingId || c.palmEmbeddingId || '',
+            faceDescriptor: c.faceDescriptor,
+            faceTemplates: c.faceTemplates,
+            hasFaceEnrolled: c.hasFaceEnrolled,
+            hasPalmEnrolled: true,
+            palmEmbeddingId: c.palmEmbeddingId,
+            palmDescriptor: c.palmDescriptor,
+            palmTemplates: c.palmTemplates,
+            palmPhotoUrl: c.palmPhotoUrl,
+            palmHandedness: c.palmHandedness,
+            avatar: c.palmPhotoUrl || c.photoUrl,
+            isRegistered: true,
+            matchConfidence: res.match?.confidencePct || 96.5,
+            source: c.source
+          };
+
+          setMatchedCustomer(verified);
+          setFaceSystemStatus('matched');
+          playPaymentChime();
+          triggerHapticTap();
+          speak(`Kiganja cha ${verified.name.split(' ')[0]} kimetambuliwa kwa asilimia ${Math.round(verified.matchConfidence || 96)}.`);
+          toast.success(`Kiganja Kimetambuliwa: ${verified.name} (${verified.matchConfidence}%)`, { icon: '✋' });
+          return;
+        }
+
+        setFaceSystemStatus('unregistered');
+        setMatchedCustomer(null);
+        triggerHapticTap();
+        speak('Samahani, kiganja hiki hakijasajiliwa kwenye PapoPay. Tafadhali sajili kiganja kwanza.');
+        toast.error(res.message || 'Kiganja Hakijasajiliwa Kwenye Mfumo!', { icon: '⚠️' });
         return;
       }
 
@@ -309,13 +414,17 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           name: c.name,
           phone: c.phone,
           normalizedPhone: c.normalizedPhone,
-          walletBalance: c.walletBalance,
           faceEmbeddingId: c.faceEmbeddingId,
           faceDescriptor: c.faceDescriptor,
           faceTemplates: c.faceTemplates,
+          hasFaceEnrolled: true,
+          hasPalmEnrolled: c.hasPalmEnrolled,
+          palmEmbeddingId: c.palmEmbeddingId,
+          palmDescriptor: c.palmDescriptor,
+          palmTemplates: c.palmTemplates,
+          palmPhotoUrl: c.palmPhotoUrl,
           avatar: c.photoUrl,
           isRegistered: true,
-          pin: c.pin,
           matchConfidence: res.match?.confidencePct || 96.5,
           source: c.source
         };
@@ -324,7 +433,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         setFaceSystemStatus('matched');
         playPaymentChime();
         triggerHapticTap();
-        speak(`Mteja ${verified.name.split(' ')[0]} ametambuliwa kwa uhakika wa asilimia ${Math.round(verified.matchConfidence || 96)}. Salio lake ni shilingi ${verified.walletBalance.toLocaleString()}.`);
+        speak(`Mteja ${verified.name.split(' ')[0]} ametambuliwa kwa uhakika wa asilimia ${Math.round(verified.matchConfidence || 96)}.`);
         toast.success(`Mteja Ametambuliwa: ${verified.name} (${verified.matchConfidence}%)`, { icon: '✅' });
         return;
       }
@@ -350,7 +459,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     setLiveBlinks(data.blinkCount);
     setLiveSmiling(data.isSmiling);
 
-    if (verificationMode !== 'live') return;
+    if (verificationMode !== 'live' || biometricMode !== 'face') return;
 
     if (data.detected && (data.qualityOk || data.confidence >= 72)) {
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
@@ -362,6 +471,29 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       }
     } else {
       posFaceDebounceRef.current = 0;
+    }
+  };
+
+  const handlePalmTracked = (data: PalmTrackResult) => {
+    setLivePalmConfidence(data.confidence);
+    setLiveLux(data.brightness);
+    setLiveDistance(data.distanceCm);
+    setLivePalmQualityHint(data.qualityHint);
+    setLivePalmPinchCount(data.pinchCount);
+    setLivePalmObserved(data.livenessObserved);
+
+    if (verificationMode !== 'live' || biometricMode !== 'palm') return;
+
+    if (data.detected && data.isOpenPalm && (data.qualityOk || data.confidence >= 76)) {
+      if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
+        posPalmDebounceRef.current++;
+        if (posPalmDebounceRef.current >= 3) {
+          posPalmDebounceRef.current = 0;
+          executeLiveSystemSearch('live');
+        }
+      }
+    } else {
+      posPalmDebounceRef.current = 0;
     }
   };
 
@@ -442,6 +574,18 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         toast.error(`Salio la float halitoshi! (Float: TZS ${wakalaFloatBalance.toLocaleString()})`);
         return;
       }
+      if (!isDepositIdentityConfirmed) {
+        toast.error('Tafadhali mteja athibitishe kwanza kama akaunti hii ni yake!');
+        speak('Mteja athibitishe kwanza kama ndiye yeye.');
+        triggerHapticTap();
+        return;
+      }
+      if (!/^\d{4,6}$/.test(customerPinInput.trim())) {
+        toast.error('Mteja aingize PIN yake ya siri ya tarakimu 4 kukamilisha kuweka pesa!');
+        speak('Tafadhali mteja aweke PIN yake ya siri.');
+        triggerHapticTap();
+        return;
+      }
     } else if (operation === 'face_withdraw') {
       transactionAmount = withdrawAmount;
       operationTitle = 'Wakala Kutoa Pesa (Cash-Out)';
@@ -450,13 +594,8 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         toast.error("Weka kiasi sahihi cha kutoa!");
         return;
       }
-      if (matchedCustomer.walletBalance < transactionAmount) {
-        toast.error(`Salio la mteja halitoshi! (Salio: TZS ${matchedCustomer.walletBalance.toLocaleString()})`);
-        return;
-      }
-      const expectedPin = String(matchedCustomer.pin || '1234').trim();
-      if (customerPinInput.trim() !== expectedPin) {
-        toast.error('Ingiza PIN sahihi ya tarakimu 4 ya mteja ili kutoa pesa!');
+      if (!/^\d{4,6}$/.test(customerPinInput.trim())) {
+        toast.error('Mteja aingize PIN yake ya siri ya tarakimu 4 ili kutoa pesa!');
         speak('Tafadhali weka PIN ya siri ya mteja.');
         triggerHapticTap();
         return;
@@ -469,22 +608,19 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         toast.error("Weka bidhaa au huduma kwenye bili!");
         return;
       }
-      if (matchedCustomer.walletBalance < transactionAmount) {
-        toast.error(`Salio la mteja halitoshi kulipia bili! (Salio: TZS ${matchedCustomer.walletBalance.toLocaleString()})`);
-        return;
-      }
     }
 
     setIsConfirmingTx(true);
-    speak("Inathibitisha muamala kwa bayometriki ya uso...");
+    speak(
+      biometricMode === 'palm'
+        ? 'Inathibitisha muamala kwa bayometriki ya kiganja...'
+        : 'Inathibitisha muamala kwa bayometriki ya uso...'
+    );
 
     try {
       const commission = Math.round(transactionAmount * 0.012);
-      const newBalance =
-        operation === 'face_deposit'
-          ? matchedCustomer.walletBalance + transactionAmount
-          : Math.max(0, matchedCustomer.walletBalance - transactionAmount);
       const newTxId = `POS-TX-${Date.now().toString().slice(-6)}`;
+      const needsPin = operation === 'face_withdraw' || operation === 'face_deposit';
 
       await recordWakalaFaceTransaction({
         customer: {
@@ -493,12 +629,12 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           name: matchedCustomer.name,
           phone: matchedCustomer.phone,
           normalizedPhone: matchedCustomer.normalizedPhone || normalizeTzPhone(matchedCustomer.phone),
-          walletBalance: matchedCustomer.walletBalance,
           faceEmbeddingId: matchedCustomer.faceEmbeddingId,
           faceDescriptor: matchedCustomer.faceDescriptor,
+          palmEmbeddingId: matchedCustomer.palmEmbeddingId,
+          hasPalmEnrolled: matchedCustomer.hasPalmEnrolled,
           photoUrl: matchedCustomer.avatar,
           isRegistered: true,
-          pin: matchedCustomer.pin,
           source: matchedCustomer.source
         },
         txId: newTxId,
@@ -506,10 +642,22 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         typeLabel: operationTitle,
         amount: transactionAmount,
         commission,
-        newBalance,
+        customerPin: needsPin ? customerPinInput.trim() : undefined,
+        requirePin: needsPin,
         wakalaId,
         wakalaName: businessName,
-        securityMethod: operation === 'face_withdraw' ? 'AI Face ID + PIN' : 'AI Face ID 1:N',
+        securityMethod:
+          biometricMode === 'palm'
+            ? operation === 'face_deposit'
+              ? 'AI Palm Pay + Uthibitisho + PIN'
+              : operation === 'face_withdraw'
+              ? 'AI Palm Pay + PIN'
+              : 'AI Palm Pay 1:N'
+            : operation === 'face_deposit'
+            ? 'AI Face ID + Uthibitisho + PIN'
+            : operation === 'face_withdraw'
+            ? 'AI Face ID + PIN'
+            : 'AI Face ID 1:N',
         faceConfidence: matchedCustomer.matchConfidence
       });
 
@@ -518,21 +666,19 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       triggerHapticTap();
       setTotalCommissionEarned(prev => prev + commission);
       setCustomerPinInput('');
+      setIsDepositIdentityConfirmed(false);
 
       if (operation === 'face_deposit') {
         setWakalaFloatBalance(prev => prev - transactionAmount + commission);
-        setMatchedCustomer(prev => prev ? ({ ...prev, walletBalance: newBalance }) : null);
         if (onBalanceDeposit) onBalanceDeposit(transactionAmount, matchedCustomer.name);
         speak(`Pesa shilingi ${transactionAmount.toLocaleString()} zimewekwa kikamilifu kwenye akaunti ya ${matchedCustomer.name.split(' ')[0]}.`);
-        toast.success(`TZS ${transactionAmount.toLocaleString()} Zimewekwa kwa Uso!`, { icon: '💰' });
+        toast.success(`TZS ${transactionAmount.toLocaleString()} Zimewekwa! Risiti ya siri imetumwa WhatsApp ya mteja.`, { icon: '💰' });
       } else if (operation === 'face_withdraw') {
         setWakalaFloatBalance(prev => prev + transactionAmount + commission);
-        setMatchedCustomer(prev => prev ? ({ ...prev, walletBalance: newBalance }) : null);
         if (onBalanceWithdraw) onBalanceWithdraw(transactionAmount, matchedCustomer.name);
         speak(`Kutoa pesa shilingi ${transactionAmount.toLocaleString()} kumethibitishwa. Mkabidhi mteja pesa taslimu.`);
-        toast.success(`Kutoa Pesa Kumethibitishwa!`, { icon: '💵' });
+        toast.success(`Kutoa Pesa Kumethibitishwa! Risiti imetumwa WhatsApp ya mteja.`, { icon: '💵' });
       } else {
-        setMatchedCustomer(prev => prev ? ({ ...prev, walletBalance: newBalance }) : null);
         speak(`Malipo ya bili ya shilingi ${transactionAmount.toLocaleString()} yamethibitishwa.`);
         toast.success(`Bili ya TZS ${transactionAmount.toLocaleString()} Imelipwa!`, { icon: '✨' });
       }
@@ -551,9 +697,9 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       });
 
       setTimeout(() => setTxSuccess(false), 3000);
-    } catch (err) {
+    } catch (err: any) {
       console.error('POS tx error:', err);
-      toast.error('Hitilafu imetokea wakati wa kuthibitisha muamala.');
+      toast.error(err?.message || 'Hitilafu imetokea wakati wa kuthibitisha muamala.');
     } finally {
       setIsConfirmingTx(false);
     }
@@ -580,13 +726,11 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       name: c?.name || data.name,
       phone: c?.phone || data.phone,
       normalizedPhone: c?.normalizedPhone || normalizeTzPhone(data.phone),
-      walletBalance: c?.walletBalance ?? 0,
       faceEmbeddingId: c?.faceEmbeddingId || data.embeddingId,
       faceDescriptor: c?.faceDescriptor || data.faceDescriptor,
       faceTemplates: c?.faceTemplates || data.faceTemplates,
       avatar: c?.photoUrl || data.photoUrl || DEFAULT_DEMO_CUSTOMER.avatar,
       isRegistered: true,
-      pin: c?.pin || data.pin || '1234',
       matchConfidence: 99.6,
       source: 'firestore'
     };
@@ -595,6 +739,46 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     playPaymentChime();
     toast.success(`Hongera ${newCust.name}! Uso umesajiliwa na kutambuliwa.`, { icon: '🎉' });
     speak(`Uso wako sasa upo kwenye mfumo, ${newCust.name.split(' ')[0]}. Sasa unaweza kuweka au kutoa pesa.`);
+  };
+
+  // When Palm Registration succeeds
+  const handlePalmEnrollSuccess = (data: {
+    name: string;
+    phone: string;
+    palmEmbeddingId: string;
+    palmPhotoUrl?: string;
+    palmDescriptor?: number[];
+    palmTemplates?: PalmTemplateEntry[];
+    palmHandedness?: 'Left' | 'Right';
+    customer?: RegisteredFaceCustomer;
+  }) => {
+    setIsPalmEnrollOpen(false);
+    setVerificationMode('live');
+    const c = data.customer;
+    const newCust: VerifiedCustomer = {
+      id: c?.id || `cust_${Date.now()}`,
+      uid: c?.uid,
+      name: c?.name || data.name,
+      phone: c?.phone || data.phone,
+      normalizedPhone: c?.normalizedPhone || normalizeTzPhone(data.phone),
+      faceEmbeddingId: c?.faceEmbeddingId || data.palmEmbeddingId,
+      hasFaceEnrolled: c?.hasFaceEnrolled,
+      hasPalmEnrolled: true,
+      palmEmbeddingId: c?.palmEmbeddingId || data.palmEmbeddingId,
+      palmDescriptor: c?.palmDescriptor || data.palmDescriptor,
+      palmTemplates: c?.palmTemplates || data.palmTemplates,
+      palmPhotoUrl: c?.palmPhotoUrl || data.palmPhotoUrl,
+      palmHandedness: c?.palmHandedness || data.palmHandedness,
+      avatar: c?.palmPhotoUrl || c?.photoUrl || data.palmPhotoUrl || DEFAULT_DEMO_CUSTOMER.avatar,
+      isRegistered: true,
+      matchConfidence: 99.4,
+      source: 'firestore'
+    };
+    setMatchedCustomer(newCust);
+    setFaceSystemStatus('matched');
+    playPaymentChime();
+    toast.success(`Hongera ${newCust.name}! Kiganja kimesajiliwa na kutambuliwa.`, { icon: '✋' });
+    speak(`Kiganja chako sasa kipo kwenye mfumo, ${newCust.name.split(' ')[0]}. Sasa unaweza kuweka au kutoa pesa.`);
   };
 
   if (!isOpen) return null;
@@ -623,7 +807,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 </span>
               </div>
               <p className="text-[10px] sm:text-xs text-neutral-400 font-medium truncate max-w-[180px] sm:max-w-md">
-                {businessName} &bull; Malipo ya Uso
+                {businessName} &bull; Malipo ya Uso &amp; Kiganja (Palm Pay)
               </p>
             </div>
           </div>
@@ -776,8 +960,53 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
               </button>
             </div>
 
+            {/* BIOMETRIC MODE SWITCHER: FACE ID vs PALM PAY */}
+            <div className="w-full flex items-center justify-between gap-2 bg-neutral-900/70 px-3 py-2 rounded-2xl border border-white/10">
+              <span className="text-[11px] font-bold text-neutral-300">Njia ya Bayometriki:</span>
+              <div className="flex items-center gap-1 bg-black/50 p-1 rounded-xl border border-white/10 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBiometricMode('face');
+                    setMatchedCustomer(null);
+                    setFaceSystemStatus('scanning');
+                    posPalmDebounceRef.current = 0;
+                    triggerHapticTap();
+                  }}
+                  className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    biometricMode === 'face'
+                      ? 'bg-cyan-500 text-neutral-950 font-black'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  <ScanFace className="w-3.5 h-3.5" />
+                  <span>Uso (Face ID)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBiometricMode('palm');
+                    setMatchedCustomer(null);
+                    setFaceSystemStatus('scanning');
+                    posFaceDebounceRef.current = 0;
+                    triggerHapticTap();
+                  }}
+                  className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    biometricMode === 'palm'
+                      ? 'bg-emerald-500 text-neutral-950 font-black'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  <Hand className="w-3.5 h-3.5" />
+                  <span>Kiganja (Palm Pay)</span>
+                </button>
+              </div>
+            </div>
+
             {/* CAMERA VIEWPORT WITH BIOMETRIC HUD */}
-            <div className="relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 border-cyan-500/40 bg-black flex items-center justify-center shadow-2xl shadow-cyan-950/60">
+            <div className={`relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 bg-black flex items-center justify-center shadow-2xl ${
+              biometricMode === 'palm' ? 'border-emerald-500/45 shadow-emerald-950/50' : 'border-cyan-500/40 shadow-cyan-950/60'
+            }`}>
               {/* Live Video Feed */}
               <video
                 ref={videoRef}
@@ -787,27 +1016,49 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
               />
 
-              {/* 68-Landmark & YOLO Biometric Canvas Overlay */}
-              <BiometricFaceCanvas
-                videoRef={videoRef}
-                onFaceTracked={handleFaceTracked}
-                mirrored={true}
-                phase={
-                  faceSystemStatus === 'unregistered'
-                    ? 'unregistered'
-                    : faceSystemStatus === 'matched'
-                    ? 'success'
-                    : faceSystemStatus === 'querying'
-                    ? 'verifying'
-                    : 'align_center'
-                }
-                isUnregistered={faceSystemStatus === 'unregistered'}
-                hudMode={hudMode}
-                faceConfidence={faceSystemStatus === 'matched' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
-                lightingQuality={liveLux}
-                distanceCm={liveDistance}
-                headYaw={liveYaw}
-              />
+              {/* Biometric Canvas Overlay: Face Mesh or Palm HandLandmarker */}
+              {biometricMode === 'palm' ? (
+                <BiometricPalmCanvas
+                  videoRef={videoRef}
+                  onPalmTracked={handlePalmTracked}
+                  mirrored={true}
+                  phase={
+                    faceSystemStatus === 'unregistered'
+                      ? 'unregistered'
+                      : faceSystemStatus === 'matched'
+                      ? 'success'
+                      : faceSystemStatus === 'querying'
+                      ? 'verifying'
+                      : 'align_center'
+                  }
+                  isUnregistered={faceSystemStatus === 'unregistered'}
+                  hudMode={hudMode}
+                  palmConfidence={faceSystemStatus === 'matched' ? (matchedCustomer?.matchConfidence ?? livePalmConfidence) : livePalmConfidence}
+                  lightingQuality={liveLux}
+                  distanceCm={liveDistance}
+                />
+              ) : (
+                <BiometricFaceCanvas
+                  videoRef={videoRef}
+                  onFaceTracked={handleFaceTracked}
+                  mirrored={true}
+                  phase={
+                    faceSystemStatus === 'unregistered'
+                      ? 'unregistered'
+                      : faceSystemStatus === 'matched'
+                      ? 'success'
+                      : faceSystemStatus === 'querying'
+                      ? 'verifying'
+                      : 'align_center'
+                  }
+                  isUnregistered={faceSystemStatus === 'unregistered'}
+                  hudMode={hudMode}
+                  faceConfidence={faceSystemStatus === 'matched' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
+                  lightingQuality={liveLux}
+                  distanceCm={liveDistance}
+                  headYaw={liveYaw}
+                />
+              )}
 
               {/* Top Corner AI Badge */}
               <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[58%]">
@@ -829,9 +1080,11 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     {faceSystemStatus === 'querying'
                       ? 'Inatafuta kwenye mfumo...'
                       : faceSystemStatus === 'matched'
-                      ? `Sura Imethibitishwa ${(matchedCustomer?.matchConfidence ?? 96.5).toFixed(1)}%`
+                      ? `${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} Imethibitishwa ${(matchedCustomer?.matchConfidence ?? 96.5).toFixed(1)}%`
                       : faceSystemStatus === 'unregistered'
-                      ? 'Sura Haipo Kwenye Mfumo'
+                      ? `${biometricMode === 'palm' ? 'Kiganja Hakipo' : 'Sura Haipo'} Kwenye Mfumo`
+                      : biometricMode === 'palm'
+                      ? `${livePalmQualityHint} · ${Math.round(livePalmConfidence)}%`
                       : `${liveQualityHint} · Uwazi ${Math.round(liveSharpness)}%`}
                   </span>
                 </span>
@@ -848,12 +1101,12 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                       hudMode === m ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400 hover:text-white'
                     }`}
                   >
-                    {m === 'mesh' ? '68-Mesh' : m === 'neural_box' ? 'YOLO' : 'Depth'}
+                    {m === 'mesh' ? (biometricMode === 'palm' ? '21-Joints' : '68-Mesh') : m === 'neural_box' ? 'YOLO' : 'Depth'}
                   </button>
                 ))}
               </div>
 
-              {/* CASE 1: SURA HAIPO KWENYE MFUMO (UNREGISTERED ALERT OVERLAY) */}
+              {/* CASE 1: UNREGISTERED BIOMETRIC ALERT OVERLAY */}
               {faceSystemStatus === 'unregistered' && (
                 <motion.div
                   initial={{ opacity: 0, scale: 0.92 }}
@@ -864,22 +1117,28 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     <UserX className="w-8 h-8 stroke-[2.5]" />
                   </div>
                   <span className="px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-mono font-black border border-amber-500/40 uppercase mb-1">
-                    SURA HAIPO KWENYE MFUMO! ⚠️
+                    {biometricMode === 'palm' ? 'KIGANJA HAKIPO KWENYE MFUMO!' : 'SURA HAIPO KWENYE MFUMO!'}
                   </span>
                   <h3 className="text-xl font-black text-white">
-                    USO HAUJASAJILIWA
+                    {biometricMode === 'palm' ? 'KIGANJA HAKIJASAJILIWA' : 'USO HAUJASAJILIWA'}
                   </h3>
                   <p className="text-amber-200 text-xs font-medium mt-1 max-w-xs">
-                    Sura yako haijapatikana kwenye kanzidata ya PapoPay. Ili uweze kuweka au kutoa pesa, tafadhali bofya kitufe cha chini ili usajiliwe hapo hapo.
+                    {biometricMode === 'palm'
+                      ? 'Kiganja chako hakijapatikana kwenye kanzidata ya PapoPay. Bofya hapa chini kukisajili papo hapo.'
+                      : 'Sura yako haijapatikana kwenye kanzidata ya PapoPay. Ili uweze kuweka au kutoa pesa, tafadhali bofya kitufe cha chini ili usajiliwe hapo hapo.'}
                   </p>
 
                   <button
                     type="button"
-                    onClick={() => setIsFaceEnrollOpen(true)}
-                    className="mt-4 px-6 py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all"
+                    onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsFaceEnrollOpen(true))}
+                    className="mt-4 px-6 py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4" />
-                    <span>Sajili Uso Wako Sasa (Fomu ya Usajili)</span>
+                    <span>
+                      {biometricMode === 'palm'
+                        ? 'Sajili Kiganja Chako Sasa'
+                        : 'Sajili Uso Wako Sasa (Fomu ya Usajili)'}
+                    </span>
                   </button>
                 </motion.div>
               )}
@@ -903,7 +1162,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 </motion.div>
               )}
 
-              {/* CASE 2: SURA IPO (IKIDITECT KUWA HUYU YUPO NDO ITOKEE JINA, NAMBA NA SALIO) */}
+              {/* CASE 2: MATCHED CUSTOMER */}
               {matchedCustomer && faceSystemStatus === 'matched' && (
                 <div className="absolute bottom-3 inset-x-3 z-20 bg-black/85 backdrop-blur-md p-3 rounded-2xl border border-emerald-500/40 flex items-center justify-between">
                   <div className="flex items-center gap-2.5">
@@ -918,20 +1177,13 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                           {matchedCustomer.name}
                         </p>
                         <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">
-                          VERIFIED ✓
+                          {biometricMode === 'palm' ? 'PALM VERIFIED ✓' : 'VERIFIED ✓'}
                         </span>
                       </div>
                       <p className="text-[10px] text-neutral-300 font-mono">
                         Simu: {matchedCustomer.phone}
                       </p>
                     </div>
-                  </div>
-
-                  <div className="text-right">
-                    <span className="text-[9px] uppercase font-bold text-neutral-400 block">Salio la Mteja</span>
-                    <span className="text-sm font-mono font-bold text-emerald-300">
-                      TZS {matchedCustomer.walletBalance.toLocaleString()}
-                    </span>
                   </div>
                 </div>
               )}
@@ -946,7 +1198,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                   className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Scan Upya Sura</span>
+                  <span>{biometricMode === 'palm' ? 'Scan Upya Kiganja' : 'Scan Upya Sura'}</span>
                 </button>
 
                 <button
@@ -957,7 +1209,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                       ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
                       : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
                   }`}
-                  title="Zuia picha/video feki kwa kutaka tabasamu au kupepesa macho"
+                  title="Zuia picha/video feki kwa uthibitisho wa uhai"
                 >
                   <Shield className="w-3.5 h-3.5" />
                   <span>Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}</span>
@@ -966,11 +1218,11 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 {faceSystemStatus === 'unregistered' && (
                   <button
                     type="button"
-                    onClick={() => setIsFaceEnrollOpen(true)}
+                    onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsFaceEnrollOpen(true))}
                     className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
-                    <span>Fungua Fomu ya Usajili</span>
+                    <span>{biometricMode === 'palm' ? 'Sajili Kiganja' : 'Fungua Fomu ya Usajili'}</span>
                   </button>
                 )}
               </div>
@@ -1027,7 +1279,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
 
           {/* RIGHT COLUMN: CASH TRANSACTION FORM / POS CART (5 COLS) */}
           <div className="lg:col-span-5 flex flex-col space-y-4">
-            {/* OPERATION 1: FACE CASH-IN (KUWEKA PESA) */}
+            {/* OPERATION 1: FACE CASH-IN (1. KIASI -> 2. SURA -> 3. THIBITISHA -> 4. PIN) */}
             {operation === 'face_deposit' && (
               <div className="bg-[#0e1628] p-5 rounded-3xl border border-cyan-500/30 space-y-4 shadow-xl">
                 <div className="flex items-center justify-between">
@@ -1037,18 +1289,36 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     </div>
                     <div>
                       <h4 className="text-sm font-black text-white">Kuweka Pesa (Cash-In)</h4>
-                      <p className="text-[11px] text-neutral-400">Mteja anatoa pesa taslimu kwa Wakala</p>
+                      <p className="text-[11px] text-neutral-400">
+                        Kiasi → {biometricMode === 'palm' ? 'Kiganja' : 'Sura'} → Thibitisha → PIN
+                      </p>
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase">
-                    Face Deposit
+                    {biometricMode === 'palm' ? 'Palm Deposit' : 'Face Deposit'}
                   </span>
+                </div>
+
+                {/* 4-Step Indicator */}
+                <div className="grid grid-cols-4 gap-1 p-1.5 rounded-2xl bg-black/40 border border-white/5 text-[9px] font-bold text-center">
+                  <div className={`py-1 px-1 rounded-xl ${depositAmount > 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/5 text-neutral-400'}`}>
+                    1. Kiasi
+                  </div>
+                  <div className={`py-1 px-1 rounded-xl ${matchedCustomer && faceSystemStatus === 'matched' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/5 text-neutral-400'}`}>
+                    2. {biometricMode === 'palm' ? 'Kiganja' : 'Sura'}
+                  </div>
+                  <div className={`py-1 px-1 rounded-xl ${isDepositIdentityConfirmed ? 'bg-emerald-500/20 text-emerald-300' : matchedCustomer && faceSystemStatus === 'matched' ? 'bg-cyan-500/25 text-cyan-300' : 'bg-white/5 text-neutral-400'}`}>
+                    3. Thibitisha
+                  </div>
+                  <div className={`py-1 px-1 rounded-xl ${isDepositIdentityConfirmed ? 'bg-emerald-500 text-neutral-950 font-black' : 'bg-white/5 text-neutral-400'}`}>
+                    4. PIN
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-xs font-bold text-neutral-300">
-                      Kiasi Kinachowekwa (TZS):
+                      1. Kiasi Kinachowekwa (TZS):
                     </label>
                     <button
                       type="button"
@@ -1088,83 +1358,156 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                   ))}
                 </div>
 
-                {/* CUSTOMER VERIFICATION CARD: ONLY REVEALED WHEN FACE IS MATCHED IN SYSTEM */}
+                {/* CUSTOMER VERIFICATION + IDENTITY CONFIRM + PIN */}
                 {matchedCustomer && faceSystemStatus === 'matched' ? (
-                  <div className="p-4 rounded-2xl bg-black/50 border border-emerald-500/40 space-y-2 text-xs">
-                    <div className="flex justify-between items-center text-neutral-400">
-                      <span>Mteja Aliyetambuliwa:</span>
-                      <span className="font-bold text-white text-sm">{matchedCustomer.name}</span>
+                  <div className="space-y-3">
+                    <div className="p-4 rounded-2xl bg-black/50 border border-emerald-500/40 space-y-2 text-xs">
+                      <div className="flex justify-between items-center text-neutral-400">
+                        <span>Mteja Aliyetambuliwa:</span>
+                        <span className="font-bold text-white text-sm">{matchedCustomer.name}</span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400">
+                        <span>Namba ya Simu / Akaunti:</span>
+                        <span className="font-mono text-cyan-300 font-bold">{matchedCustomer.phone}</span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400">
+                        <span>Kamisheni ya Wakala (1.2%):</span>
+                        <span className="font-mono font-bold text-emerald-400">
+                          +TZS {Math.round(depositAmount * 0.012).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400 pt-1.5 border-t border-white/10">
+                        <span>Risiti ya Salio Jipya:</span>
+                        <span className="font-bold text-emerald-300">
+                          Itatumwa WhatsApp ya Mteja
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex justify-between text-neutral-400">
-                      <span>Namba ya Simu / Akaunti:</span>
-                      <span className="font-mono text-cyan-300 font-bold">{matchedCustomer.phone}</span>
-                    </div>
-                    <div className="flex justify-between text-neutral-400">
-                      <span>Salio la Sasa la Mteja:</span>
-                      <span className="font-mono font-bold text-emerald-400">
-                        TZS {matchedCustomer.walletBalance.toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="flex justify-between text-neutral-400">
-                      <span>Kamisheni ya Wakala (1.2%):</span>
-                      <span className="font-mono font-bold text-emerald-400">
-                        +TZS {Math.round(depositAmount * 0.012).toLocaleString()}
-                      </span>
-                    </div>
-                    <div className="flex justify-between text-neutral-400 pt-1.5 border-t border-white/10">
-                      <span>Salio Jipya Baada ya Kuweka:</span>
-                      <span className="font-mono font-black text-cyan-300">
-                        TZS {(matchedCustomer.walletBalance + depositAmount).toLocaleString()}
-                      </span>
-                    </div>
+
+                    {/* Step 3: Mteja athibitishe kama ndiye yeye */}
+                    {!isDepositIdentityConfirmed ? (
+                      <div className="p-3.5 rounded-2xl bg-cyan-950/40 border border-cyan-500/40 space-y-2.5">
+                        <p className="text-xs font-bold text-cyan-200">
+                          3. Mteja athibitishe: Je, wewe ndiye <span className="text-white">{matchedCustomer.name}</span>?
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsDepositIdentityConfirmed(true);
+                              triggerHapticTap();
+                              speak('Sasa mteja aweke PIN yake ya siri.');
+                            }}
+                            className="py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Ndiyo, Ni Mimi</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsDepositIdentityConfirmed(false);
+                              setMatchedCustomer(null);
+                              setFaceSystemStatus('scanning');
+                              executeLiveSystemSearch(verificationMode);
+                            }}
+                            className="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-neutral-200 font-bold text-xs cursor-pointer"
+                          >
+                            Siye / Skani Tena
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Step 4: PIN Input */
+                      <div className="p-3 rounded-2xl bg-black/50 border border-emerald-500/35 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-bold text-emerald-300 block">
+                            4. PIN ya Siri ya Mteja (Tarakimu 4) *
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setAirKeyboardTarget('pin')}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Keyboard className="w-3.5 h-3.5" />
+                            <span>Air-PIN</span>
+                          </button>
+                        </div>
+                        <input
+                          type="password"
+                          maxLength={4}
+                          inputMode="numeric"
+                          value={customerPinInput}
+                          onChange={(e) => setCustomerPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                          placeholder="Ingiza PIN ya siri (tarakimu 4)"
+                          className="w-full bg-black/70 border border-emerald-500/35 px-3.5 py-2.5 rounded-xl text-sm font-mono font-black text-emerald-300 tracking-[0.4em] text-center focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+                    )}
                   </div>
                 ) : faceSystemStatus === 'unregistered' ? (
                   <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/30 text-xs space-y-2 text-amber-200">
                     <p className="font-bold flex items-center gap-1.5 text-amber-300">
                       <AlertCircle className="w-4 h-4" />
-                      <span>Sura haipo kwenye mfumo!</span>
+                      <span>{biometricMode === 'palm' ? 'Kiganja hakipo kwenye mfumo!' : 'Sura haipo kwenye mfumo!'}</span>
                     </p>
                     <p className="text-[11px] opacity-90">
-                      Mteja hawezi kuweka pesa hadi asajiliwe. Bofya kitufe cha chini ili kufungua fomu ya usajili wa uso.
+                      {biometricMode === 'palm'
+                        ? 'Mteja hawezi kuweka pesa kwa kiganja hadi kisajiliwe. Bofya kitufe cha chini ili kukisajili.'
+                        : 'Mteja hawezi kuweka pesa hadi asajiliwe. Bofya kitufe cha chini ili kufungua fomu ya usajili wa uso.'}
                     </p>
                   </div>
                 ) : (
-                  <div className="p-4 rounded-2xl bg-black/30 border border-white/5 text-center text-xs text-neutral-400 space-y-1 py-6">
-                    <Search className="w-6 h-6 mx-auto text-cyan-400 animate-pulse mb-1" />
-                    <p className="font-bold text-white">Inasubiri Utambuzi wa Sura...</p>
-                    <p className="text-[11px]">Tazama kamera ya Wakala ili uso wako utafutwe kwenye mfumo.</p>
+                  <div className="p-4 rounded-2xl bg-black/30 border border-white/5 text-center text-xs text-neutral-400 space-y-2 py-5">
+                    <Search className="w-6 h-6 mx-auto text-cyan-400 animate-pulse" />
+                    <p className="font-bold text-white">
+                      {biometricMode === 'palm'
+                        ? '2. Mteja Aweke Kiganja Chake Mbele ya Kamera'
+                        : '2. Mteja Aweke Sura Yake Mbele ya Kamera'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => executeLiveSystemSearch(verificationMode)}
+                      className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs cursor-pointer"
+                    >
+                      {biometricMode === 'palm' ? 'Skani Kiganja cha Mteja Sasa' : 'Skani Sura ya Mteja Sasa'}
+                    </button>
                   </div>
                 )}
 
-                {/* CONFIRMATION BUTTON: UNLOCKED WHEN MATCHED */}
+                {/* CONFIRMATION BUTTON */}
                 {matchedCustomer && faceSystemStatus === 'matched' ? (
-                  <button
-                    type="button"
-                    disabled={isConfirmingTx}
-                    onClick={handleConfirmTransaction}
-                    className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60"
-                  >
-                    {isConfirmingTx ? (
-                      <RefreshCw className="w-5 h-5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="w-5 h-5" />
-                    )}
-                    <span>
-                      {isConfirmingTx ? 'Inathibitisha Muamala...' : `Thibitisha Kuweka TZS ${depositAmount.toLocaleString()} kwa Uso`}
-                    </span>
-                  </button>
+                  isDepositIdentityConfirmed ? (
+                    <button
+                      type="button"
+                      disabled={isConfirmingTx || customerPinInput.length < 4}
+                      onClick={handleConfirmTransaction}
+                      className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60 cursor-pointer"
+                    >
+                      {isConfirmingTx ? (
+                        <RefreshCw className="w-5 h-5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-5 h-5" />
+                      )}
+                      <span>
+                        {isConfirmingTx
+                          ? 'Inathibitisha Muamala...'
+                          : `Weka TZS ${depositAmount.toLocaleString()} (${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} + PIN)`}
+                      </span>
+                    </button>
+                  ) : null
                 ) : faceSystemStatus === 'unregistered' ? (
                   <button
                     type="button"
-                    onClick={() => setIsFaceEnrollOpen(true)}
-                    className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2"
+                    onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsFaceEnrollOpen(true))}
+                    className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <UserPlus className="w-5 h-5" />
-                    <span>Sajili Uso wa Mteja Hapa Kwanza</span>
+                    <span>{biometricMode === 'palm' ? 'Sajili Kiganja cha Mteja Hapa' : 'Sajili Uso wa Mteja Hapa Kwanza'}</span>
                   </button>
                 ) : (
                   <div className="w-full py-3.5 rounded-2xl bg-white/5 border border-white/5 text-neutral-500 text-xs font-bold text-center">
-                    Subiri Utambuzi wa Sura...
+                    {biometricMode === 'palm' ? 'Subiri Utambuzi wa Kiganja...' : 'Subiri Utambuzi wa Sura...'}
                   </div>
                 )}
               </div>
@@ -1184,7 +1527,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     </div>
                   </div>
                   <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-black uppercase">
-                    Face Withdraw
+                    {biometricMode === 'palm' ? 'Palm Withdraw' : 'Face Withdraw'}
                   </span>
                 </div>
 
@@ -1243,12 +1586,6 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                         <span className="font-mono text-cyan-300 font-bold">{matchedCustomer.phone}</span>
                       </div>
                       <div className="flex justify-between text-neutral-400">
-                        <span>Salio la Sasa:</span>
-                        <span className="font-mono font-bold text-emerald-400">
-                          TZS {matchedCustomer.walletBalance.toLocaleString()}
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-neutral-400">
                         <span>Kamisheni ya Wakala (1.2%):</span>
                         <span className="font-mono font-bold text-emerald-400">
                           +TZS {Math.round(withdrawAmount * 0.012).toLocaleString()}
@@ -1285,7 +1622,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                   <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/30 text-xs space-y-2 text-amber-200">
                     <p className="font-bold flex items-center gap-1.5 text-amber-300">
                       <AlertCircle className="w-4 h-4" />
-                      <span>Sura haipo kwenye mfumo!</span>
+                      <span>{biometricMode === 'palm' ? 'Kiganja hakipo kwenye mfumo!' : 'Sura haipo kwenye mfumo!'}</span>
                     </p>
                     <p className="text-[11px] opacity-90">
                       Mteja hawezi kutoa pesa hadi asajiliwe. Bofya kitufe cha chini ili kumwandikisha.
@@ -1294,7 +1631,9 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 ) : (
                   <div className="p-4 rounded-2xl bg-black/30 border border-white/5 text-center text-xs text-neutral-400 py-6">
                     <Search className="w-6 h-6 mx-auto text-amber-400 animate-pulse mb-1" />
-                    <p className="font-bold text-white">Inasubiri Utambuzi wa Sura...</p>
+                    <p className="font-bold text-white">
+                      {biometricMode === 'palm' ? 'Inasubiri Utambuzi wa Kiganja...' : 'Inasubiri Utambuzi wa Sura...'}
+                    </p>
                   </div>
                 )}
 
@@ -1303,25 +1642,27 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     type="button"
                     disabled={isConfirmingTx || customerPinInput.length < 4}
                     onClick={handleConfirmTransaction}
-                    className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-600 hover:from-amber-400 hover:to-yellow-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60"
+                    className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-600 hover:from-amber-400 hover:to-yellow-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60 cursor-pointer"
                   >
                     {isConfirmingTx ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Coins className="w-5 h-5" />}
                     <span>
-                      {isConfirmingTx ? 'Inathibitisha Kutoa Pesa...' : `Thibitisha Kutoa TZS ${withdrawAmount.toLocaleString()} (Face + PIN)`}
+                      {isConfirmingTx
+                        ? 'Inathibitisha Kutoa Pesa...'
+                        : `Thibitisha Kutoa TZS ${withdrawAmount.toLocaleString()} (${biometricMode === 'palm' ? 'Palm' : 'Face'} + PIN)`}
                     </span>
                   </button>
                 ) : faceSystemStatus === 'unregistered' ? (
                   <button
                     type="button"
-                    onClick={() => setIsFaceEnrollOpen(true)}
-                    className="w-full py-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2"
+                    onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsFaceEnrollOpen(true))}
+                    className="w-full py-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <UserPlus className="w-5 h-5" />
-                    <span>Sajili Uso wa Mteja Hapa</span>
+                    <span>{biometricMode === 'palm' ? 'Sajili Kiganja cha Mteja Hapa' : 'Sajili Uso wa Mteja Hapa'}</span>
                   </button>
                 ) : (
                   <div className="w-full py-3.5 rounded-2xl bg-white/5 border border-white/5 text-neutral-500 text-xs font-bold text-center">
-                    Subiri Utambuzi wa Sura...
+                    {biometricMode === 'palm' ? 'Subiri Utambuzi wa Kiganja...' : 'Subiri Utambuzi wa Sura...'}
                   </div>
                 )}
               </div>
@@ -1337,7 +1678,9 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     </div>
                     <div>
                       <h4 className="text-sm font-black text-white">Bili ya Kaunta (POS)</h4>
-                      <p className="text-[11px] text-neutral-400">Malipo ya papo hapo kwa sura ya mteja</p>
+                      <p className="text-[11px] text-neutral-400">
+                        Malipo ya papo hapo kwa {biometricMode === 'palm' ? 'kiganja' : 'sura'} ya mteja
+                      </p>
                     </div>
                   </div>
                   <span className="text-xs font-mono font-black text-cyan-300">
@@ -1392,14 +1735,12 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                       <span className="text-neutral-400">Mteja:</span>
                       <span className="font-bold text-white">{matchedCustomer.name}</span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-neutral-400">Salio la Mteja:</span>
-                      <span className="font-mono text-emerald-400 font-bold">TZS {matchedCustomer.walletBalance.toLocaleString()}</span>
-                    </div>
                   </div>
                 ) : faceSystemStatus === 'unregistered' ? (
                   <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/30 text-xs text-amber-300">
-                    Sura haipo kwenye mfumo! Mteja anapaswa kujisajili kwanza.
+                    {biometricMode === 'palm'
+                      ? 'Kiganja hakipo kwenye mfumo! Mteja anapaswa kujisajili kwanza.'
+                      : 'Sura haipo kwenye mfumo! Mteja anapaswa kujisajili kwanza.'}
                   </div>
                 ) : null}
 
@@ -1408,22 +1749,26 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     type="button"
                     disabled={isConfirmingTx || cartItems.length === 0}
                     onClick={handleConfirmTransaction}
-                    className="w-full py-4 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60"
+                    className="w-full py-4 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60 cursor-pointer"
                   >
-                    {isConfirmingTx ? <RefreshCw className="w-5 h-5 animate-spin" /> : <ScanFace className="w-5 h-5" />}
-                    <span>{isConfirmingTx ? 'Inathibitisha...' : `Lipa Bili ya TZS ${cartTotal.toLocaleString()} kwa Sura`}</span>
+                    {isConfirmingTx ? <RefreshCw className="w-5 h-5 animate-spin" /> : biometricMode === 'palm' ? <Hand className="w-5 h-5" /> : <ScanFace className="w-5 h-5" />}
+                    <span>
+                      {isConfirmingTx
+                        ? 'Inathibitisha...'
+                        : `Lipa Bili ya TZS ${cartTotal.toLocaleString()} kwa ${biometricMode === 'palm' ? 'Kiganja' : 'Sura'}`}
+                    </span>
                   </button>
                 ) : faceSystemStatus === 'unregistered' ? (
                   <button
                     type="button"
-                    onClick={() => setIsFaceEnrollOpen(true)}
-                    className="w-full py-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-xs uppercase tracking-wider"
+                    onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsFaceEnrollOpen(true))}
+                    className="w-full py-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-xs uppercase tracking-wider cursor-pointer"
                   >
-                    Sajili Uso wa Mteja Hapa
+                    {biometricMode === 'palm' ? 'Sajili Kiganja cha Mteja Hapa' : 'Sajili Uso wa Mteja Hapa'}
                   </button>
                 ) : (
                   <div className="w-full py-3.5 rounded-2xl bg-white/5 border border-white/5 text-neutral-500 text-xs font-bold text-center">
-                    Subiri Utambuzi wa Sura...
+                    {biometricMode === 'palm' ? 'Subiri Utambuzi wa Kiganja...' : 'Subiri Utambuzi wa Sura...'}
                   </div>
                 )}
               </div>
@@ -1473,7 +1818,9 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-neutral-500">Uthibitisho:</span>
-                  <span className="text-emerald-400 font-bold">Face ID Verified ✓</span>
+                  <span className="text-emerald-400 font-bold">
+                    {biometricMode === 'palm' ? 'Palm Pay Verified ✓' : 'Face ID Verified ✓'}
+                  </span>
                 </div>
               </div>
 
@@ -1499,6 +1846,16 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         isOpen={isFaceEnrollOpen}
         onClose={() => setIsFaceEnrollOpen(false)}
         onSuccess={handleEnrollSuccess}
+        initialName=""
+        initialPhone=""
+        setAsCurrentDeviceProfile={false}
+      />
+
+      {/* PALM REGISTRATION MODAL */}
+      <PalmRegistrationModal
+        isOpen={isPalmEnrollOpen}
+        onClose={() => setIsPalmEnrollOpen(false)}
+        onSuccess={handlePalmEnrollSuccess}
         initialName=""
         initialPhone=""
         setAsCurrentDeviceProfile={false}

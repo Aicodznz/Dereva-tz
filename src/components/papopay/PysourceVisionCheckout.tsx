@@ -5,10 +5,19 @@ import {
   Camera, RefreshCw, Zap, Sparkles, Plus, Trash2, Receipt, 
   Volume2, VolumeX, ShieldCheck, Activity, Check, QrCode, 
   Eye, Sliders, Cpu, ArrowRight, CornerDownRight, Package,
-  UserX, UserPlus
+  UserX, UserPlus, Hand, ScanFace
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
+import { PalmRegistrationModal } from './PalmRegistrationModal';
+import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
+import { ensurePalmModelsLoaded } from '../../lib/palmBiometrics';
+import {
+  subscribeEnrolledFaceCustomers,
+  identifyCustomerByPalm,
+  recordWakalaFaceTransaction,
+  RegisteredFaceCustomer
+} from '../../lib/faceRegistry';
 import { toast } from 'sonner';
 
 export interface GroceryItem {
@@ -140,7 +149,7 @@ interface PysourceVisionCheckoutProps {
 export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
   isOpen,
   onClose,
-  userBalance = 240000,
+  userBalance,
   onPaymentSuccess
 }) => {
   // Current items placed on the counter table
@@ -161,9 +170,35 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
   const [soundEnabled, setSoundEnabled] = useState(true);
 
   // Checkout & Payment State
-  const [paymentMethod, setPaymentMethod] = useState<'face' | 'nfc' | 'wallet'>('face');
+  const [paymentMethod, setPaymentMethod] = useState<'face' | 'palm' | 'nfc' | 'wallet'>('face');
   const [isUserFaceRegistered, setIsUserFaceRegistered] = useState(true);
   const [isFaceRegisterOpen, setIsFaceRegisterOpen] = useState(false);
+  const [isPalmRegisterOpen, setIsPalmRegisterOpen] = useState(false);
+  const [isPalmVerifyOpen, setIsPalmVerifyOpen] = useState(false);
+  const [isPalmVerifying, setIsPalmVerifying] = useState(false);
+  const [palmVerifyStatus, setPalmVerifyStatus] = useState<'scanning' | 'unregistered' | 'matched'>('scanning');
+  const [palmCandidates, setPalmCandidates] = useState<RegisteredFaceCustomer[]>([]);
+  const [livePalmTrack, setLivePalmTrack] = useState<PalmTrackResult>({
+    detected: false,
+    confidence: 0,
+    handedness: 'Unknown',
+    palmX: 0,
+    palmY: 0,
+    palmWidth: 0,
+    palmHeight: 0,
+    brightness: 85,
+    distanceCm: 38,
+    sharpness: 70,
+    palmSpread: 0,
+    pinchDistance: 0,
+    isOpenPalm: false,
+    pinchCount: 0,
+    livenessObserved: false,
+    qualityOk: false,
+    qualityScore: 0,
+    qualityHint: 'Onyesha kiganja wazi mbele ya kamera',
+    usingRealLandmarks: false
+  });
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [receipt, setLastReceipt] = useState<{
     id: string;
@@ -178,6 +213,8 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const palmVideoRef = useRef<HTMLVideoElement | null>(null);
+  const palmMediaStreamRef = useRef<MediaStream | null>(null);
 
   // Calculate Subtotals & Totals
   const subtotal = activeItems.reduce((acc, it) => acc + it.price, 0);
@@ -235,6 +272,55 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
     return () => stopCamera();
   }, [isOpen, useRealCamera]);
 
+  // Subscribe to registered customers for Palm Pay 1:N checkout verification
+  useEffect(() => {
+    if (!isOpen) return;
+    ensurePalmModelsLoaded().catch(() => {});
+    const unsub = subscribeEnrolledFaceCustomers((loaded) => {
+      setPalmCandidates(loaded.filter((c) => c.hasPalmEnrolled));
+    });
+    return () => unsub();
+  }, [isOpen]);
+
+  // Selfie camera lifecycle when Palm Pay verification modal is open
+  useEffect(() => {
+    let active = true;
+    const stopPalmCam = () => {
+      if (palmMediaStreamRef.current) {
+        palmMediaStreamRef.current.getTracks().forEach((t) => t.stop());
+        palmMediaStreamRef.current = null;
+      }
+    };
+
+    if (isOpen && isPalmVerifyOpen) {
+      setPalmVerifyStatus('scanning');
+      navigator.mediaDevices
+        .getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        })
+        .then((stream) => {
+          if (!active) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          palmMediaStreamRef.current = stream;
+          if (palmVideoRef.current) {
+            palmVideoRef.current.srcObject = stream;
+            palmVideoRef.current.play().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    } else {
+      stopPalmCam();
+    }
+
+    return () => {
+      active = false;
+      stopPalmCam();
+    };
+  }, [isOpen, isPalmVerifyOpen]);
+
   // Real-time jitter simulator for FPS and inference time (Pysource edge metrics)
   useEffect(() => {
     if (!isOpen) return;
@@ -281,6 +367,87 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
     toast.success("Kikapu cha vitu 5 kimewekwa mezani!");
   };
 
+  // Complete live Palm Pay verification inside Smart Checkout
+  const handleVerifyPalmAndPay = async () => {
+    if (isPalmVerifying) return;
+    if (!palmVideoRef.current || palmVideoRef.current.readyState < 2 || palmVideoRef.current.videoWidth === 0) {
+      toast.error('Kamera ya kiganja bado haijakaa tayari.');
+      return;
+    }
+
+    setIsPalmVerifying(true);
+    setPalmVerifyStatus('scanning');
+
+    try {
+      const res = await identifyCustomerByPalm(palmVideoRef.current, palmCandidates, {
+        mirrored: true,
+        maxDistance: 0.34,
+        enforceQuality: true,
+        requireLiveness: false,
+        livenessSignals: {
+          pinchCount: livePalmTrack.pinchCount,
+          livenessObserved: livePalmTrack.livenessObserved
+        }
+      });
+
+      if (res.status === 'no_palm' || res.status === 'low_quality') {
+        toast.warning(res.message || 'Onyesha kiganja chako wazi mbele ya kamera.');
+        return;
+      }
+
+      if (res.status !== 'matched' || !res.customer) {
+        setPalmVerifyStatus('unregistered');
+        speak('Kiganja hiki hakijasajiliwa kwenye PapoPay. Tafadhali sajili kiganja kwanza.');
+        toast.error(res.message || 'Kiganja Hakijasajiliwa!', { icon: '⚠️' });
+        return;
+      }
+
+      const txId = `PAPO-YOLO-${Math.floor(100000 + Math.random() * 900000)}`;
+      try {
+        await recordWakalaFaceTransaction({
+          customer: res.customer,
+          txId,
+          type: 'merchant_pos',
+          typeLabel: `Smart Kaunta: Vitu ${activeItems.length} (YOLO Checkout)`,
+          amount: grandTotal,
+          commission: 0,
+          wakalaId: 'TZ-DAR-SMART-CHECKOUT-09',
+          wakalaName: 'PapoPay Smart Kaunta (YOLO)',
+          securityMethod: 'YOLO Vision Palm Pay',
+          faceConfidence: res.match?.confidencePct || 97.5
+        });
+      } catch (txErr: any) {
+        toast.error(txErr?.message || 'Salio la mteja halitoshi kulipia bili hii.');
+        return;
+      }
+
+      setPalmVerifyStatus('matched');
+      playPaymentChime();
+      triggerHapticTap();
+      setLastReceipt({
+        id: txId,
+        itemsCount: activeItems.length,
+        subtotal,
+        vat: vatAmount,
+        total: grandTotal,
+        time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        method: `PapoPay Palm Pay (${res.customer.name})`,
+        yoloAccuracy: 98.9
+      });
+      if (onPaymentSuccess) {
+        onPaymentSuccess(grandTotal, `Smart Kaunta: Vitu ${activeItems.length} (Palm Pay)`);
+      }
+      speak(`Malipo ya shilingi elfu ${Math.round(grandTotal / 1000)} yamekamilika kwa kiganja cha ${res.customer.name.split(' ')[0]}.`);
+      toast.success(`Malipo ya TZS ${grandTotal.toLocaleString()} Yamethibitishwa kwa Kiganja!`, { icon: '✋' });
+      setTimeout(() => setIsPalmVerifyOpen(false), 900);
+    } catch (err) {
+      console.error('Vision Palm verification error:', err);
+      toast.error('Hitilafu imetokea wakati wa kuthibitisha kiganja.');
+    } finally {
+      setIsPalmVerifying(false);
+    }
+  };
+
   // Execute Instant One-Click Payment
   const handleProcessCheckout = () => {
     if (activeItems.length === 0) {
@@ -288,8 +455,19 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
       return;
     }
 
-    if (userBalance < grandTotal) {
+    if (typeof userBalance === 'number' && userBalance < grandTotal) {
       toast.error("Salio la mkoba wako halitoshi!");
+      return;
+    }
+
+    if (paymentMethod === 'palm') {
+      if (palmCandidates.length === 0) {
+        speak('Hakuna kiganja kilichosajiliwa bado. Tafadhali sajili kiganja chako kwanza.');
+        setIsPalmRegisterOpen(true);
+        return;
+      }
+      setIsPalmVerifyOpen(true);
+      speak('Onyesha kiganja chako mbele ya kamera kuthibitisha malipo.');
       return;
     }
 
@@ -743,9 +921,10 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
                   <label className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider block">
                     Chagua Njia ya Malipo ya PapoPay:
                   </label>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {[
                       { id: 'face' as const, label: 'Lipa kwa Uso', desc: 'Face Pay' },
+                      { id: 'palm' as const, label: 'Kiganja', desc: 'Palm Pay' },
                       { id: 'nfc' as const, label: 'Lipa kwa NFC', desc: 'Tap & Pay' },
                       { id: 'wallet' as const, label: 'PapoPay Wallet', desc: 'Salio la Mkoba' }
                     ].map(m => (
@@ -753,17 +932,40 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
                         key={m.id}
                         type="button"
                         onClick={() => setPaymentMethod(m.id)}
-                        className={`p-2.5 rounded-2xl text-center border transition-all ${
+                        className={`p-2.5 rounded-2xl text-center border transition-all cursor-pointer ${
                           paymentMethod === m.id
-                            ? 'bg-cyan-500/20 border-cyan-400 text-white shadow-md shadow-cyan-900/40'
+                            ? m.id === 'palm'
+                              ? 'bg-emerald-500/20 border-emerald-400 text-white shadow-md shadow-emerald-900/40'
+                              : 'bg-cyan-500/20 border-cyan-400 text-white shadow-md shadow-cyan-900/40'
                             : 'bg-white/5 hover:bg-white/10 border-white/5 text-neutral-400'
                         }`}
                       >
                         <p className="text-xs font-black text-white">{m.label}</p>
-                        <p className="text-[9px] text-cyan-300">{m.desc}</p>
+                        <p className={`text-[9px] ${m.id === 'palm' ? 'text-emerald-300' : 'text-cyan-300'}`}>{m.desc}</p>
                       </button>
                     ))}
                   </div>
+
+                  {/* Palm Pay Status & Quick Register */}
+                  {paymentMethod === 'palm' && (
+                    <div className="flex items-center justify-between text-[11px] p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 mt-1">
+                      <div className="flex items-center gap-2 text-emerald-200 font-bold">
+                        <Hand className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>
+                          {palmCandidates.length > 0
+                            ? `Palm Pay Tayari (${palmCandidates.length} waliosajiliwa)`
+                            : 'Hakuna kiganja kilichosajiliwa'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsPalmRegisterOpen(true)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-[10px] cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        + Sajili Kiganja
+                      </button>
+                    </div>
+                  )}
 
                   {/* Face ID Registration Status & Quick Tester */}
                   {paymentMethod === 'face' && (
@@ -826,13 +1028,15 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
                   )}
                 </button>
 
-                {/* Wallet Balance Info */}
-                <div className="flex items-center justify-between text-[11px] text-neutral-400 px-1">
-                  <span>Salio Lako la PapoPay:</span>
-                  <span className="font-mono text-emerald-400 font-bold">
-                    TZS {userBalance.toLocaleString()}
-                  </span>
-                </div>
+                {/* Wallet Balance Info (shown only to authenticated wallet owner) */}
+                {typeof userBalance === 'number' && (
+                  <div className="flex items-center justify-between text-[11px] text-neutral-400 px-1">
+                    <span>Salio Lako la PapoPay:</span>
+                    <span className="font-mono text-emerald-400 font-bold">
+                      TZS {userBalance.toLocaleString()}
+                    </span>
+                  </div>
+                )}
 
               </div>
 
@@ -895,6 +1099,111 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
 
         </motion.div>
 
+        {/* Live Palm Pay Scanner Verification Modal for Smart Counter */}
+        <AnimatePresence>
+          {isPalmVerifyOpen && (
+            <div className="fixed inset-0 z-[2900] flex items-center justify-center p-4 bg-black/85 backdrop-blur-lg">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.95 }}
+                className="w-full max-w-md bg-[#0b1324] border border-emerald-500/40 rounded-3xl p-5 space-y-4 text-white shadow-2xl"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center">
+                      <Hand className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black text-white">Thibitisha Malipo kwa Kiganja</h3>
+                      <p className="text-[11px] text-neutral-400 font-mono tabular-nums">
+                        Jumla: TZS {grandTotal.toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsPalmVerifyOpen(false)}
+                    className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="relative aspect-[4/3] rounded-2xl overflow-hidden bg-black border-2 border-emerald-500/40">
+                  <video
+                    ref={palmVideoRef}
+                    playsInline
+                    muted
+                    autoPlay
+                    className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
+                  />
+                  <BiometricPalmCanvas
+                    videoRef={palmVideoRef}
+                    onPalmTracked={setLivePalmTrack}
+                    mirrored={true}
+                    showCornerStats={false}
+                    phase={
+                      palmVerifyStatus === 'unregistered'
+                        ? 'unregistered'
+                        : palmVerifyStatus === 'matched'
+                        ? 'success'
+                        : isPalmVerifying
+                        ? 'verifying'
+                        : 'align_center'
+                    }
+                    isUnregistered={palmVerifyStatus === 'unregistered'}
+                    palmConfidence={livePalmTrack.confidence}
+                    lightingQuality={livePalmTrack.brightness}
+                    distanceCm={livePalmTrack.distanceCm}
+                  />
+                  <div className="absolute top-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between px-3 py-1 rounded-xl bg-black/75 border border-white/10 text-[10px] font-mono text-emerald-300">
+                    <span>{livePalmTrack.detected ? livePalmTrack.qualityHint : 'Onyesha kiganja wazi'}</span>
+                    <span className="tabular-nums">{Math.round(livePalmTrack.confidence)}%</span>
+                  </div>
+                </div>
+
+                {palmVerifyStatus === 'unregistered' && (
+                  <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-between gap-2 text-xs text-amber-200">
+                    <span>Kiganja hakijasajiliwa bado.</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPalmVerifyOpen(false);
+                        setIsPalmRegisterOpen(true);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-amber-500 text-neutral-950 font-black text-[11px] cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Sajili Kiganja
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={isPalmVerifying}
+                    onClick={handleVerifyPalmAndPay}
+                    className="flex-1 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {isPalmVerifying ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Inalinganisha Kiganja...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Hand className="w-4 h-4" />
+                        <span>Lipa TZS {grandTotal.toLocaleString()} kwa Kiganja</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+
         {/* Live Face Registration Modal for Smart Counter */}
         <FaceRegistrationModal
           isOpen={isFaceRegisterOpen}
@@ -904,6 +1213,21 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
             setIsUserFaceRegistered(true);
             speak(`Hongera ${regData.name.split(' ')[0]}! Uso wako umesajiliwa. Sasa unaweza kukamilisha malipo yako ya kaunta.`);
             toast.success(`Uso wa ${regData.name} umesajiliwa! Unaweza kulipa sasa kwa uso.`);
+          }}
+        />
+
+        {/* Live Palm Registration Modal for Smart Counter */}
+        <PalmRegistrationModal
+          isOpen={isPalmRegisterOpen}
+          onClose={() => setIsPalmRegisterOpen(false)}
+          initialName="Mteja wa Duka"
+          setAsCurrentDeviceProfile={false}
+          onSuccess={(regData) => {
+            if (regData.customer) {
+              setPalmCandidates((prev) => [regData.customer!, ...prev.filter((x) => x.id !== regData.customer!.id)]);
+            }
+            speak(`Hongera ${regData.name.split(' ')[0]}! Kiganja chako kimesajiliwa. Sasa unaweza kulipa kwa Palm Pay.`);
+            toast.success(`Kiganja cha ${regData.name} kimesajiliwa! Sasa unaweza kulipa kwa Palm Pay.`, { icon: '✋' });
           }}
         />
       </div>

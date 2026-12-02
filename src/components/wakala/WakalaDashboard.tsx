@@ -9,14 +9,16 @@ import {
   LogOut, Wallet, Building2, Sliders, MapPin, Phone,
   Zap, Droplets, Tv, Send, FileText, ChevronRight, Camera,
   AlertTriangle, SwitchCamera, ChevronDown, ChevronUp, Users, CreditCard,
-  Lock, KeyRound, Download, Copy, Upload
+  Lock, KeyRound, Download, Copy, Upload, Hand
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, useNavigate } from 'react-router-dom';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { pushNotificationService } from '../../utils/pushNotificationService';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
+import { BiometricPalmCanvas, PalmTrackResult } from '../papopay/BiometricPalmCanvas';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
+import { PalmRegistrationModal } from '../papopay/PalmRegistrationModal';
 import {
   captureFrozenVideoCanvas,
   captureMultiFrameFaceEnrollment,
@@ -27,12 +29,18 @@ import {
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
 import {
+  ensurePalmModelsLoaded,
+  PalmTemplateEntry
+} from '../../lib/palmBiometrics';
+import {
   getCachedRegisteredCustomers,
   loadRegisteredFaceCustomers,
   subscribeEnrolledFaceCustomers,
   saveEnrolledFaceCustomer,
   identifyCustomerFromCamera,
+  identifyCustomerByPalm,
   recordWakalaFaceTransaction,
+  sendCustomerBalanceToWhatsApp,
   RegisteredFaceCustomer
 } from '../../lib/faceRegistry';
 import { toast } from 'sonner';
@@ -43,15 +51,21 @@ export interface SimulatedCustomer {
   name: string;
   phone: string;
   normalizedPhone?: string;
-  walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
   faceTemplates?: FaceTemplateEntry[];
+  hasFaceEnrolled?: boolean;
+  hasPalmEnrolled?: boolean;
+  palmEmbeddingId?: string;
+  palmDescriptor?: number[];
+  palmTemplates?: PalmTemplateEntry[];
+  palmPhotoUrl?: string;
+  palmHandedness?: 'Left' | 'Right' | 'Any';
   avatar: string;
   isRegistered: boolean;
   hasAccountButNoFace?: boolean;
+  hasPinSet?: boolean;
   nidaNumber?: string;
-  pin?: string;
   dailyLimit?: number;
   matchConfidence?: number;
   source?: 'firestore' | 'local' | 'demo';
@@ -62,7 +76,6 @@ const DEFAULT_WAKALA_CLIENTS: SimulatedCustomer[] = [
     id: 'cust_baraka',
     name: 'Baraka Juma Mrema (Demo)',
     phone: '0754 892 100',
-    walletBalance: 3450000,
     faceEmbeddingId: 'EMB-TZ-DAR-9821-VERIFIED',
     avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
     isRegistered: true,
@@ -72,7 +85,6 @@ const DEFAULT_WAKALA_CLIENTS: SimulatedCustomer[] = [
     id: 'cust_zawadi',
     name: 'Zawadi Bakari Said',
     phone: '0713 401 200',
-    walletBalance: 820000,
     faceEmbeddingId: 'EMB-TZ-DAR-4102-VERIFIED',
     avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
     isRegistered: true,
@@ -82,7 +94,6 @@ const DEFAULT_WAKALA_CLIENTS: SimulatedCustomer[] = [
     id: 'cust_kelvin',
     name: 'Kelvin Mwamba',
     phone: '0788 619 450',
-    walletBalance: 125000,
     faceEmbeddingId: 'EMB-TZ-DAR-7719-VERIFIED',
     avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80',
     isRegistered: true,
@@ -92,7 +103,6 @@ const DEFAULT_WAKALA_CLIENTS: SimulatedCustomer[] = [
     id: 'cust_no_face',
     name: 'Amina Hamisi (Akaunti Ipo, Bado Uso)',
     phone: '0714 888 333',
-    walletBalance: 250000,
     faceEmbeddingId: 'NOT_ENROLLED',
     avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150&auto=format&fit=crop&q=80',
     isRegistered: false,
@@ -103,7 +113,6 @@ const DEFAULT_WAKALA_CLIENTS: SimulatedCustomer[] = [
     id: 'cust_unregistered',
     name: 'Mgeni Hajajisajili (Unknown Visitor)',
     phone: '0769 000 000',
-    walletBalance: 0,
     faceEmbeddingId: 'UNREGISTERED_NULL',
     avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
     isRegistered: false
@@ -175,15 +184,21 @@ export default function WakalaDashboard() {
           name: r.name,
           phone: r.phone,
           normalizedPhone: norm,
-          walletBalance: r.walletBalance,
           faceEmbeddingId: r.faceEmbeddingId,
           faceDescriptor: r.faceDescriptor,
           faceTemplates: r.faceTemplates,
+          hasFaceEnrolled: r.hasFaceEnrolled ?? r.isRegistered,
+          hasPalmEnrolled: Boolean(r.hasPalmEnrolled),
+          palmEmbeddingId: r.palmEmbeddingId,
+          palmDescriptor: r.palmDescriptor,
+          palmTemplates: r.palmTemplates,
+          palmPhotoUrl: r.palmPhotoUrl,
+          palmHandedness: r.palmHandedness,
           avatar: r.photoUrl,
           isRegistered: r.isRegistered,
           hasAccountButNoFace: r.hasAccountButNoFace,
+          hasPinSet: r.hasPinSet,
           nidaNumber: r.nidaNumber,
-          pin: r.pin,
           dailyLimit: r.dailyLimit,
           source: r.source || 'firestore'
         });
@@ -255,10 +270,14 @@ export default function WakalaDashboard() {
   const [directPhoneAmount, setDirectPhoneAmount] = useState<number>(50000);
   const [directCustomerName, setDirectCustomerName] = useState<string>('Mteja wa PapoPay');
 
-  // DUAL SECURITY: Customer Secret PIN Verification State
+  // DUAL SECURITY: Customer Secret PIN & Cash-In Confirmation State
   const [isPinModalOpen, setIsPinModalOpen] = useState<boolean>(false);
   const [enteredPin, setEnteredPin] = useState<string>('');
-  const [pinPendingWithdraw, setPinPendingWithdraw] = useState<number | null>(null);
+  const [pinModalMode, setPinModalMode] = useState<'deposit' | 'withdraw'>('withdraw');
+  const [pinPendingAmount, setPinPendingAmount] = useState<number | null>(null);
+  const [cashInIdentityConfirmed, setCashInIdentityConfirmed] = useState<boolean>(false);
+  const [pendingCashInFromStandby, setPendingCashInFromStandby] = useState<boolean>(false);
+  const [isCashInConfirmModalOpen, setIsCashInConfirmModalOpen] = useState<boolean>(false);
 
   // FULL NEW CUSTOMER FACE & PIN ENROLLMENT MODAL
   const [isNewCustomerModalOpen, setIsNewCustomerModalOpen] = useState<boolean>(false);
@@ -295,13 +314,16 @@ export default function WakalaDashboard() {
   const [sendRecipientPhone, setSendRecipientPhone] = useState('0712 345 678');
   const [sendAmount, setSendAmount] = useState<number>(25000);
 
-  // Biometric camera controls
+  // Biometric camera controls ('face' vs 'palm')
+  const [biometricMode, setBiometricMode] = useState<'face' | 'palm'>('face');
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isEnrollOpen, setIsEnrollOpen] = useState(false);
+  const [isPalmEnrollOpen, setIsPalmEnrollOpen] = useState(false);
   const [isProcessingAction, setIsProcessingAction] = useState(false);
+  const [isSendingBalanceWa, setIsSendingBalanceWa] = useState(false);
 
-  // Live Telemetry from BiometricFaceCanvas
+  // Live Telemetry from BiometricFaceCanvas / BiometricPalmCanvas
   const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(false);
   const [liveConfidence, setLiveConfidence] = useState(0);
   const [liveDistance, setLiveDistance] = useState(45);
@@ -311,6 +333,14 @@ export default function WakalaDashboard() {
   const [liveQualityHint, setLiveQualityHint] = useState('Weka uso katikati ya kamera');
   const [liveBlinks, setLiveBlinks] = useState(0);
   const [liveSmiling, setLiveSmiling] = useState(false);
+  const [livePalmPinchCount, setLivePalmPinchCount] = useState(0);
+  const [livePalmObserved, setLivePalmObserved] = useState(false);
+  const biometricModeRef = useRef<'face' | 'palm'>(biometricMode);
+  useEffect(() => {
+    biometricModeRef.current = biometricMode;
+    setLiveFaceDetected(false);
+    setLiveQualityHint(biometricMode === 'palm' ? 'Weka kiganja wazi ndani ya fremu' : 'Weka uso katikati ya kamera');
+  }, [biometricMode]);
 
   // Float modal & Receipt modal
   const [isFloatModalOpen, setIsFloatModalOpen] = useState(false);
@@ -446,6 +476,7 @@ export default function WakalaDashboard() {
   useEffect(() => {
     startCamera();
     ensureFaceModelsLoaded().catch(() => {});
+    ensurePalmModelsLoaded().catch(() => {});
     speak(`Karibu kwenye Kituo cha Wakala cha PapoPay. Mfumo uko tayari kusubiri mteja.`);
     setSearchState('idle_no_face');
     setMatchedCustomer(null);
@@ -494,6 +525,7 @@ export default function WakalaDashboard() {
   const facePresenceCountRef = useRef<number>(0);
 
   const handleFaceTracked = (data: FaceTrackResult) => {
+    if (biometricModeRef.current !== 'face') return;
     setLiveConfidence(data.confidence);
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
@@ -514,7 +546,6 @@ export default function WakalaDashboard() {
       }
 
       const readyToVerify = data.qualityOk || data.confidence >= 72;
-      // Require 3 consecutive callbacks (~420ms) of stable face presence before initiating 1:N search
       if (readyToVerify && searchState === 'idle_no_face' && !isSearchingRef.current) {
         facePresenceCountRef.current++;
         if (facePresenceCountRef.current >= 3) {
@@ -526,16 +557,16 @@ export default function WakalaDashboard() {
         searchState === 'unregistered' &&
         !isSearchingRef.current &&
         !isEnrollOpen &&
+        !isPalmEnrollOpen &&
         !isQuickEnrolling &&
         !isNewCustomerModalOpen &&
         !quickEnrollName.trim() &&
         !quickEnrollPhone.trim() &&
         !unregisteredRetryTimerRef.current
       ) {
-        // Gently retry 1:N scan if face stays steady in front of camera (e.g. after cloud sync / lighting improves)
         unregisteredRetryTimerRef.current = setTimeout(() => {
           unregisteredRetryTimerRef.current = null;
-          if (searchStateRef.current === 'unregistered' && !isSearchingRef.current && !isNewCustomerModalOpen && !isEnrollOpen) {
+          if (searchStateRef.current === 'unregistered' && !isSearchingRef.current && !isNewCustomerModalOpen && !isEnrollOpen && !isPalmEnrollOpen) {
             setSearchState('idle_no_face');
           }
         }, 4500);
@@ -549,18 +580,18 @@ export default function WakalaDashboard() {
         unregisteredRetryTimerRef.current = null;
       }
 
-      // When person steps away from the camera, return to idle standby (only if not actively enrolling)
       if (
         (searchState === 'customer_found' || searchState === 'unregistered') &&
         !isCustomerConfirmed &&
         !isEnrollOpen &&
+        !isPalmEnrollOpen &&
         !isQuickEnrolling &&
         !quickEnrollName.trim() &&
         !quickEnrollPhone.trim() &&
         !faceAbsentTimeoutRef.current
       ) {
         faceAbsentTimeoutRef.current = setTimeout(() => {
-          if (!isCustomerConfirmed && !isEnrollOpen && !isQuickEnrolling) {
+          if (!isCustomerConfirmed && !isEnrollOpen && !isPalmEnrollOpen && !isQuickEnrolling) {
             setSearchState('idle_no_face');
             setMatchedCustomer(null);
             setActiveSubject(null);
@@ -571,11 +602,80 @@ export default function WakalaDashboard() {
     }
   };
 
+  const handlePalmTracked = (data: PalmTrackResult) => {
+    if (biometricModeRef.current !== 'palm') return;
+    setLiveConfidence(data.confidence);
+    setLiveLux(data.brightness);
+    setLiveDistance(data.distanceCm);
+    setLiveSharpness(data.sharpness);
+    setLiveQualityHint(data.qualityHint);
+    setLivePalmPinchCount(data.pinchCount);
+    setLivePalmObserved(data.livenessObserved);
+
+    if (detectionMode !== 'live_camera') return;
+    setLiveFaceDetected(Boolean(data.detected));
+
+    if (data.detected) {
+      if (faceAbsentTimeoutRef.current) {
+        clearTimeout(faceAbsentTimeoutRef.current);
+        faceAbsentTimeoutRef.current = null;
+      }
+      const readyToVerify = data.isPalmOpen && (data.qualityOk || data.confidence >= 68);
+      if (readyToVerify && searchState === 'idle_no_face' && !isSearchingRef.current) {
+        facePresenceCountRef.current++;
+        if (facePresenceCountRef.current >= 3) {
+          facePresenceCountRef.current = 0;
+          executeLiveCameraSearch();
+        }
+      } else if (
+        readyToVerify &&
+        searchState === 'unregistered' &&
+        !isSearchingRef.current &&
+        !isEnrollOpen &&
+        !isPalmEnrollOpen &&
+        !isQuickEnrolling &&
+        !unregisteredRetryTimerRef.current
+      ) {
+        unregisteredRetryTimerRef.current = setTimeout(() => {
+          unregisteredRetryTimerRef.current = null;
+          if (searchStateRef.current === 'unregistered' && !isSearchingRef.current && !isPalmEnrollOpen) {
+            setSearchState('idle_no_face');
+          }
+        }, 4500);
+      } else if (!readyToVerify) {
+        facePresenceCountRef.current = 0;
+      }
+    } else {
+      facePresenceCountRef.current = 0;
+      if (unregisteredRetryTimerRef.current) {
+        clearTimeout(unregisteredRetryTimerRef.current);
+        unregisteredRetryTimerRef.current = null;
+      }
+      if (
+        (searchState === 'customer_found' || searchState === 'unregistered') &&
+        !isCustomerConfirmed &&
+        !isEnrollOpen &&
+        !isPalmEnrollOpen &&
+        !faceAbsentTimeoutRef.current
+      ) {
+        faceAbsentTimeoutRef.current = setTimeout(() => {
+          if (!isCustomerConfirmed && !isEnrollOpen && !isPalmEnrollOpen) {
+            setSearchState('idle_no_face');
+            setMatchedCustomer(null);
+            setActiveSubject(null);
+          }
+          faceAbsentTimeoutRef.current = null;
+        }, 4500);
+      }
+    }
+  };
+
   // SELECT SPECIFIC CUSTOMER AT COUNTER (Mteja Husika)
   const handleSelectCustomerSubject = (customer: SimulatedCustomer, preferredService: WakalaServiceTab = 'deposit') => {
     setActiveSubject(customer);
     setMatchedCustomer(customer);
     setIsCustomerConfirmed(true);
+    setCashInIdentityConfirmed(false);
     setSearchState('customer_found');
     setActiveService(preferredService);
     triggerHapticTap();
@@ -586,7 +686,7 @@ export default function WakalaDashboard() {
 
     speak(`Mteja ${customer.name.split(' ')[0]} amethibitishwa. Unaweza ${preferredService === 'deposit' ? 'kuweka pesa' : preferredService === 'withdraw' ? 'kumtolea pesa' : 'kumpatia huduma'} sasa.`);
     toast.success(`Mteja Yupo Tayari: ${customer.name}`, {
-      description: `Simu: ${customer.phone} | Salio: TZS ${customer.walletBalance.toLocaleString()}`,
+      description: `Simu: ${customer.phone}`,
       icon: '✅'
     });
   };
@@ -639,26 +739,138 @@ export default function WakalaDashboard() {
       setCustomers(mergedList);
       setSearchProgress(62);
 
-      // Prepare biometric candidates (real enrolled customers with face descriptors/photos; exclude mock stock demo faces unless explicitly tested)
+      // Prepare biometric candidates (real enrolled customers; exclude mock demo faces unless explicitly tested)
       const candidates: RegisteredFaceCustomer[] = mergedList
-        .filter(c => c.isRegistered && c.source !== 'demo')
-        .map(c => ({
+        .filter((c) => (biometricMode === 'palm' ? c.hasPalmEnrolled : c.isRegistered) && c.source !== 'demo')
+        .map((c) => ({
           id: c.id,
           uid: c.uid,
           name: c.name,
           phone: c.phone,
           normalizedPhone: c.normalizedPhone || normalizeTzPhone(c.phone),
-          walletBalance: c.walletBalance,
           faceEmbeddingId: c.faceEmbeddingId,
           faceDescriptor: c.faceDescriptor,
           faceTemplates: c.faceTemplates,
+          hasFaceEnrolled: c.hasFaceEnrolled ?? c.isRegistered,
+          hasPalmEnrolled: c.hasPalmEnrolled,
+          palmEmbeddingId: c.palmEmbeddingId,
+          palmDescriptor: c.palmDescriptor,
+          palmTemplates: c.palmTemplates,
+          palmPhotoUrl: c.palmPhotoUrl,
+          palmHandedness: c.palmHandedness,
           photoUrl: c.avatar,
           isRegistered: c.isRegistered,
+          hasPinSet: c.hasPinSet,
           nidaNumber: c.nidaNumber,
-          pin: c.pin,
           dailyLimit: c.dailyLimit,
           source: c.source
         }));
+
+      if (biometricMode === 'palm') {
+        const palmRes = await identifyCustomerByPalm(frozenCanvas, candidates, {
+          mirrored: false,
+          maxDistance: 0.44,
+          enforceQuality: false,
+          requireLiveness: requireSmileOrBlink,
+          livenessSignals: {
+            pinchCount: livePalmPinchCount,
+            livenessObserved: livePalmObserved
+          }
+        });
+
+        if (searchRunIdRef.current !== runId) return;
+        setSearchProgress(100);
+        isSearchingRef.current = false;
+
+        if (palmRes.status === 'no_hand' || palmRes.status === 'low_quality') {
+          setSearchState('idle_no_face');
+          setMatchedCustomer(null);
+          setActiveSubject(null);
+          toast.warning(palmRes.message || 'Weka kiganja wazi mbele ya kamera kwenye mwanga mzuri.', { icon: '✋' });
+          return;
+        }
+
+        if (palmRes.status === 'spoof_suspected') {
+          setSearchState('idle_no_face');
+          setMatchedCustomer(null);
+          setActiveSubject(null);
+          speak('Fumbua kiganja kisha kunja vidole kidogo kuthibitisha uhai.');
+          toast.warning(palmRes.message || 'Fumbua kiganja kisha kunja vidole kidogo.', { icon: '✋' });
+          return;
+        }
+
+        if (palmRes.status === 'matched' && palmRes.customer) {
+          const matched = palmRes.customer;
+          const conf = palmRes.match?.confidencePct || 95.8;
+          const verified: SimulatedCustomer = {
+            id: matched.id,
+            uid: matched.uid,
+            name: matched.name,
+            phone: matched.phone,
+            normalizedPhone: matched.normalizedPhone,
+            faceEmbeddingId: matched.palmEmbeddingId || matched.faceEmbeddingId,
+            faceDescriptor: matched.faceDescriptor,
+            faceTemplates: matched.faceTemplates,
+            hasFaceEnrolled: matched.hasFaceEnrolled,
+            hasPalmEnrolled: true,
+            palmEmbeddingId: matched.palmEmbeddingId,
+            palmDescriptor: matched.palmDescriptor,
+            palmTemplates: matched.palmTemplates,
+            palmPhotoUrl: matched.palmPhotoUrl,
+            palmHandedness: matched.palmHandedness,
+            avatar: matched.photoUrl || palmRes.probePhotoUrl || '',
+            isRegistered: true,
+            hasPinSet: matched.hasPinSet,
+            nidaNumber: matched.nidaNumber,
+            dailyLimit: matched.dailyLimit,
+            matchConfidence: conf,
+            source: matched.source
+          };
+          setLiveConfidence(conf);
+          setMatchedCustomer(verified);
+          setActiveSubject(verified);
+          setSearchState('customer_found');
+          setIsCustomerConfirmed(true);
+          setCashInIdentityConfirmed(false);
+          if (pendingCashInFromStandby) {
+            setActiveService('deposit');
+            setPendingCashInFromStandby(false);
+            setIsCashInConfirmModalOpen(true);
+          }
+          if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+            setMobileTab('pos');
+          }
+          playPaymentChime();
+          triggerHapticTap();
+          speak(`Kiganja cha ${verified.name.split(' ')[0]} kimetambuliwa. Mteja athibitishe kisha aweke PIN.`);
+          toast.success(`Palm Pay Imetambuliwa (${conf}%): ${verified.name}`, {
+            description: `Simu: ${verified.phone}`,
+            icon: '✋'
+          });
+          return;
+        }
+
+        const unregPalmSubject: SimulatedCustomer = {
+          id: 'cust_unreg_' + Date.now(),
+          name: 'Kiganja Hakijasajiliwa',
+          phone: '',
+          faceEmbeddingId: 'UNREGISTERED_PALM',
+          avatar: palmRes.probePhotoUrl || captureCurrentFrame(),
+          isRegistered: false,
+          hasPalmEnrolled: false
+        };
+        setActiveSubject(unregPalmSubject);
+        setMatchedCustomer(null);
+        setIsCustomerConfirmed(false);
+        setSearchState('unregistered');
+        setQuickEnrollName('');
+        setQuickEnrollPhone('');
+        setQuickEnrollNida('');
+        triggerHapticTap();
+        speak('Kiganja hiki hakijasajiliwa kwenye PapoPay Palm Pay. Msajili mteja sasa.');
+        toast.error(palmRes.message || 'Kiganja Hakijasajiliwa Kwenye Palm Pay!', { icon: '✋' });
+        return;
+      }
 
       const result = await identifyCustomerFromCamera(frozenCanvas, candidates, {
         mirrored: false, // frozenCanvas was already mirrored when captured (with mirror-invariance fallback inside)
@@ -703,13 +915,12 @@ export default function WakalaDashboard() {
             name: matched.name,
             phone: matched.phone,
             normalizedPhone: matched.normalizedPhone,
-            walletBalance: matched.walletBalance,
             faceEmbeddingId: 'NOT_ENROLLED',
             avatar: matched.photoUrl,
             isRegistered: false,
             hasAccountButNoFace: true,
+            hasPinSet: matched.hasPinSet,
             nidaNumber: matched.nidaNumber,
-            pin: matched.pin,
             source: matched.source
           };
           setActiveSubject(pendingCust);
@@ -731,14 +942,20 @@ export default function WakalaDashboard() {
           name: matched.name,
           phone: matched.phone,
           normalizedPhone: matched.normalizedPhone,
-          walletBalance: matched.walletBalance,
           faceEmbeddingId: matched.faceEmbeddingId,
           faceDescriptor: matched.faceDescriptor,
           faceTemplates: matched.faceTemplates,
+          hasFaceEnrolled: matched.hasFaceEnrolled,
+          hasPalmEnrolled: matched.hasPalmEnrolled,
+          palmEmbeddingId: matched.palmEmbeddingId,
+          palmDescriptor: matched.palmDescriptor,
+          palmTemplates: matched.palmTemplates,
+          palmPhotoUrl: matched.palmPhotoUrl,
+          palmHandedness: matched.palmHandedness,
           avatar: matched.photoUrl || result.probePhotoUrl || '',
           isRegistered: true,
+          hasPinSet: matched.hasPinSet,
           nidaNumber: matched.nidaNumber,
-          pin: matched.pin,
           dailyLimit: matched.dailyLimit,
           matchConfidence: conf,
           source: matched.source
@@ -749,14 +966,20 @@ export default function WakalaDashboard() {
         setActiveSubject(verified);
         setSearchState('customer_found');
         setIsCustomerConfirmed(true);
+        setCashInIdentityConfirmed(false);
+        if (pendingCashInFromStandby) {
+          setActiveService('deposit');
+          setPendingCashInFromStandby(false);
+          setIsCashInConfirmModalOpen(true);
+        }
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
           setMobileTab('pos');
         }
         playPaymentChime();
         triggerHapticTap();
-        speak(`Mteja ${verified.name.split(' ')[0]} ametambuliwa kikamilifu kwa uso wake. Salio lake ni shilingi ${verified.walletBalance.toLocaleString()}.`);
+        speak(`Uso wa ${verified.name.split(' ')[0]} umetambuliwa. Mteja athibitishe kama ndiye yeye kisha aweke PIN.`);
         toast.success(`Uso Umetambuliwa (${conf}%): ${verified.name}`, {
-          description: `Simu: ${verified.phone} | Salio: TZS ${verified.walletBalance.toLocaleString()}`,
+          description: `Simu: ${verified.phone}`,
           icon: '✅'
         });
         return;
@@ -767,7 +990,6 @@ export default function WakalaDashboard() {
         id: 'cust_unreg_' + Date.now(),
         name: 'Mteja Mpya (Hajasajiliwa)',
         phone: '',
-        walletBalance: 0,
         faceEmbeddingId: 'UNREGISTERED_NULL',
         avatar: result.probePhotoUrl || captureCurrentFrame(),
         isRegistered: false
@@ -791,7 +1013,7 @@ export default function WakalaDashboard() {
       console.error('[WakalaDashboard] Live recognition error:', err);
       isSearchingRef.current = false;
       setSearchState('idle_no_face');
-      toast.error("Hitilafu ya kamera wakati wa kuchanganua uso. Tafadhali jaribu tena.");
+      toast.error("Hitilafu ya kamera wakati wa kuchanganua bayometriki. Tafadhali jaribu tena.");
     }
   };
 
@@ -844,7 +1066,6 @@ export default function WakalaDashboard() {
 
       const embId = `EMB-TZ-${Date.now()}`;
       const existingUid = activeSubject?.hasAccountButNoFace ? activeSubject.uid || activeSubject.id : undefined;
-      const existingBalance = activeSubject?.hasAccountButNoFace ? activeSubject.walletBalance : 0;
 
       const saved = await saveEnrolledFaceCustomer({
         uid: existingUid,
@@ -856,7 +1077,6 @@ export default function WakalaDashboard() {
         faceTemplates: [{ label: 'frontal', descriptor }],
         dailyLimit: 1000000,
         nidaNumber: quickEnrollNida.trim() || undefined,
-        walletBalance: existingBalance,
         setAsCurrentDeviceProfile: false
       });
 
@@ -866,14 +1086,13 @@ export default function WakalaDashboard() {
         name: saved.name,
         phone: saved.phone,
         normalizedPhone: saved.normalizedPhone,
-        walletBalance: saved.walletBalance,
         faceEmbeddingId: saved.faceEmbeddingId,
         faceDescriptor: saved.faceDescriptor,
         faceTemplates: saved.faceTemplates,
         avatar: saved.photoUrl,
         isRegistered: true,
+        hasPinSet: saved.hasPinSet,
         nidaNumber: saved.nidaNumber,
-        pin: saved.pin,
         matchConfidence: 99.0,
         source: 'firestore'
       };
@@ -926,14 +1145,20 @@ export default function WakalaDashboard() {
         setMatchedCustomer(target);
         setSearchState('customer_found');
         setIsCustomerConfirmed(true);
+        setCashInIdentityConfirmed(false);
+        if (pendingCashInFromStandby) {
+          setActiveService('deposit');
+          setPendingCashInFromStandby(false);
+          setIsCashInConfirmModalOpen(true);
+        }
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
           setMobileTab('pos');
         }
         playPaymentChime();
         triggerHapticTap();
-        speak(`Mteja ${target.name.split(' ')[0]} ametambuliwa kikamilifu. Salio lake ni shilingi ${target.walletBalance.toLocaleString()}. Unaweza kuweka au kutoa pesa sasa.`);
+        speak(`Mteja ${target.name.split(' ')[0]} ametambuliwa kikamilifu. Unaweza kuweka au kutoa pesa sasa.`);
         toast.success(`Mteja Ametambuliwa: ${target.name}`, { 
-          description: `Simu: ${target.phone} | Salio: TZS ${target.walletBalance.toLocaleString()}`,
+          description: `Simu: ${target.phone}`,
           icon: '✅' 
         });
       } else if (target.hasAccountButNoFace) {
@@ -959,8 +1184,82 @@ export default function WakalaDashboard() {
     }, 1200);
   };
 
-  // 1. KUWEKA PESA (CASH-IN DEPOSIT)
-  const handleExecuteDeposit = async () => {
+  // Tuma Taarifa ya Salio kwa WhatsApp ya Mteja Pekee (Bila kuonyesha salio kwa Wakala)
+  const handleSendBalanceWhatsApp = async (customer: SimulatedCustomer | null) => {
+    if (!customer || !customer.phone) {
+      toast.error('Mteja hana namba ya simu iliyosajiliwa.');
+      return;
+    }
+    if (customer.source === 'demo') {
+      toast.info(`Hii ni akaunti ya mfano (${customer.name}). Salio halisi linatumwa kwa wateja halisi kupitia WhatsApp.`);
+      return;
+    }
+    setIsSendingBalanceWa(true);
+    try {
+      const res = await sendCustomerBalanceToWhatsApp({
+        customerId: customer.uid || customer.id,
+        customerName: customer.name,
+        customerPhone: customer.phone,
+        normalizedPhone: customer.normalizedPhone,
+        wakalaName: wakalaProfile.businessName
+      });
+      toast.success(res.message || 'Taarifa ya salio imetumwa kwa siri kwenye WhatsApp ya mteja!', { icon: '📲' });
+      speak(`Taarifa ya salio imetumwa kwa siri kwenye WhatsApp ya ${customer.name.split(' ')[0]}.`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Imeshindikana kutuma taarifa ya salio kwenye WhatsApp.');
+    } finally {
+      setIsSendingBalanceWa(false);
+    }
+  };
+
+  // 1. KUWEKA PESA (CASH-IN DEPOSIT: AMOUNT -> FACE -> IDENTITY CONFIRM -> PIN)
+  const handleStartStandbyCashInScan = () => {
+    if (depositAmount <= 0) {
+      toast.error('Weka kiasi sahihi cha kuweka pesa kwanza!');
+      return;
+    }
+    if (floatBalance < depositAmount) {
+      toast.error(`Salio la Float ya Wakala halitoshi! (Float: TZS ${floatBalance.toLocaleString()})`);
+      speak('Salio lako la float halitoshi kufanya muamala huu. Tafadhali ongeza float.');
+      return;
+    }
+    setPendingCashInFromStandby(true);
+    setCashInIdentityConfirmed(false);
+    setActiveService('deposit');
+    triggerHapticTap();
+    if (typeof window !== 'undefined' && window.innerWidth < 1024 && portalMode !== 'wakala_kawaida') {
+      setMobileTab('camera');
+    }
+    speak(`Kiasi cha shilingi ${depositAmount.toLocaleString()} kimewekwa. Mteja aweke sura yake mbele ya kamera sasa.`);
+    executeLiveCameraSearch();
+  };
+
+  const handleConfirmCashInIdentity = () => {
+    if (!matchedCustomer) return;
+    setCashInIdentityConfirmed(true);
+    setIsCashInConfirmModalOpen(false);
+    setEnteredPin('');
+    setPinModalMode('deposit');
+    setPinPendingAmount(depositAmount);
+    setIsPinModalOpen(true);
+    triggerHapticTap();
+    speak(`Mteja ${matchedCustomer.name.split(' ')[0]} amethibitisha ni yeye. Sasa aweke PIN yake ya siri kuidhinisha kuweka shilingi ${depositAmount.toLocaleString()}.`);
+  };
+
+  const handleRejectCashInIdentity = () => {
+    setCashInIdentityConfirmed(false);
+    setIsCashInConfirmModalOpen(false);
+    setMatchedCustomer(null);
+    setActiveSubject(null);
+    setIsCustomerConfirmed(false);
+    setSearchState('idle_no_face');
+    setPendingCashInFromStandby(true);
+    triggerHapticTap();
+    speak('Sawa, tunaanza upya. Mteja sahihi aweke sura yake mbele ya kamera.');
+    toast.info('Skani upya sura ya mteja sahihi.', { icon: '📷' });
+  };
+
+  const handleExecuteDeposit = () => {
     if (!matchedCustomer || isProcessingAction) return;
     if (depositAmount <= 0) {
       toast.error('Weka kiasi sahihi cha kuweka pesa!');
@@ -968,94 +1267,26 @@ export default function WakalaDashboard() {
     }
     if (floatBalance < depositAmount) {
       toast.error(`Salio la Float ya Wakala halitoshi! (Float: TZS ${floatBalance.toLocaleString()})`);
-      speak("Salio lako la float halitoshi kufanya muamala huu. Tafadhali ongeza float.");
+      speak('Salio lako la float halitoshi kufanya muamala huu. Tafadhali ongeza float.');
       return;
     }
 
-    setIsProcessingAction(true);
-    speak(`Inaweka shilingi ${depositAmount.toLocaleString()} kwenye akaunti ya ${matchedCustomer.name.split(' ')[0]}...`);
-
-    try {
-      const commission = Math.round(depositAmount * 0.012);
-      const updatedBalance = matchedCustomer.walletBalance + depositAmount;
-      const newTxId = `WAK-DEP-${Math.floor(10000 + Math.random() * 89999)}`;
-
-      await recordWakalaFaceTransaction({
-        customer: {
-          ...matchedCustomer,
-          normalizedPhone: matchedCustomer.normalizedPhone || normalizeTzPhone(matchedCustomer.phone),
-          photoUrl: matchedCustomer.avatar
-        },
-        txId: newTxId,
-        type: 'deposit',
-        typeLabel: 'Cash-In (Kuweka)',
-        amount: depositAmount,
-        commission,
-        newBalance: updatedBalance,
-        wakalaId: wakalaProfile.wakalaId,
-        wakalaName: wakalaProfile.businessName,
-        securityMethod: 'AI Face ID 1:N',
-        faceConfidence: matchedCustomer.matchConfidence
-      });
-
-      playPaymentChime();
+    if (!cashInIdentityConfirmed) {
+      setIsCashInConfirmModalOpen(true);
       triggerHapticTap();
-
-      setCommissionEarned(prev => prev + commission);
-      setFloatBalance(prev => prev - depositAmount + commission);
-
-      const updatedCust: SimulatedCustomer = { ...matchedCustomer, walletBalance: updatedBalance };
-      setMatchedCustomer(updatedCust);
-      setActiveSubject(updatedCust);
-      const normTarget = normalizeTzPhone(matchedCustomer.phone);
-      setCustomers(prev =>
-        prev.map(c =>
-          c.id === matchedCustomer.id || (normTarget && normalizeTzPhone(c.phone) === normTarget)
-            ? updatedCust
-            : c
-        )
-      );
-
-      const newTx = {
-        id: newTxId,
-        customer: matchedCustomer.name,
-        type: 'Cash-In (Kuweka)',
-        amount: depositAmount,
-        commission,
-        time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
-        date: 'Leo',
-        status: 'completed'
-      };
-
-      setTransactions(prev => [newTx, ...prev]);
-      setLastReceipt({
-        ...newTx,
-        customerPhone: matchedCustomer.phone,
-        customerPhoto: matchedCustomer.avatar,
-        wakalaId: wakalaProfile.wakalaId,
-        businessName: wakalaProfile.businessName
-      });
-
-      speak(`Pesa shilingi ${depositAmount.toLocaleString()} zimewekwa kikamilifu kwa ${matchedCustomer.name.split(' ')[0]}. Salio jipya ni shilingi ${updatedBalance.toLocaleString()}. Kamisheni yako ni shilingi ${commission.toLocaleString()}.`);
-      toast.success(`TZS ${depositAmount.toLocaleString()} Zimewekwa Kikamilifu!`, {
-        description: `Mteja: ${matchedCustomer.name} | Salio Jipya: TZS ${updatedBalance.toLocaleString()} | Kamisheni: +TZS ${commission.toLocaleString()}`,
-        icon: '💰'
-      });
-
-      pushNotificationService.showRichNotification({
-        title: `💰 PapoPay: TZS ${depositAmount.toLocaleString()} Zimewekwa!`,
-        body: `Mteja: ${matchedCustomer.name} | Salio Jipya: TZS ${updatedBalance.toLocaleString()} | Kamisheni: +TZS ${commission.toLocaleString()}`,
-        image: matchedCustomer.avatar
-      }).catch(() => {});
-    } catch (err) {
-      console.error('Deposit failed:', err);
-      toast.error('Hitilafu imetokea wakati wa kuweka pesa. Jaribu tena.');
-    } finally {
-      setIsProcessingAction(false);
+      speak(`Mteja athibitishe kama yeye ndiye ${matchedCustomer.name.split(' ')[0]} kisha aweke PIN.`);
+      return;
     }
+
+    setEnteredPin('');
+    setPinModalMode('deposit');
+    setPinPendingAmount(depositAmount);
+    setIsPinModalOpen(true);
+    triggerHapticTap();
+    speak(`Mteja aweke PIN yake ya siri kuidhinisha kuweka shilingi ${depositAmount.toLocaleString()}.`);
   };
 
-  // 2. KUTOA PESA (CASH-OUT WITHDRAWAL - DUAL SECURITY: FACE + PIN)
+  // 2. KUTOA PESA (CASH-OUT WITHDRAWAL - DUAL SECURITY: FACE + PIN, SERVER-AUTHORITATIVE)
   const handleExecuteWithdraw = (overrideAmount?: number) => {
     const amt = typeof overrideAmount === 'number' ? overrideAmount : withdrawAmount;
     if (!matchedCustomer || isProcessingAction) return;
@@ -1063,38 +1294,123 @@ export default function WakalaDashboard() {
       toast.error('Weka kiasi sahihi cha kutoa pesa!');
       return;
     }
-    if (matchedCustomer.walletBalance < amt) {
-      toast.error(`Salio la mteja halitoshi! (Salio: TZS ${matchedCustomer.walletBalance.toLocaleString()})`);
-      speak("Salio la mteja halitoshi kwa kutoa kiasi hiki.");
-      return;
-    }
 
-    // Require Dual Security: Face Match + Customer Secret PIN
+    // Require Dual Security: Face Match + Customer Secret PIN (Verified securely on server)
     setEnteredPin('');
-    setPinPendingWithdraw(amt);
+    setPinModalMode('withdraw');
+    setPinPendingAmount(amt);
     setIsPinModalOpen(true);
     triggerHapticTap();
     speak(`Uso wa ${matchedCustomer.name.split(' ')[0]} umethibitishwa. Mteja aingize PIN ya siri kuidhinisha kutoa shilingi ${amt.toLocaleString()}.`);
   };
 
-  const handleConfirmPinWithdrawal = async () => {
-    if (!pinPendingWithdraw || !matchedCustomer) return;
-    const expected = String(matchedCustomer.pin || '1234').trim();
-    if (enteredPin.trim() !== expected) {
-      toast.error('PIN ya siri sio sahihi! Tafadhali muombe mteja aingize PIN yake sahihi.');
+  const handleConfirmPinAction = async () => {
+    if (!pinPendingAmount || !matchedCustomer) return;
+    const cleanPin = enteredPin.trim();
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      toast.error('Tafadhali muombe mteja aingize PIN ya tarakimu 4 hadi 6.');
+      speak('Weka PIN ya siri ya tarakimu 4.');
+      triggerHapticTap();
+      return;
+    }
+    if (matchedCustomer.source === 'demo' && cleanPin !== '1234') {
+      toast.error('PIN ya mfano si sahihi! Tumia PIN ya mfano 1234.');
       speak('PIN ya siri sio sahihi.');
       triggerHapticTap();
       return;
     }
 
-    const amt = pinPendingWithdraw;
+    const amt = pinPendingAmount;
+    const mode = pinModalMode;
     setIsPinModalOpen(false);
     setIsProcessingAction(true);
-    speak(`PIN imethibitishwa. Mteja anatoa shilingi ${amt.toLocaleString()}. Inakamilisha muamala...`);
+
+    if (mode === 'deposit') {
+      speak(`Inathibitisha PIN na kuweka shilingi ${amt.toLocaleString()} kwenye akaunti ya ${matchedCustomer.name.split(' ')[0]}...`);
+      try {
+        const commission = Math.round(amt * 0.012);
+        const newTxId = `WAK-DEP-${Math.floor(10000 + Math.random() * 89999)}`;
+
+        await recordWakalaFaceTransaction({
+          customer: {
+            ...matchedCustomer,
+            normalizedPhone: matchedCustomer.normalizedPhone || normalizeTzPhone(matchedCustomer.phone),
+            photoUrl: matchedCustomer.avatar
+          },
+          txId: newTxId,
+          type: 'deposit',
+          typeLabel: 'Cash-In (Kuweka)',
+          amount: amt,
+          commission,
+          customerPin: cleanPin,
+          requirePin: true,
+          wakalaId: wakalaProfile.wakalaId,
+          wakalaName: wakalaProfile.businessName,
+          securityMethod:
+            biometricMode === 'palm'
+              ? 'AI Palm Pay + Uthibitisho + PIN'
+              : 'AI Face ID + Uthibitisho + PIN',
+          faceConfidence: matchedCustomer.matchConfidence
+        });
+
+        playPaymentChime();
+        triggerHapticTap();
+
+        setCommissionEarned(prev => prev + commission);
+        setFloatBalance(prev => prev - amt + commission);
+        setCashInIdentityConfirmed(false);
+        setEnteredPin('');
+
+        const newTx = {
+          id: newTxId,
+          customer: matchedCustomer.name,
+          type: 'Cash-In (Kuweka)',
+          amount: amt,
+          commission,
+          time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
+          date: 'Leo',
+          status: 'completed',
+          securityMethod:
+            biometricMode === 'palm'
+              ? 'AI Palm Pay + Uthibitisho + PIN'
+              : 'AI Face ID + Uthibitisho + PIN'
+        };
+
+        setTransactions(prev => [newTx, ...prev]);
+        setLastReceipt({
+          ...newTx,
+          customerPhone: matchedCustomer.phone,
+          customerPhoto: matchedCustomer.avatar,
+          wakalaId: wakalaProfile.wakalaId,
+          businessName: wakalaProfile.businessName
+        });
+
+        speak(`Pesa shilingi ${amt.toLocaleString()} zimewekwa kikamilifu kwa ${matchedCustomer.name.split(' ')[0]}. Risiti ya siri imetumwa WhatsApp ya mteja.`);
+        toast.success(`TZS ${amt.toLocaleString()} Zimewekwa Kikamilifu!`, {
+          description: `Mteja: ${matchedCustomer.name} | Uthibitisho: ${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} + PIN ✓ | Kamisheni: +TZS ${commission.toLocaleString()}`,
+          icon: '💰'
+        });
+
+        pushNotificationService.showRichNotification({
+          title: `💰 PapoPay: TZS ${amt.toLocaleString()} Zimewekwa!`,
+          body: `Mteja: ${matchedCustomer.name} | Kamisheni: +TZS ${commission.toLocaleString()}`,
+          image: matchedCustomer.avatar
+        }).catch(() => {});
+      } catch (err: any) {
+        console.error('Deposit failed:', err);
+        const errMsg = err?.message || 'Hitilafu imetokea wakati wa kuweka pesa. Hakiki PIN ya mteja.';
+        toast.error(errMsg);
+        speak(errMsg);
+      } finally {
+        setIsProcessingAction(false);
+      }
+      return;
+    }
+
+    speak(`Inathibitisha PIN na kukamilisha muamala wa shilingi ${amt.toLocaleString()}...`);
 
     try {
       const commission = Math.round(amt * 0.012);
-      const updatedBalance = matchedCustomer.walletBalance - amt;
       const newTxId = `WAK-WTH-${Math.floor(10000 + Math.random() * 89999)}`;
 
       await recordWakalaFaceTransaction({
@@ -1108,10 +1424,14 @@ export default function WakalaDashboard() {
         typeLabel: 'Cash-Out (Kutoa Taslimu)',
         amount: amt,
         commission,
-        newBalance: updatedBalance,
+        customerPin: cleanPin,
+        requirePin: true,
         wakalaId: wakalaProfile.wakalaId,
         wakalaName: wakalaProfile.businessName,
-        securityMethod: 'AI Face ID + PIN ya Siri (Dual Security)',
+        securityMethod:
+          biometricMode === 'palm'
+            ? 'AI Palm Pay + PIN ya Siri (Dual Security)'
+            : 'AI Face ID + PIN ya Siri (Dual Security)',
         faceConfidence: matchedCustomer.matchConfidence
       });
 
@@ -1120,18 +1440,6 @@ export default function WakalaDashboard() {
 
       setCommissionEarned(prev => prev + commission);
       setFloatBalance(prev => prev + amt + commission);
-
-      const updatedCust: SimulatedCustomer = { ...matchedCustomer, walletBalance: updatedBalance };
-      setMatchedCustomer(updatedCust);
-      setActiveSubject(updatedCust);
-      const normTarget = normalizeTzPhone(matchedCustomer.phone);
-      setCustomers(prev =>
-        prev.map(c =>
-          c.id === matchedCustomer.id || (normTarget && normalizeTzPhone(c.phone) === normTarget)
-            ? updatedCust
-            : c
-        )
-      );
 
       const newTx = {
         id: newTxId,
@@ -1151,23 +1459,24 @@ export default function WakalaDashboard() {
         customerPhone: matchedCustomer.phone,
         customerPhoto: matchedCustomer.avatar,
         wakalaId: wakalaProfile.wakalaId,
-        businessName: wakalaProfile.businessName,
-        customerBalanceRemaining: updatedBalance
+        businessName: wakalaProfile.businessName
       });
 
       speak(`Kutoa pesa kwa shilingi ${amt.toLocaleString()} kumethibitishwa kwa uso na PIN. Mkabidhi mteja pesa taslimu.`);
       toast.success(`Kutoa Pesa Kumethibitishwa! Mkabidhi mteja TZS ${amt.toLocaleString()}`, {
-        description: `Mteja: ${matchedCustomer.name} | Salio Lililobaki: TZS ${updatedBalance.toLocaleString()} | Uthibitisho: Face ID + PIN ✓`,
+        description: `Mteja: ${matchedCustomer.name} | Uthibitisho: Face ID + PIN ✓ | Risiti imetumwa WhatsApp`,
         icon: '💵'
       });
 
       pushNotificationService.showLockScreenNotification({
         title: `💵 PapoPay: Kutoa Pesa TZS ${amt.toLocaleString()}`,
-        body: `Imethibitishwa kwa Sura na PIN ya ${matchedCustomer.name}. Salio Lililobaki: TZS ${updatedBalance.toLocaleString()}.`
+        body: `Imethibitishwa kwa Sura na PIN ya ${matchedCustomer.name}. Risiti ya siri imetumwa WhatsApp ya mteja.`
       }).catch(() => {});
-    } catch (err) {
+    } catch (err: any) {
       console.error('Withdraw failed:', err);
-      toast.error('Hitilafu imetokea wakati wa kutoa pesa. Jaribu tena.');
+      const errMsg = err?.message || 'Imeshindikana kukamilisha kutoa pesa. Hakiki PIN au salio kwenye App/WhatsApp.';
+      toast.error(errMsg);
+      speak(errMsg);
     } finally {
       setIsProcessingAction(false);
     }
@@ -1266,7 +1575,6 @@ export default function WakalaDashboard() {
         faceTemplates: [{ label: 'frontal', descriptor }],
         nidaNumber: nidaVal,
         pin: regPin.trim(),
-        walletBalance: initDeposit,
         dailyLimit: 1000000,
         setAsCurrentDeviceProfile: false
       });
@@ -1281,10 +1589,11 @@ export default function WakalaDashboard() {
           typeLabel: 'Cash-In (Usajili + Kuweka)',
           amount: initDeposit,
           commission: comm,
-          newBalance: initDeposit,
+          customerPin: regPin.trim(),
+          requirePin: true,
           wakalaId: wakalaProfile.wakalaId,
           wakalaName: wakalaProfile.businessName,
-          securityMethod: 'AI Face Enrollment 128-D'
+          securityMethod: 'AI Face Enrollment 128-D + PIN'
         });
         setFloatBalance(prev => prev - initDeposit + comm);
         setCommissionEarned(prev => prev + comm);
@@ -1306,14 +1615,13 @@ export default function WakalaDashboard() {
         name: saved.name,
         phone: saved.phone,
         normalizedPhone: saved.normalizedPhone,
-        walletBalance: saved.walletBalance,
         faceEmbeddingId: saved.faceEmbeddingId,
         faceDescriptor: saved.faceDescriptor,
         faceTemplates: saved.faceTemplates,
         avatar: saved.photoUrl,
         isRegistered: true,
+        hasPinSet: true,
         nidaNumber: saved.nidaNumber,
-        pin: saved.pin,
         matchConfidence: 99.6,
         source: 'firestore'
       };
@@ -1341,12 +1649,12 @@ export default function WakalaDashboard() {
       triggerHapticTap();
       speak(`Hongera! Mteja ${newCustomer.name.split(' ')[0]} amesajiliwa kikamilifu kwa bayometriki ya uso. Anaweza kuweka au kutoa pesa sasa.`);
       toast.success(`Mteja Mpya Amesajiliwa Kikamilifu!`, {
-        description: `Jina: ${newCustomer.name} | Simu: ${newCustomer.phone} | Salio: TZS ${newCustomer.walletBalance.toLocaleString()}`,
+        description: `Jina: ${newCustomer.name} | Simu: ${newCustomer.phone} | Taarifa ya siri imetumwa WhatsApp`,
         icon: '🎉'
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('New customer registration failed:', err);
-      toast.error('Hitilafu wakati wa kusajili mteja. Jaribu tena.');
+      toast.error(err?.message || 'Hitilafu wakati wa kusajili mteja. Jaribu tena.');
     } finally {
       setIsRegisteringCustomer(false);
     }
@@ -1400,14 +1708,13 @@ export default function WakalaDashboard() {
             name: foundLatest.name,
             phone: foundLatest.phone,
             normalizedPhone: foundLatest.normalizedPhone,
-            walletBalance: foundLatest.walletBalance,
             faceEmbeddingId: foundLatest.faceEmbeddingId,
             faceDescriptor: foundLatest.faceDescriptor,
             avatar: foundLatest.photoUrl,
             isRegistered: foundLatest.isRegistered,
             hasAccountButNoFace: foundLatest.hasAccountButNoFace,
+            hasPinSet: foundLatest.hasPinSet,
             nidaNumber: foundLatest.nidaNumber,
-            pin: foundLatest.pin,
             source: foundLatest.source
           };
         }
@@ -1416,30 +1723,37 @@ export default function WakalaDashboard() {
       const commission = Math.round(directPhoneAmount * 0.012);
       const newTxId = `WAK-DEP-${Math.floor(10000 + Math.random() * 89999)}`;
       const targetName = existingCust?.name || directCustomerName.trim() || 'Mteja wa PapoPay';
-      const targetBalance = (existingCust?.walletBalance ?? 0) + directPhoneAmount;
       const targetAvatar = existingCust?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80';
 
-      if (existingCust) {
-        await recordWakalaFaceTransaction({
-          customer: {
-            ...existingCust,
-            normalizedPhone: normPhone,
-            photoUrl: targetAvatar
-          },
-          txId: newTxId,
-          type: 'deposit',
-          typeLabel: 'Cash-In (Kuweka kwa Namba)',
-          amount: directPhoneAmount,
-          commission,
-          newBalance: targetBalance,
-          wakalaId: wakalaProfile.wakalaId,
-          wakalaName: wakalaProfile.businessName,
-          securityMethod: 'Direct Phone Deposit'
-        });
+      await recordWakalaFaceTransaction({
+        customer: existingCust
+          ? {
+              ...existingCust,
+              normalizedPhone: normPhone,
+              photoUrl: targetAvatar
+            }
+          : {
+              id: `cust_${normPhone}`,
+              name: targetName,
+              phone: directPhone.trim(),
+              normalizedPhone: normPhone,
+              faceEmbeddingId: 'DIRECT_PHONE',
+              photoUrl: targetAvatar,
+              isRegistered: false,
+              source: 'firestore'
+            },
+        txId: newTxId,
+        type: 'deposit',
+        typeLabel: 'Cash-In (Kuweka kwa Namba)',
+        amount: directPhoneAmount,
+        commission,
+        wakalaId: wakalaProfile.wakalaId,
+        wakalaName: wakalaProfile.businessName,
+        securityMethod: 'Direct Phone Deposit'
+      });
 
-        const updated: SimulatedCustomer = { ...existingCust, walletBalance: targetBalance };
-        setCustomers(prev => prev.map(c => (c.id === existingCust!.id || normalizeTzPhone(c.phone) === normPhone) ? updated : c));
-        setMatchedCustomer(updated);
+      if (existingCust) {
+        setMatchedCustomer(existingCust);
         setIsCustomerConfirmed(true);
       }
 
@@ -1468,16 +1782,14 @@ export default function WakalaDashboard() {
         businessName: wakalaProfile.businessName
       });
 
-      speak(`Pesa shilingi ${directPhoneAmount.toLocaleString()} zimewekwa kwa namba ${directPhone}. Kamisheni yako ni shilingi ${commission.toLocaleString()}.`);
+      speak(`Pesa shilingi ${directPhoneAmount.toLocaleString()} zimewekwa kwa namba ${directPhone}. Kamisheni yako ni shilingi ${commission.toLocaleString()}. Risiti ya siri imetumwa WhatsApp ya mteja.`);
       toast.success(`TZS ${directPhoneAmount.toLocaleString()} Zimewekwa kwa Namba ya Simu!`, {
-        description: existingCust
-          ? `Akaunti: ${targetName} | Salio Jipya: TZS ${targetBalance.toLocaleString()}`
-          : `Simu: ${directPhone} | Kamisheni: +TZS ${commission.toLocaleString()}`,
+        description: `Akaunti: ${targetName} (${directPhone}) | Kamisheni: +TZS ${commission.toLocaleString()} | Risiti imetumwa WhatsApp`,
         icon: '📱'
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('Direct deposit failed:', err);
-      toast.error('Hitilafu imetokea wakati wa kuweka pesa kwa namba.');
+      toast.error(err?.message || 'Hitilafu imetokea wakati wa kuweka pesa kwa namba.');
     } finally {
       setIsProcessingAction(false);
     }
@@ -1487,17 +1799,12 @@ export default function WakalaDashboard() {
   const handleExecuteAirtime = async () => {
     if (!matchedCustomer || isProcessingAction) return;
     if (airtimeAmount <= 0) return;
-    if (matchedCustomer.walletBalance < airtimeAmount) {
-      toast.error("Salio la mteja halitoshi kununua vocha.");
-      return;
-    }
 
     setIsProcessingAction(true);
     speak(`Inanunua vocha ya ${airtimeNetwork} shilingi ${airtimeAmount.toLocaleString()}...`);
 
     try {
       const commission = Math.round(airtimeAmount * 0.03);
-      const updatedBalance = matchedCustomer.walletBalance - airtimeAmount;
       const newTxId = `WAK-AIR-${Math.floor(10000 + Math.random() * 89999)}`;
 
       await recordWakalaFaceTransaction({
@@ -1511,7 +1818,6 @@ export default function WakalaDashboard() {
         typeLabel: `Vocha (${airtimeNetwork})`,
         amount: airtimeAmount,
         commission,
-        newBalance: updatedBalance,
         wakalaId: wakalaProfile.wakalaId,
         wakalaName: wakalaProfile.businessName,
         securityMethod: 'AI Face ID 1:N',
@@ -1521,10 +1827,6 @@ export default function WakalaDashboard() {
       playPaymentChime();
       triggerHapticTap();
       setCommissionEarned(prev => prev + commission);
-
-      const updatedCust: SimulatedCustomer = { ...matchedCustomer, walletBalance: updatedBalance };
-      setMatchedCustomer(updatedCust);
-      setCustomers(prev => prev.map(c => c.id === matchedCustomer.id ? updatedCust : c));
 
       const newTx = {
         id: newTxId,
@@ -1540,8 +1842,8 @@ export default function WakalaDashboard() {
 
       speak(`Vocha ya ${airtimeNetwork} ya shilingi ${airtimeAmount.toLocaleString()} imetumwa kwenye simu ya ${matchedCustomer.name.split(' ')[0]}.`);
       toast.success(`Vocha ya ${airtimeNetwork} TZS ${airtimeAmount.toLocaleString()} Imetumwa!`, { icon: '📱' });
-    } catch {
-      toast.error('Imeshindwa kununua vocha. Jaribu tena.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Imeshindwa kununua vocha. Mteja ahakiki salio lake kwenye App au WhatsApp.');
     } finally {
       setIsProcessingAction(false);
     }
@@ -1551,10 +1853,6 @@ export default function WakalaDashboard() {
   const handleExecuteBill = async () => {
     if (!matchedCustomer || isProcessingAction) return;
     if (billAmount <= 0) return;
-    if (matchedCustomer.walletBalance < billAmount) {
-      toast.error("Salio la mteja halitoshi kulipia bili hii.");
-      return;
-    }
 
     setIsProcessingAction(true);
     const billName = billType === 'luku' ? 'LUKU Umeme' : billType === 'daway' ? 'DAWASCO Maji' : 'AzamTV';
@@ -1562,7 +1860,6 @@ export default function WakalaDashboard() {
 
     try {
       const commission = 500;
-      const updatedBalance = matchedCustomer.walletBalance - billAmount;
       const newTxId = `WAK-BIL-${Math.floor(10000 + Math.random() * 89999)}`;
       const tokenLuku = billType === 'luku' ? `${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}` : undefined;
 
@@ -1577,7 +1874,6 @@ export default function WakalaDashboard() {
         typeLabel: `Lipa Bili (${billName})`,
         amount: billAmount,
         commission,
-        newBalance: updatedBalance,
         wakalaId: wakalaProfile.wakalaId,
         wakalaName: wakalaProfile.businessName,
         securityMethod: 'AI Face ID 1:N',
@@ -1588,10 +1884,6 @@ export default function WakalaDashboard() {
       playPaymentChime();
       triggerHapticTap();
       setCommissionEarned(prev => prev + commission);
-
-      const updatedCust: SimulatedCustomer = { ...matchedCustomer, walletBalance: updatedBalance };
-      setMatchedCustomer(updatedCust);
-      setCustomers(prev => prev.map(c => c.id === matchedCustomer.id ? updatedCust : c));
 
       const newTx = {
         id: newTxId,
@@ -1608,8 +1900,8 @@ export default function WakalaDashboard() {
 
       speak(`Bili ya ${billName} imelipwa kikamilifu. ${tokenLuku ? 'Token ya LUKU imetolewa.' : ''}`);
       toast.success(`Bili ya ${billName} TZS ${billAmount.toLocaleString()} Imelipwa!`, { icon: '⚡' });
-    } catch {
-      toast.error('Imeshindwa kulipa bili. Jaribu tena.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Imeshindwa kulipa bili. Mteja ahakiki salio lake kwenye App au WhatsApp.');
     } finally {
       setIsProcessingAction(false);
     }
@@ -1655,15 +1947,14 @@ export default function WakalaDashboard() {
       name: custData?.name || registeredData.name,
       phone: custData?.phone || registeredData.phone,
       normalizedPhone: custData?.normalizedPhone || normalizeTzPhone(registeredData.phone),
-      walletBalance: custData?.walletBalance ?? 0,
       faceEmbeddingId: custData?.faceEmbeddingId || registeredData.embeddingId,
       faceDescriptor: custData?.faceDescriptor || registeredData.faceDescriptor,
       faceTemplates: custData?.faceTemplates || registeredData.faceTemplates,
       avatar: custData?.photoUrl || registeredData.photoUrl || captureCurrentFrame(),
       isRegistered: true,
       hasAccountButNoFace: false,
+      hasPinSet: Boolean(custData?.hasPinSet || registeredData.pin),
       nidaNumber: custData?.nidaNumber,
-      pin: custData?.pin || registeredData.pin || '1234',
       matchConfidence: 99.6,
       source: 'firestore'
     };
@@ -1996,18 +2287,63 @@ export default function WakalaDashboard() {
             </button>
           </div>
 
-          {/* Action buttons: Register New Customer & Camera Detection Controls */}
-          <div className="flex items-center justify-end gap-2">
+          {/* Action buttons: Register New Customer & Biometric Mode & Camera Detection Controls */}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {/* Biometric Mode Segmented Switch: Uso (Face ID) | Kiganja (Palm Pay) */}
+            <div className="flex items-center bg-black/50 p-1 rounded-2xl border border-teal-500/30 text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setBiometricMode('face');
+                  setSearchState('idle_no_face');
+                  setMatchedCustomer(null);
+                  setIsCustomerConfirmed(false);
+                  triggerHapticTap();
+                }}
+                className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  biometricMode === 'face'
+                    ? 'bg-cyan-500 text-neutral-950 shadow-md'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <ScanFace className="w-3.5 h-3.5 shrink-0" />
+                <span>Uso (Face ID)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBiometricMode('palm');
+                  setSearchState('idle_no_face');
+                  setMatchedCustomer(null);
+                  setIsCustomerConfirmed(false);
+                  triggerHapticTap();
+                  speak('Modi ya Kiganja Palm Pay imewashwa.');
+                }}
+                className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  biometricMode === 'palm'
+                    ? 'bg-teal-400 text-neutral-950 shadow-md'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <Hand className="w-3.5 h-3.5 shrink-0" />
+                <span>Kiganja (Palm Pay)</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => {
-                setIsNewCustomerModalOpen(true);
+                if (biometricMode === 'palm') {
+                  setIsPalmEnrollOpen(true);
+                } else {
+                  setIsNewCustomerModalOpen(true);
+                }
                 triggerHapticTap();
               }}
-              className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-neutral-950 font-black text-xs flex items-center gap-1.5 shadow-md shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer"
+              className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-neutral-950 font-black text-xs flex items-center gap-1.5 shadow-md shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
             >
-              <UserPlus className="w-4 h-4" />
-              <span>+ Sajili Mteja Mpya kwa Uso</span>
+              {biometricMode === 'palm' ? <Hand className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+              <span>{biometricMode === 'palm' ? '+ Sajili Kiganja (Palm)' : '+ Sajili Mteja Mpya kwa Uso'}</span>
             </button>
 
             <div className="flex items-center bg-black/40 p-1 rounded-2xl border border-white/10 text-xs">
@@ -2063,14 +2399,14 @@ export default function WakalaDashboard() {
           </div>
         </div>
 
-        {/* TAB 1: TERMINAL WITH LIVE FACE TRACKING & DATABASE SEARCH */}
+        {/* TAB 1: TERMINAL WITH LIVE FACE/PALM TRACKING & DATABASE SEARCH */}
         {((portalMode === 'pos_hub' || portalMode === 'terminal') && mobileTab !== 'ledger') && (
           <div className="mt-4 sm:mt-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
             {/* LEFT COLUMN: LIVE BIOMETRIC CAMERA & TRACKING (6 COLS ON DESKTOP, CONDITIONAL ON PHONE) */}
             <div className={`lg:col-span-6 flex flex-col space-y-4 ${
               mobileTab === 'camera' || mobileTab === 'customers' ? 'flex' : 'hidden lg:flex'
             }`}>
-              <div className="relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 border-emerald-500/40 bg-black flex items-center justify-center shadow-2xl shadow-emerald-950/60">
+              <div className={`relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 ${biometricMode === 'palm' ? 'border-teal-400/50' : 'border-emerald-500/40'} bg-black flex items-center justify-center shadow-2xl shadow-emerald-950/60`}>
                 <video
                   ref={videoRef}
                   playsInline
@@ -2079,27 +2415,50 @@ export default function WakalaDashboard() {
                   className={`absolute inset-0 w-full h-full object-cover ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''}`}
                 />
 
-                {/* Biometric Face Mesh & Real Video Tracking HUD */}
-                <BiometricFaceCanvas
-                  videoRef={videoRef}
-                  onFaceTracked={handleFaceTracked}
-                  mirrored={cameraFacing === 'user'}
-                  phase={
-                    searchState === 'unregistered'
-                      ? 'unregistered'
-                      : searchState === 'customer_found'
-                      ? 'success'
-                      : searchState === 'searching_db'
-                      ? 'verifying'
-                      : 'align_center'
-                  }
-                  isUnregistered={searchState === 'unregistered'}
-                  hudMode={hudMode}
-                  faceConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
-                  lightingQuality={liveLux}
-                  distanceCm={liveDistance}
-                  headYaw={liveYaw}
-                />
+                {/* Biometric Face or Palm Mesh & Real Video Tracking HUD */}
+                {biometricMode === 'palm' ? (
+                  <BiometricPalmCanvas
+                    videoRef={videoRef}
+                    onPalmTracked={handlePalmTracked}
+                    mirrored={cameraFacing === 'user'}
+                    phase={
+                      searchState === 'unregistered'
+                        ? 'unregistered'
+                        : searchState === 'customer_found'
+                        ? 'success'
+                        : searchState === 'searching_db'
+                        ? 'verifying'
+                        : 'align_center'
+                    }
+                    isUnregistered={searchState === 'unregistered'}
+                    hudMode={hudMode}
+                    palmConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
+                    lightingQuality={liveLux}
+                    distanceCm={liveDistance}
+                    showCornerStats={false}
+                  />
+                ) : (
+                  <BiometricFaceCanvas
+                    videoRef={videoRef}
+                    onFaceTracked={handleFaceTracked}
+                    mirrored={cameraFacing === 'user'}
+                    phase={
+                      searchState === 'unregistered'
+                        ? 'unregistered'
+                        : searchState === 'customer_found'
+                        ? 'success'
+                        : searchState === 'searching_db'
+                        ? 'verifying'
+                        : 'align_center'
+                    }
+                    isUnregistered={searchState === 'unregistered'}
+                    hudMode={hudMode}
+                    faceConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
+                    lightingQuality={liveLux}
+                    distanceCm={liveDistance}
+                    headYaw={liveYaw}
+                  />
+                )}
 
                 {/* Top Floating Glass Header (Sleek, Single-Row, Zero-Collision) */}
                 <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between pointer-events-none">
@@ -2217,24 +2576,40 @@ export default function WakalaDashboard() {
                       <UserX className="w-6 h-6 sm:w-8 sm:h-8 stroke-[2.5]" />
                     </div>
                     <span className="px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full bg-amber-500/20 text-amber-300 text-[9px] sm:text-[10px] font-mono font-black border border-amber-500/40 uppercase mb-1">
-                      {activeSubject?.hasAccountButNoFace ? 'Akaunti Ipo, Bado Hajaweka Uso ⚠️' : 'Mteja Hajapatikana Kwenye Database ⚠️'}
+                      {biometricMode === 'palm'
+                        ? 'Kiganja Hakijapatikana Kwenye Palm Pay'
+                        : activeSubject?.hasAccountButNoFace
+                        ? 'Akaunti Ipo, Bado Hajaweka Uso ⚠️'
+                        : 'Mteja Hajapatikana Kwenye Database ⚠️'}
                     </span>
                     <h3 className="text-base sm:text-xl font-black text-white">
-                      {activeSubject?.hasAccountButNoFace ? 'HUJAWEKA USO BADO!' : 'USO HAUJASAJILIWA!'}
+                      {biometricMode === 'palm'
+                        ? 'KIGANJA HAKIJASAJILIWA!'
+                        : activeSubject?.hasAccountButNoFace
+                        ? 'HUJAWEKA USO BADO!'
+                        : 'USO HAUJASAJILIWA!'}
                     </h3>
                     <p className="text-amber-200 text-[11px] sm:text-xs font-medium mt-1 max-w-xs">
-                      {activeSubject?.hasAccountButNoFace
+                      {biometricMode === 'palm'
+                        ? 'Kiganja hiki bado hakijaunganishwa na akaunti ya PapoPay. Sajili kiganja sasa hivi.'
+                        : activeSubject?.hasAccountButNoFace
                         ? `Mteja huyu (${activeSubject.name}) ana akaunti halali lakini hakusajili uso wake wakati anajisajili. Weka uso wake sasa ili kufanya miamala.`
                         : 'Sura hii haipo kwenye mfumo wa PapoPay. Mteja hawezi kuweka pesa hadi asajiliwe.'}
                     </p>
 
                     <button
                       type="button"
-                      onClick={() => setIsEnrollOpen(true)}
+                      onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsEnrollOpen(true))}
                       className="mt-3 sm:mt-4 px-4 sm:px-6 py-2.5 sm:py-3.5 rounded-xl sm:rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
                     >
-                      <UserPlus className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{activeSubject?.hasAccountButNoFace ? 'Weka Uso wa Mteja Sasa (Enroll Face)' : 'Sajili Mteja Mpya kwa Uso Hapa'}</span>
+                      {biometricMode === 'palm' ? <Hand className="w-4 h-4 shrink-0" /> : <UserPlus className="w-4 h-4 shrink-0" />}
+                      <span className="truncate">
+                        {biometricMode === 'palm'
+                          ? 'Sajili Kiganja cha Mteja Sasa'
+                          : activeSubject?.hasAccountButNoFace
+                          ? 'Weka Uso wa Mteja Sasa (Enroll Face)'
+                          : 'Sajili Mteja Mpya kwa Uso Hapa'}
+                      </span>
                     </button>
                   </motion.div>
                 )}
@@ -2261,13 +2636,6 @@ export default function WakalaDashboard() {
                           Simu: {matchedCustomer.phone}
                         </p>
                       </div>
-                    </div>
-
-                    <div className="text-right">
-                      <span className="text-[9px] uppercase font-bold text-neutral-400 block">Salio la Sasa</span>
-                      <span className="text-sm font-mono font-bold text-emerald-300">
-                        TZS {matchedCustomer.walletBalance.toLocaleString()}
-                      </span>
                     </div>
                   </div>
                 )}
@@ -2398,8 +2766,8 @@ export default function WakalaDashboard() {
                         <p className="text-xs font-black truncate">{matchedCustomer.name}</p>
                         <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[8px] font-mono font-bold">VERIFIED</span>
                       </div>
-                      <p className="text-[10px] text-emerald-300 font-mono truncate">
-                        Salio: TZS {matchedCustomer.walletBalance.toLocaleString()}
+                      <p className="text-[10px] text-neutral-300 font-mono truncate">
+                        Simu: {matchedCustomer.phone}
                       </p>
                     </div>
                   </div>
@@ -2481,9 +2849,6 @@ export default function WakalaDashboard() {
                           </div>
                           <p className="text-[11px] text-neutral-400 font-mono mt-0.5 truncate">
                             Simu: <span className="text-white font-bold">{activeSubject.phone || 'Hakuna Namba'}</span>
-                            {activeSubject.walletBalance > 0 && (
-                              <span className="ml-1.5 text-emerald-400 font-bold">| Salio: TZS {activeSubject.walletBalance.toLocaleString()}</span>
-                            )}
                           </p>
                         </div>
                       </div>
@@ -2753,17 +3118,12 @@ export default function WakalaDashboard() {
                     </div>
 
                     <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-1.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-white/5">
-                      <div className="text-left sm:text-right">
-                        <span className="text-[9px] sm:text-[10px] font-bold text-neutral-400 uppercase block">Salio la Akaunti</span>
-                        <div className="text-base sm:text-lg font-mono font-black text-emerald-300">
-                          TZS {matchedCustomer.walletBalance.toLocaleString()}
-                        </div>
-                      </div>
                       <button
                         type="button"
                         onClick={() => {
                           setMatchedCustomer(null);
                           setIsCustomerConfirmed(false);
+                          setCashInIdentityConfirmed(false);
                           setSearchState('idle_no_face');
                           triggerHapticTap();
                           speak("Chagua mteja mwingine au simama mbele ya kamera.");
@@ -2844,17 +3204,33 @@ export default function WakalaDashboard() {
                         }`}
                       >
                         <FileText className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                        <span className="text-[9px] sm:text-[10px] truncate">5. Salio</span>
+                        <span className="text-[9px] sm:text-[10px] truncate">5. Salio WhatsApp</span>
                       </button>
                     </div>
                   </div>
 
-                  {/* SERVICE 1: KUWEKA PESA (CASH-IN) */}
+                  {/* SERVICE 1: KUWEKA PESA (CASH-IN: 1. KIASI -> 2. SURA -> 3. THIBITISHA -> 4. PIN) */}
                   {activeService === 'deposit' && (
                     <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
+                      {/* 4-STEP CASH-IN PROGRESS */}
+                      <div className="grid grid-cols-4 gap-1.5 p-2 rounded-2xl bg-black/40 border border-white/5 text-[10px] font-bold text-center">
+                        <div className={`py-1.5 px-1 rounded-xl ${depositAmount > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-white/5 text-neutral-400'}`}>
+                          1. Weka Kiasi
+                        </div>
+                        <div className="py-1.5 px-1 rounded-xl bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                          2. Sura Imewekwa
+                        </div>
+                        <div className={`py-1.5 px-1 rounded-xl ${cashInIdentityConfirmed ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'}`}>
+                          3. Thibitisha Mteja
+                        </div>
+                        <div className={`py-1.5 px-1 rounded-xl ${cashInIdentityConfirmed ? 'bg-emerald-500 text-neutral-950 font-black' : 'bg-white/5 text-neutral-400'}`}>
+                          4. Weka PIN
+                        </div>
+                      </div>
+
                       <div className="space-y-1.5">
                         <label className="text-xs font-bold text-neutral-300">
-                          Kiasi cha Pesa Mteja Anachotaka Kuweka (TZS):
+                          Hatua 1 — Kiasi cha Pesa Mteja Anachotaka Kuweka (TZS):
                         </label>
                         <input
                           type="number"
@@ -2877,11 +3253,51 @@ export default function WakalaDashboard() {
                         ))}
                       </div>
 
-                      <div className="p-4 rounded-2xl bg-black/40 border border-white/5 space-y-2 text-xs">
-                        <div className="flex justify-between text-neutral-400">
-                          <span>Mteja Anayepokea:</span>
-                          <span className="font-bold text-white">{matchedCustomer.name}</span>
+                      {/* HATUA 3: THIBITISHA KAMA NDIYE YEYE */}
+                      <div className={`p-4 rounded-2xl border space-y-3 ${
+                        cashInIdentityConfirmed
+                          ? 'bg-emerald-950/40 border-emerald-500/50'
+                          : 'bg-cyan-950/30 border-cyan-500/40'
+                      }`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <img
+                              src={matchedCustomer.avatar}
+                              alt={matchedCustomer.name}
+                              className="w-12 h-12 rounded-2xl object-cover border-2 border-emerald-400 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                                {cashInIdentityConfirmed ? '✓ Mteja Amethibitisha Ni Yeye' : 'Hatua 3 — Mteja Athibitishe Ni Yeye'}
+                              </p>
+                              <p className="text-sm font-black text-white truncate">{matchedCustomer.name}</p>
+                              <p className="text-[11px] font-mono text-neutral-300">{matchedCustomer.phone}</p>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleRejectCashInIdentity}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-[10px] font-bold text-neutral-200 shrink-0 cursor-pointer"
+                          >
+                            Siye / Skani Tena
+                          </button>
                         </div>
+
+                        {!cashInIdentityConfirmed && (
+                          <button
+                            type="button"
+                            onClick={handleConfirmCashInIdentity}
+                            disabled={depositAmount <= 0 || isProcessingAction}
+                            className="w-full py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Ndiyo, Ni Mimi ({matchedCustomer.name.split(' ')[0]}) — Endelea Weka PIN</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="p-4 rounded-2xl bg-black/40 border border-white/5 space-y-2 text-xs">
                         <div className="flex justify-between text-neutral-400">
                           <span>Kamisheni Yako ya Wakala (1.2%):</span>
                           <span className="font-mono font-bold text-emerald-400">
@@ -2898,13 +3314,17 @@ export default function WakalaDashboard() {
 
                       <button
                         type="button"
-                        disabled={isProcessingAction}
+                        disabled={isProcessingAction || depositAmount <= 0}
                         onClick={handleExecuteDeposit}
-                        className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60"
+                        className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60 cursor-pointer"
                       >
-                        {isProcessingAction ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Banknote className="w-5 h-5" />}
+                        {isProcessingAction ? <RefreshCw className="w-5 h-5 animate-spin" /> : <KeyRound className="w-5 h-5" />}
                         <span>
-                          {isProcessingAction ? 'Inaweka Pesa Kwenye Akaunti...' : `Weka TZS ${depositAmount.toLocaleString()} kwa Uso wa Mteja`}
+                          {isProcessingAction
+                            ? 'Inaweka Pesa Kwenye Akaunti...'
+                            : cashInIdentityConfirmed
+                            ? `Weka PIN Kumalizia TZS ${depositAmount.toLocaleString()}`
+                            : `Endelea: Thibitisha & Weka PIN (TZS ${depositAmount.toLocaleString()})`}
                         </span>
                       </button>
                     </motion.div>
@@ -2942,10 +3362,6 @@ export default function WakalaDashboard() {
                         <div className="flex justify-between text-neutral-400">
                           <span>Mteja Anayetoa Pesa:</span>
                           <span className="font-bold text-white">{matchedCustomer.name}</span>
-                        </div>
-                        <div className="flex justify-between text-neutral-400">
-                          <span>Salio Lake la Sasa:</span>
-                          <span className="font-mono text-emerald-400 font-bold">TZS {matchedCustomer.walletBalance.toLocaleString()}</span>
                         </div>
                         <div className="flex justify-between text-neutral-400">
                           <span>Kamisheni Yako ya Wakala (1.2%):</span>
@@ -3097,7 +3513,7 @@ export default function WakalaDashboard() {
                     </motion.div>
                   )}
 
-                  {/* SERVICE 5: TAARIFA FUPI & SALIO */}
+                  {/* SERVICE 5: TUMA SALIO KWA WHATSAPP YA MTEJA PEKEE */}
                   {activeService === 'statement' && (
                     <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
                       <div className="p-4 rounded-2xl bg-black/50 border border-white/5 space-y-3">
@@ -3110,27 +3526,23 @@ export default function WakalaDashboard() {
                           <span className="text-xs font-mono text-cyan-300">{matchedCustomer.phone}</span>
                         </div>
                         <div className="flex items-center justify-between">
-                          <span className="text-xs text-neutral-400">Salio Halisi la Sasa:</span>
-                          <span className="text-sm font-mono font-black text-emerald-400">
-                            TZS {matchedCustomer.walletBalance.toLocaleString()}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
                           <span className="text-xs text-neutral-400">Ufunguo wa Bayometriki:</span>
                           <span className="text-[10px] font-mono text-neutral-300">{matchedCustomer.faceEmbeddingId}</span>
                         </div>
                       </div>
 
+                      <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-200 leading-relaxed">
+                        Kwa usalama wa mteja, wakala na kaunta za POS hazionyeshi salio la mteja. Bofya hapa chini kutuma salio na linki salama moja kwa moja kwenye WhatsApp ya mteja.
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => {
-                          toast.success(`Taarifa fupi ya ${matchedCustomer.name} imechapishwa!`);
-                          speak(`Taarifa ya salio la shilingi ${matchedCustomer.walletBalance.toLocaleString()} imechapishwa.`);
-                        }}
-                        className="w-full py-3.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-white font-bold text-xs flex items-center justify-center gap-2"
+                        disabled={isSendingBalanceWa}
+                        onClick={() => handleSendBalanceWhatsApp(matchedCustomer)}
+                        className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-60 text-neutral-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
                       >
-                        <Printer className="w-4 h-4 text-cyan-400" />
-                        <span>Chapisha Karatasi ya Salio (Print Slip)</span>
+                        <Send className="w-4 h-4" />
+                        <span>{isSendingBalanceWa ? 'Inatuma WhatsApp...' : 'Tuma Taarifa ya Salio kwa WhatsApp ya Mteja'}</span>
                       </button>
                     </motion.div>
                   )}
@@ -3372,9 +3784,6 @@ export default function WakalaDashboard() {
                                     <p className="text-[11px] text-neutral-400 font-mono mt-0.5">
                                       Simu: <span className="text-white font-semibold">{c.phone}</span>
                                     </p>
-                                    <p className="text-[10px] text-emerald-400 font-mono font-bold">
-                                      Salio: TZS {c.walletBalance.toLocaleString()}
-                                    </p>
                                   </div>
                                 </div>
 
@@ -3494,34 +3903,64 @@ export default function WakalaDashboard() {
                       </div>
                     )}
 
-                    {/* TAB 3: BIOMETRIC FACE SCAN */}
+                    {/* TAB 3: CASH-IN & BIOMETRIC FACE SCAN */}
                     {posStandbyTab === 'scan' && (
-                      <div className="flex flex-col items-center justify-center text-center space-y-4 py-4">
-                        <div className="relative">
-                          <div className="w-16 h-16 rounded-2xl bg-cyan-500/10 border-2 border-cyan-400/40 text-cyan-400 flex items-center justify-center shadow-[0_0_30px_rgba(6,182,212,0.2)]">
-                            <ScanFace className="w-8 h-8 animate-pulse" />
+                      <div className="space-y-4 py-2">
+                        {/* Quick Amount-First Cash-In Card */}
+                        <div className="p-4 rounded-2xl bg-black/50 border border-emerald-500/30 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black text-emerald-300 uppercase tracking-wider">
+                              Weka Pesa (Cash-In): 1. Kiasi → 2. Sura → 3. Thibitisha → 4. PIN
+                            </span>
                           </div>
-                          <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-[#0c1322] flex items-center justify-center">
-                            <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold text-neutral-300">
+                              Hatua 1 — Wakala Weka Kiasi cha Kuweka (TZS):
+                            </label>
+                            <input
+                              type="number"
+                              value={depositAmount || ''}
+                              onChange={(e) => setDepositAmount(Number(e.target.value) || 0)}
+                              placeholder="Weka kiasi (mf. 50000)"
+                              className="w-full bg-black/70 border border-emerald-500/40 px-3.5 py-2.5 rounded-xl text-xl font-mono font-black text-emerald-400 focus:outline-none focus:border-emerald-400"
+                            />
                           </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[10000, 25000, 50000, 100000].map(amt => (
+                              <button
+                                key={amt}
+                                type="button"
+                                onClick={() => { setDepositAmount(amt); triggerHapticTap(); }}
+                                className={`py-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                  depositAmount === amt
+                                    ? 'bg-emerald-500 text-neutral-950 font-black'
+                                    : 'bg-white/5 hover:bg-white/10 text-neutral-300'
+                                }`}
+                              >
+                                {amt / 1000}k
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleStartStandbyCashInScan}
+                            disabled={isSearchingRef.current || depositAmount <= 0}
+                            className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-50 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 cursor-pointer transition-all"
+                          >
+                            <ScanFace className="w-4 h-4" />
+                            <span>Endelea: Mteja Aweke Sura (TZS {depositAmount.toLocaleString()})</span>
+                          </button>
                         </div>
 
-                        <div className="space-y-1 max-w-sm">
-                          <h4 className="text-base font-black text-white">Utambuzi wa Uso (Live Biometrics)</h4>
-                          <p className="text-xs text-neutral-400 leading-relaxed">
-                            Mteja asimame mbele ya kamera. Mfumo utatambua uso wake na kufungua akaunti yake kiotomatiki.
-                          </p>
-                        </div>
-
-                        <div className="flex flex-col sm:flex-row items-center gap-2.5 w-full max-w-sm">
+                        <div className="flex flex-col sm:flex-row items-center gap-2.5 w-full">
                           <button
                             type="button"
                             onClick={executeLiveCameraSearch}
                             disabled={isSearchingRef.current}
-                            className="w-full sm:flex-1 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-98"
+                            className="w-full sm:flex-1 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-98"
                           >
                             <RefreshCw className={`w-4 h-4 ${isSearchingRef.current ? 'animate-spin' : ''}`} />
-                            <span>{isSearchingRef.current ? 'Inachanganua...' : 'Anzisha Utambuzi Sasa'}</span>
+                            <span>{isSearchingRef.current ? 'Inachanganua...' : 'Skani Uso Pekee'}</span>
                           </button>
 
                           <button
@@ -3530,7 +3969,7 @@ export default function WakalaDashboard() {
                               setDetectionMode('test_profiles');
                               triggerFaceSearch(activeSubject);
                             }}
-                            className="w-full sm:w-auto px-4 py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer transition-colors"
+                            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer transition-colors"
                           >
                             Demo Profiles
                           </button>
@@ -3569,36 +4008,50 @@ export default function WakalaDashboard() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsNewCustomerModalOpen(true);
-                    triggerHapticTap();
-                  }}
-                  className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-neutral-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer shrink-0"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>+ Sajili Mteja Mpya kwa Uso</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPalmEnrollOpen(true);
+                      triggerHapticTap();
+                    }}
+                    className="px-3.5 py-2.5 rounded-2xl bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40 text-teal-200 font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Hand className="w-4 h-4 text-teal-300" />
+                    <span>+ Sajili Kiganja (Palm)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsNewCustomerModalOpen(true);
+                      triggerHapticTap();
+                    }}
+                    className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-neutral-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>+ Sajili Mteja Mpya kwa Uso</span>
+                  </button>
+                </div>
               </div>
 
               {/* 5 KEY PROMISES BADGES REQUIRED BY USER */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 pt-2 border-t border-white/10 text-[11px]">
                 <div className="p-2 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2">
                   <ScanFace className="w-4 h-4 text-cyan-400 shrink-0" />
-                  <span className="text-neutral-200 font-medium">AI Face Biometrics (Kuskani Uso)</span>
+                  <span className="text-neutral-200 font-medium">AI Face &amp; Palm Pay (Uso / Kiganja)</span>
                 </div>
                 <div className="p-2 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="text-neutral-200 font-medium">Hahitaji simu wala kadi (Uso unatosha)</span>
+                  <span className="text-neutral-200 font-medium">Hahitaji simu wala kadi (Uso au Kiganja)</span>
                 </div>
                 <div className="p-2 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2">
                   <Lock className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span className="text-neutral-200 font-medium">Uso wa mteja na PIN ufunguo salama</span>
+                  <span className="text-neutral-200 font-medium">Bayometriki ya mteja na PIN ufunguo salama</span>
                 </div>
                 <div className="p-2 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-purple-400 shrink-0" />
-                  <span className="text-neutral-200 font-medium">Salama 100% (Akaunti inalingana na uso)</span>
+                  <span className="text-neutral-200 font-medium">Salama 100% (Akaunti inalingana na mteja)</span>
                 </div>
                 <div className="p-2 rounded-xl bg-white/5 border border-white/5 flex items-center gap-2 col-span-2 sm:col-span-1">
                   <Receipt className="w-4 h-4 text-teal-400 shrink-0" />
@@ -3611,7 +4064,7 @@ export default function WakalaDashboard() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
               {/* LEFT: COMPACT MOBILE-FIRST CAMERA HUD */}
               <div className="lg:col-span-5 flex flex-col space-y-4">
-                <div className="relative w-full aspect-[4/3] rounded-3xl overflow-hidden border-4 border-cyan-500/40 bg-black flex items-center justify-center shadow-2xl shadow-cyan-950/60">
+                <div className={`relative w-full aspect-[4/3] rounded-3xl overflow-hidden border-4 ${biometricMode === 'palm' ? 'border-teal-400/50' : 'border-cyan-500/40'} bg-black flex items-center justify-center shadow-2xl shadow-cyan-950/60`}>
                   <video
                     ref={videoRef}
                     playsInline
@@ -3620,34 +4073,83 @@ export default function WakalaDashboard() {
                     className={`absolute inset-0 w-full h-full object-cover ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''}`}
                   />
 
-                  {/* Face Mesh Tracker */}
-                  <BiometricFaceCanvas
-                    videoRef={videoRef}
-                    onFaceTracked={handleFaceTracked}
-                    mirrored={cameraFacing === 'user'}
-                    phase={
-                      searchState === 'unregistered'
-                        ? 'unregistered'
-                        : searchState === 'customer_found'
-                        ? 'success'
-                        : searchState === 'searching_db'
-                        ? 'verifying'
-                        : 'align_center'
-                    }
-                    isUnregistered={searchState === 'unregistered'}
-                    hudMode={hudMode}
-                    faceConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
-                    lightingQuality={liveLux}
-                    distanceCm={liveDistance}
-                    headYaw={liveYaw}
-                  />
+                  {/* Face or Palm Mesh Tracker */}
+                  {biometricMode === 'palm' ? (
+                    <BiometricPalmCanvas
+                      videoRef={videoRef}
+                      onPalmTracked={handlePalmTracked}
+                      mirrored={cameraFacing === 'user'}
+                      phase={
+                        searchState === 'unregistered'
+                          ? 'unregistered'
+                          : searchState === 'customer_found'
+                          ? 'success'
+                          : searchState === 'searching_db'
+                          ? 'verifying'
+                          : 'align_center'
+                      }
+                      isUnregistered={searchState === 'unregistered'}
+                      hudMode={hudMode}
+                      palmConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
+                      lightingQuality={liveLux}
+                      distanceCm={liveDistance}
+                      showCornerStats={false}
+                    />
+                  ) : (
+                    <BiometricFaceCanvas
+                      videoRef={videoRef}
+                      onFaceTracked={handleFaceTracked}
+                      mirrored={cameraFacing === 'user'}
+                      phase={
+                        searchState === 'unregistered'
+                          ? 'unregistered'
+                          : searchState === 'customer_found'
+                          ? 'success'
+                          : searchState === 'searching_db'
+                          ? 'verifying'
+                          : 'align_center'
+                      }
+                      isUnregistered={searchState === 'unregistered'}
+                      hudMode={hudMode}
+                      faceConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
+                      lightingQuality={liveLux}
+                      distanceCm={liveDistance}
+                      headYaw={liveYaw}
+                    />
+                  )}
 
                   {/* Top Bar on Camera */}
-                  <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between pointer-events-none">
-                    <span className="px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-md border border-cyan-500/30 text-[10px] font-mono font-bold text-cyan-300 flex items-center gap-1.5 shadow-lg">
-                      <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-                      Kamera ya Wakala: {cameraFacing === 'user' ? 'Ya Mbele' : 'Ya Nyuma'}
-                    </span>
+                  <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
+                    <div className="pointer-events-auto flex items-center bg-black/75 p-0.5 rounded-full border border-white/15 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBiometricMode('face');
+                          setSearchState('idle_no_face');
+                          setMatchedCustomer(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-full font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                          biometricMode === 'face' ? 'bg-cyan-500 text-neutral-950' : 'text-neutral-300'
+                        }`}
+                      >
+                        <ScanFace className="w-3 h-3" />
+                        <span>Uso</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBiometricMode('palm');
+                          setSearchState('idle_no_face');
+                          setMatchedCustomer(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-full font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                          biometricMode === 'palm' ? 'bg-teal-400 text-neutral-950' : 'text-neutral-300'
+                        }`}
+                      >
+                        <Hand className="w-3 h-3" />
+                        <span>Kiganja (Palm)</span>
+                      </button>
+                    </div>
 
                     <button
                       type="button"
@@ -3794,7 +4296,7 @@ export default function WakalaDashboard() {
                                   <span className="text-xs font-bold truncate">{cust.name.split(' ')[0]}</span>
                                 </div>
                                 <p className="text-[9px] font-mono text-cyan-300 mt-0.5 truncate">
-                                  TZS {cust.walletBalance.toLocaleString()}
+                                  {cust.isRegistered ? '✓ FacePay Tayari' : 'Bado Uso'}
                                 </p>
                               </button>
                             );
@@ -3841,7 +4343,45 @@ export default function WakalaDashboard() {
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                    <div className="w-full max-w-md p-4 rounded-2xl bg-black/50 border border-emerald-500/30 space-y-2.5 text-left">
+                      <label className="text-[11px] font-bold text-emerald-300 block">
+                        Kuweka Pesa (Cash-In): 1. Weka Kiasi → 2. Mteja Aweke Sura
+                      </label>
+                      <input
+                        type="number"
+                        value={depositAmount || ''}
+                        onChange={(e) => setDepositAmount(Number(e.target.value) || 0)}
+                        placeholder="Weka kiasi (TZS)"
+                        className="w-full bg-black/70 border border-emerald-500/40 px-3.5 py-2.5 rounded-xl text-lg font-mono font-black text-emerald-400 focus:outline-none focus:border-emerald-400"
+                      />
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {[10000, 25000, 50000, 100000].map(amt => (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => { setDepositAmount(amt); triggerHapticTap(); }}
+                            className={`py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
+                              depositAmount === amt
+                                ? 'bg-emerald-500 text-neutral-950 font-black'
+                                : 'bg-white/5 hover:bg-white/10 text-neutral-300'
+                            }`}
+                          >
+                            {amt / 1000}k
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleStartStandbyCashInScan}
+                        disabled={depositAmount <= 0}
+                        className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-50 text-neutral-950 font-black text-xs flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <ScanFace className="w-4 h-4" />
+                        <span>Endelea: Mteja Aweke Sura (TZS {depositAmount.toLocaleString()})</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => {
@@ -3918,23 +4458,13 @@ export default function WakalaDashboard() {
                         </button>
                       </div>
 
-                      {/* BALANCE HIGHLIGHT */}
+                      {/* WAKALA FLOAT SUMMARY */}
                       <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/40 via-teal-950/30 to-[#0c1424] border border-emerald-500/30 flex items-center justify-between">
-                        <div>
-                          <span className="text-[10px] uppercase font-bold text-neutral-400 tracking-wider">
-                            Salio la Pochi ya Mteja (Hahitaji Simu wala Kadi):
-                          </span>
-                          <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-400 mt-0.5">
-                            TZS {matchedCustomer.walletBalance.toLocaleString()}
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <span className="text-[10px] uppercase font-bold text-neutral-400 tracking-wider">
-                            Float Yako ya Wakala:
-                          </span>
-                          <div className="text-base font-bold font-mono text-cyan-300 mt-0.5">
-                            TZS {floatBalance.toLocaleString()}
-                          </div>
+                        <span className="text-[10px] uppercase font-bold text-neutral-400 tracking-wider">
+                          Float Yako ya Wakala:
+                        </span>
+                        <div className="text-base font-bold font-mono text-cyan-300">
+                          TZS {floatBalance.toLocaleString()}
                         </div>
                       </div>
                     </div>
@@ -3975,12 +4505,12 @@ export default function WakalaDashboard() {
                         </button>
                       </div>
 
-                      {/* SUB-PANEL 1: KUWEKA PESA (CASH-IN) */}
+                      {/* SUB-PANEL 1: KUWEKA PESA (CASH-IN: KIASI -> SURA -> THIBITISHA -> PIN) */}
                       {activeService === 'deposit' && (
                         <div className="space-y-3.5">
                           <div>
                             <label className="text-xs font-bold text-neutral-300 block mb-1">
-                              Chagua au Andika Kiasi cha Kuweka (TZS):
+                              1. Chagua au Andika Kiasi cha Kuweka (TZS):
                             </label>
                             <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 mb-2">
                               {[5000, 10000, 20000, 50000, 100000].map(amt => (
@@ -4011,6 +4541,36 @@ export default function WakalaDashboard() {
                             />
                           </div>
 
+                          {/* STEP 3 CONFIRMATION CARD */}
+                          <div className="p-3.5 rounded-2xl bg-cyan-950/30 border border-cyan-500/30 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[10px] font-bold uppercase text-cyan-300">
+                                  {cashInIdentityConfirmed ? '✓ Mteja Amethibitisha Ni Yeye' : '3. Mteja Athibitishe Ni Yeye'}
+                                </p>
+                                <p className="text-xs font-black text-white truncate">{matchedCustomer.name}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleRejectCashInIdentity}
+                                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[10px] font-bold text-neutral-200 cursor-pointer shrink-0"
+                              >
+                                Siye / Skani Tena
+                              </button>
+                            </div>
+                            {!cashInIdentityConfirmed && (
+                              <button
+                                type="button"
+                                onClick={handleConfirmCashInIdentity}
+                                disabled={depositAmount <= 0}
+                                className="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>Ndiyo, Ni Mimi — Weka PIN</span>
+                              </button>
+                            )}
+                          </div>
+
                           <div className="p-3 rounded-xl bg-black/40 border border-white/5 flex items-center justify-between text-xs font-mono">
                             <span className="text-neutral-400">Kamisheni ya Wakala (1.2%):</span>
                             <span className="text-emerald-400 font-bold">
@@ -4024,11 +4584,11 @@ export default function WakalaDashboard() {
                             onClick={handleExecuteDeposit}
                             className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 disabled:opacity-40 text-neutral-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 active:scale-[0.99] transition-all cursor-pointer"
                           >
-                            <ArrowDownLeft className="w-5 h-5 stroke-[2.5]" />
+                            <KeyRound className="w-5 h-5 stroke-[2.5]" />
                             <span>
                               {isProcessingAction
                                 ? 'Inaweka Pesa Kwenye Akaunti...'
-                                : `Weka TZS ${depositAmount.toLocaleString()} Kwenye Pochi ya ${matchedCustomer.name.split(' ')[0]}`}
+                                : `Thibitisha & Weka PIN (TZS ${depositAmount.toLocaleString()})`}
                             </span>
                           </button>
                         </div>
@@ -4245,7 +4805,71 @@ export default function WakalaDashboard() {
         )}
       </AnimatePresence>
 
-      {/* CUSTOMER PIN VERIFICATION MODAL FOR DUAL SECURITY CASH-OUT */}
+      {/* CASH-IN IDENTITY CONFIRMATION MODAL (Mteja athibitishe kama ndiye yeye kabla ya kuweka PIN) */}
+      <AnimatePresence>
+        {isCashInConfirmModalOpen && matchedCustomer && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.94 }}
+              className="bg-[#0d1627] border-2 border-cyan-500/50 rounded-3xl max-w-sm w-full p-5 text-white space-y-4 shadow-2xl shadow-cyan-950/60"
+            >
+              <div className="text-center space-y-1">
+                <span className="px-3 py-1 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-mono font-bold uppercase">
+                  Hatua ya 3 · Thibitisha Utambulisho
+                </span>
+                <h3 className="text-base font-black text-white pt-1">
+                  Je, Huyu Ndiye Wewe?
+                </h3>
+                <p className="text-xs text-neutral-400">
+                  Mteja athibitishe kama akaunti hii ni yake kabla ya kuweka PIN.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-black/50 border border-white/10 flex flex-col items-center text-center space-y-2">
+                <img
+                  src={matchedCustomer.avatar}
+                  alt={matchedCustomer.name}
+                  className="w-20 h-20 rounded-2xl object-cover border-2 border-emerald-400 shadow-lg"
+                />
+                <div>
+                  <p className="text-base font-black text-white">{matchedCustomer.name}</p>
+                  <p className="text-xs font-mono text-cyan-300">{matchedCustomer.phone}</p>
+                </div>
+                <div className="w-full pt-2 border-t border-white/10">
+                  <span className="text-[10px] uppercase font-bold text-neutral-400 block">
+                    Kiasi Kinachowekwa (Cash-In)
+                  </span>
+                  <span className="text-xl font-black font-mono text-emerald-400">
+                    TZS {depositAmount.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={handleConfirmCashInIdentity}
+                  className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-neutral-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Ndiyo, Ni Mimi — Weka PIN Sasa</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRejectCashInIdentity}
+                  className="w-full py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 text-neutral-200 font-bold text-xs cursor-pointer"
+                >
+                  Siye / Skani Sura Tena
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* CUSTOMER PIN VERIFICATION MODAL FOR DUAL SECURITY CASH-IN & CASH-OUT */}
       <AnimatePresence>
         {isPinModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
@@ -4253,25 +4877,41 @@ export default function WakalaDashboard() {
               initial={{ opacity: 0, scale: 0.94 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.94 }}
-              className="bg-[#0d1627] border-2 border-amber-500/40 rounded-3xl max-w-sm w-full p-5 text-white space-y-4 shadow-2xl shadow-amber-950/50"
+              className={`bg-[#0d1627] border-2 rounded-3xl max-w-sm w-full p-5 text-white space-y-4 shadow-2xl ${
+                pinModalMode === 'deposit'
+                  ? 'border-emerald-500/40 shadow-emerald-950/50'
+                  : 'border-amber-500/40 shadow-amber-950/50'
+              }`}
             >
               <div className="text-center space-y-1">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-500/30 text-amber-400 mx-auto flex items-center justify-center shadow-lg">
+                <div className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center shadow-lg border ${
+                  pinModalMode === 'deposit'
+                    ? 'bg-emerald-500/20 border-emerald-500/30 text-emerald-400'
+                    : 'bg-amber-500/20 border-amber-500/30 text-amber-400'
+                }`}>
                   <KeyRound className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-black text-white">Idhinisha Kutoa Fedha Taslimu</h3>
+                <h3 className="text-base font-black text-white">
+                  {pinModalMode === 'deposit'
+                    ? 'Idhinisha Kuweka Pesa (Cash-In)'
+                    : 'Idhinisha Kutoa Fedha Taslimu'}
+                </h3>
                 <p className="text-xs text-neutral-400">
-                  Uso wa mteja umethibitishwa 100%. Mteja aingize PIN ya siri.
+                  {pinModalMode === 'deposit'
+                    ? 'Sura na utambulisho vimethibitishwa. Mteja aingize PIN ya siri kukamilisha kuweka pesa.'
+                    : 'Uso wa mteja umethibitishwa 100%. Mteja aingize PIN ya siri.'}
                 </p>
               </div>
 
               {/* AMOUNT & CUSTOMER INFO */}
               <div className="p-3.5 rounded-2xl bg-black/50 border border-white/10 text-center space-y-1">
                 <span className="text-[10px] uppercase font-bold text-neutral-400 block tracking-wider">
-                  Kiasi cha Kutoa Taslimu
+                  {pinModalMode === 'deposit' ? 'Kiasi cha Kuweka (Cash-In)' : 'Kiasi cha Kutoa Taslimu'}
                 </span>
-                <span className="text-2xl font-black font-mono text-amber-400">
-                  TZS {pinPendingWithdraw?.toLocaleString()}
+                <span className={`text-2xl font-black font-mono ${
+                  pinModalMode === 'deposit' ? 'text-emerald-400' : 'text-amber-400'
+                }`}>
+                  TZS {pinPendingAmount?.toLocaleString()}
                 </span>
                 <div className="flex items-center justify-center gap-1.5 pt-1 text-xs text-neutral-300">
                   <img src={matchedCustomer?.avatar} alt="" className="w-4 h-4 rounded-full object-cover" />
@@ -4290,7 +4930,9 @@ export default function WakalaDashboard() {
                       key={idx}
                       className={`w-11 h-12 rounded-2xl border flex items-center justify-center text-xl font-bold font-mono transition-all ${
                         enteredPin.length > idx
-                          ? 'border-amber-400 bg-amber-500/20 text-amber-300 shadow-md shadow-amber-500/20'
+                          ? pinModalMode === 'deposit'
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300 shadow-md shadow-emerald-500/20'
+                            : 'border-amber-400 bg-amber-500/20 text-amber-300 shadow-md shadow-amber-500/20'
                           : 'border-white/20 bg-black/40 text-neutral-600'
                       }`}
                     >
@@ -4351,15 +4993,19 @@ export default function WakalaDashboard() {
                 </button>
               </div>
 
-              {/* DEMO SHORTCUT BUTTON (Only shown for default demo PIN 1234) */}
-              {(!matchedCustomer?.pin || matchedCustomer.pin === '1234') && (
+              {/* DEMO SHORTCUT BUTTON (Only shown for simulated demo profiles) */}
+              {matchedCustomer?.source === 'demo' && (
                 <button
                   type="button"
                   onClick={() => {
                     setEnteredPin('1234');
                     triggerHapticTap();
                   }}
-                  className="w-full py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-[11px] font-mono font-bold border border-amber-500/20 transition-colors cursor-pointer"
+                  className={`w-full py-1.5 rounded-xl text-[11px] font-mono font-bold border transition-colors cursor-pointer ${
+                    pinModalMode === 'deposit'
+                      ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/20'
+                      : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/20'
+                  }`}
                 >
                   Tumia PIN ya Mfano (1234)
                 </button>
@@ -4381,11 +5027,15 @@ export default function WakalaDashboard() {
                 <button
                   type="button"
                   disabled={enteredPin.length < 4}
-                  onClick={handleConfirmPinWithdrawal}
-                  className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-400 hover:from-amber-400 hover:to-orange-300 disabled:opacity-40 text-neutral-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-amber-500/20 cursor-pointer"
+                  onClick={handleConfirmPinAction}
+                  className={`flex-1 py-3 rounded-2xl disabled:opacity-40 text-neutral-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer ${
+                    pinModalMode === 'deposit'
+                      ? 'bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 shadow-emerald-500/20'
+                      : 'bg-gradient-to-r from-amber-500 to-orange-400 hover:from-amber-400 hover:to-orange-300 shadow-amber-500/20'
+                  }`}
                 >
                   <Lock className="w-3.5 h-3.5 stroke-[2.5]" />
-                  <span>Toa Pesa Sasa</span>
+                  <span>{pinModalMode === 'deposit' ? 'Weka Pesa Sasa' : 'Toa Pesa Sasa'}</span>
                 </button>
               </div>
             </motion.div>
@@ -4570,7 +5220,7 @@ export default function WakalaDashboard() {
 
                   <div>
                     <label className="text-xs font-bold text-neutral-300 block mb-1">
-                      Salio la Kuanzia (TZS):
+                      Weka Pesa ya Kuanzia (Hiari - TZS):
                     </label>
                     <input
                       type="number"
@@ -4717,6 +5367,53 @@ export default function WakalaDashboard() {
         initialPhone={activeSubject?.hasAccountButNoFace ? activeSubject.phone : ''}
         uid={activeSubject?.hasAccountButNoFace ? activeSubject.uid : undefined}
         setAsCurrentDeviceProfile={false}
+      />
+
+      {/* PALM REGISTRATION MODAL FOR WAKALA & POS WALK-INS */}
+      <PalmRegistrationModal
+        isOpen={isPalmEnrollOpen}
+        onClose={() => setIsPalmEnrollOpen(false)}
+        initialName={activeSubject?.name && activeSubject.source !== 'demo' ? activeSubject.name : ''}
+        initialPhone={activeSubject?.phone && activeSubject.source !== 'demo' ? activeSubject.phone : ''}
+        uid={activeSubject?.uid}
+        setAsCurrentDeviceProfile={false}
+        onSuccess={(regData) => {
+          setIsPalmEnrollOpen(false);
+          const savedCust = regData.customer;
+          if (savedCust) {
+            const verCust: SimulatedCustomer = {
+              id: savedCust.id,
+              uid: savedCust.uid,
+              name: savedCust.name,
+              phone: savedCust.phone,
+              normalizedPhone: savedCust.normalizedPhone,
+              faceEmbeddingId: savedCust.faceEmbeddingId,
+              faceDescriptor: savedCust.faceDescriptor,
+              faceTemplates: savedCust.faceTemplates,
+              hasFaceEnrolled: savedCust.hasFaceEnrolled,
+              hasPalmEnrolled: true,
+              palmEmbeddingId: savedCust.palmEmbeddingId,
+              palmDescriptor: savedCust.palmDescriptor,
+              palmTemplates: savedCust.palmTemplates,
+              palmPhotoUrl: savedCust.palmPhotoUrl,
+              palmHandedness: savedCust.palmHandedness,
+              avatar: savedCust.photoUrl || regData.palmPhotoUrl || '',
+              isRegistered: Boolean(savedCust.isRegistered),
+              hasPinSet: Boolean(savedCust.hasPinSet),
+              nidaNumber: savedCust.nidaNumber,
+              dailyLimit: savedCust.dailyLimit,
+              matchConfidence: 99.0,
+              source: 'firestore',
+            };
+            setCustomers((prev) => [verCust, ...prev.filter((c) => c.normalizedPhone !== verCust.normalizedPhone)]);
+            setActiveSubject(verCust);
+            setMatchedCustomer(verCust);
+            setSearchState('customer_found');
+            setIsCustomerConfirmed(true);
+            setCashInIdentityConfirmed(false);
+          }
+          toast.success(`Palm Pay imesajiliwa: ${regData.name}`);
+        }}
       />
 
       {/* MOBILE BOTTOM FLOATING DOCK (STICKY PHONE NAVIGATION) */}

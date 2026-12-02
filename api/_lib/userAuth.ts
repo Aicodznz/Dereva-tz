@@ -227,3 +227,143 @@ export function maskWalletId(walletId?: string | null): string {
   if (clean.length <= 5) return `${clean.slice(0, 2)}***`;
   return `${clean.slice(0, 2)}***${clean.slice(-4)}`;
 }
+
+const DEFAULT_PRIMARY_ADMIN_EMAIL = 'aicodtznation@gmail.com';
+
+export function normalizeTz9Digits(raw?: string | null): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 9) return '';
+  return digits.slice(-9);
+}
+
+function getWhatsAppWalletTokenSecret(): string {
+  const fromEnv = String(
+    process.env.PAPOPAY_WA_TOKEN_SECRET ||
+      process.env.SESSION_SECRET ||
+      process.env.META_APP_SECRET ||
+      process.env.WHATSAPP_VERIFY_TOKEN ||
+      process.env.DALIPAY_WEBHOOK_SECRET ||
+      ''
+  ).trim();
+  if (fromEnv) return fromEnv;
+  const apiKey = readFirebaseApiKey();
+  return crypto
+    .createHash('sha256')
+    .update(`papopay-wa-wallet-secret:${apiKey || 'local-dev'}`)
+    .digest('hex');
+}
+
+export function signWhatsAppWalletToken(phone: string, ttlMs = 24 * 60 * 60 * 1000): string {
+  const norm9 = normalizeTz9Digits(phone);
+  if (!norm9) return '';
+  const exp = Date.now() + Math.max(60_000, ttlMs);
+  const payload = `${norm9}.${exp}`;
+  const sig = crypto
+    .createHmac('sha256', getWhatsAppWalletTokenSecret())
+    .update(payload)
+    .digest('hex')
+    .slice(0, 32);
+  return `${payload}.${sig}`;
+}
+
+export function verifyWhatsAppWalletToken(token: string | undefined | null, phone: string | undefined | null): boolean {
+  const cleanToken = String(token || '').trim();
+  const target9 = normalizeTz9Digits(phone);
+  if (!cleanToken || !target9) return false;
+  const parts = cleanToken.split('.');
+  if (parts.length !== 3) return false;
+  const [tokPhone9, expStr, sigHex] = parts;
+  if (tokPhone9 !== target9) return false;
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || Date.now() > exp) return false;
+  const expected = crypto
+    .createHmac('sha256', getWhatsAppWalletTokenSecret())
+    .update(`${tokPhone9}.${expStr}`)
+    .digest('hex')
+    .slice(0, 32);
+  const a = Buffer.from(sigHex, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export async function authorizeWalletOwnerOrAdmin(
+  authHeader: string | string[] | undefined,
+  dbAdmin: any,
+  target: { uid?: string; phone?: string; waToken?: string }
+): Promise<
+  | { ok: true; via: 'bearer' | 'admin' | 'wa_token'; callerUid?: string }
+  | { ok: false; status: number; error: string }
+> {
+  const targetUid = String(target.uid || '').trim();
+  const targetPhone9 = normalizeTz9Digits(target.phone);
+
+  // 1. Signed WhatsApp Wallet Token bound to the exact phone number
+  if (target.waToken && targetPhone9 && verifyWhatsAppWalletToken(target.waToken, targetPhone9)) {
+    return { ok: true, via: 'wa_token' };
+  }
+
+  // 2. Firebase Bearer Token (Account Owner OR Admin)
+  const rawHeader = Array.isArray(authHeader) ? authHeader[0] : String(authHeader || '');
+  if (!/^Bearer\s+.+$/i.test(rawHeader)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Kwa faragha ya mteja, salio linapatikana kwa mmiliki mwenyewe kupitia akaunti yake ya PapoPay au WhatsApp.',
+    };
+  }
+
+  const authRes = await verifyUserBearerToken(rawHeader);
+  if ('error' in authRes) {
+    return { ok: false, status: authRes.status, error: authRes.error };
+  }
+
+  const caller = authRes.user;
+  if (targetUid && caller.uid === targetUid) {
+    return { ok: true, via: 'bearer', callerUid: caller.uid };
+  }
+
+  const tokenPhone9 = normalizeTz9Digits(caller.phoneNumber);
+  if (targetPhone9 && tokenPhone9 && tokenPhone9 === targetPhone9) {
+    return { ok: true, via: 'bearer', callerUid: caller.uid };
+  }
+
+  if (dbAdmin) {
+    try {
+      const callerSnap = await dbAdmin.collection('users').doc(caller.uid).get().catch(() => null);
+      const callerData = callerSnap?.exists ? callerSnap.data() || {} : null;
+
+      // Check ownership against caller's profile phones
+      if (targetPhone9 && callerData) {
+        const callerPhones = [
+          callerData.phone,
+          callerData.phoneNumber,
+          callerData.normalizedPhone,
+        ]
+          .map((p) => normalizeTz9Digits(String(p || '')))
+          .filter(Boolean);
+        if (callerPhones.includes(targetPhone9)) {
+          return { ok: true, via: 'bearer', callerUid: caller.uid };
+        }
+      }
+
+      // Check Admin privilege
+      const isPrimaryAdmin = String(caller.email || '').toLowerCase() === DEFAULT_PRIMARY_ADMIN_EMAIL;
+      if (isPrimaryAdmin || String(callerData?.role || '').toLowerCase() === 'admin') {
+        return { ok: true, via: 'admin', callerUid: caller.uid };
+      }
+      const adminSnap = await dbAdmin.collection('admins').doc(caller.uid).get().catch(() => null);
+      if (adminSnap?.exists) {
+        return { ok: true, via: 'admin', callerUid: caller.uid };
+      }
+    } catch {}
+  } else if (String(caller.email || '').toLowerCase() === DEFAULT_PRIMARY_ADMIN_EMAIL) {
+    return { ok: true, via: 'admin', callerUid: caller.uid };
+  }
+
+  return {
+    ok: false,
+    status: 403,
+    error: 'Huruhusiwi kuona salio au miamala ya mteja mwingine.',
+  };
+}
+

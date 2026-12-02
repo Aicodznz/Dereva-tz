@@ -7,7 +7,6 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where
 } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -22,6 +21,14 @@ import {
   FaceQualityMetrics,
   FaceTemplateEntry
 } from './faceBiometrics';
+import {
+  extractPalmBiometrics,
+  matchPalmDescriptor,
+  PALM_DESCRIPTOR_LENGTH,
+  PalmMatchResult,
+  PalmQualityMetrics,
+  PalmTemplateEntry
+} from './palmBiometrics';
 
 export interface BiometricEnrollmentMeta {
   qualityScore: number;
@@ -36,16 +43,23 @@ export interface RegisteredFaceCustomer {
   name: string;
   phone: string;
   normalizedPhone: string;
-  walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
   faceTemplates?: FaceTemplateEntry[];
+  hasFaceEnrolled?: boolean;
+  hasPalmEnrolled?: boolean;
+  palmEmbeddingId?: string;
+  palmDescriptor?: number[];
+  palmTemplates?: PalmTemplateEntry[];
+  palmPhotoUrl?: string;
+  palmHandedness?: 'Left' | 'Right' | 'Any';
+  palmRegisteredAt?: string;
   biometricProfile?: BiometricEnrollmentMeta;
   photoUrl: string;
   isRegistered: boolean;
   hasAccountButNoFace?: boolean;
+  hasPinSet?: boolean;
   nidaNumber?: string;
-  pin?: string;
   dailyLimit?: number;
   enrolledAt?: string;
   source?: 'firestore' | 'local' | 'demo';
@@ -63,7 +77,22 @@ export interface SaveFaceCustomerInput {
   dailyLimit?: number;
   nidaNumber?: string;
   pin?: string;
-  walletBalance?: number;
+  setAsCurrentDeviceProfile?: boolean;
+}
+
+export interface SavePalmCustomerInput {
+  uid?: string;
+  name: string;
+  phone: string;
+  palmEmbeddingId: string;
+  palmPhotoUrl?: string;
+  palmDescriptor: number[];
+  palmTemplates?: PalmTemplateEntry[];
+  palmHandedness?: 'Left' | 'Right' | 'Any';
+  biometricProfile?: BiometricEnrollmentMeta;
+  dailyLimit?: number;
+  nidaNumber?: string;
+  pin?: string;
   setAsCurrentDeviceProfile?: boolean;
 }
 
@@ -73,7 +102,6 @@ const LOCAL_PRIMARY_FACE_KEY = 'papopay_registered_face';
 const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80';
 
 let cachedCustomersPool: RegisteredFaceCustomer[] = [];
-let lastPoolFetchMs = 0;
 let lastLocalSyncSignature = '';
 const inTabListeners = new Set<(customers: RegisteredFaceCustomer[]) => void>();
 
@@ -115,6 +143,26 @@ function sanitizeTemplates(raw: any): FaceTemplateEntry[] | undefined {
       descriptor: t.descriptor.map((v: any) => Number(v) || 0)
     }));
   return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizePalmTemplates(raw: any): PalmTemplateEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = raw
+    .filter((t) => t && typeof t === 'object' && Array.isArray(t.descriptor) && t.descriptor.length === PALM_DESCRIPTOR_LENGTH)
+    .map((t) => ({
+      label: String(t.label || 'open_palm'),
+      descriptor: t.descriptor.map((v: any) => Number(v) || 0),
+      ...(t.handedness === 'Left' || t.handedness === 'Right' || t.handedness === 'Any'
+        ? { handedness: t.handedness as 'Left' | 'Right' | 'Any' }
+        : {})
+    }));
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function scrubPrivateCustomerKeys(obj: any): any {
+  if (!obj || typeof obj !== 'object') return obj;
+  const { walletBalance: _wb, balanceAfter: _ba, pin: _pin, walletPin: _wp, walletPinHash: _wph, walletPinSalt: _wps, adminOnlyWalletBalance: _awb, ...rest } = obj;
+  return rest;
 }
 
 const failedHydrationRetryAt = new Map<string, number>();
@@ -215,11 +263,11 @@ export async function hydrateMissingDescriptors(
       const mergedMap = new Map<string, any>();
       existingLocal.forEach((item: any) => {
         const key = normalizeTzPhone(item.phone || item.normalizedPhone) || item.uid || item.id;
-        if (key) mergedMap.set(key, item);
+        if (key) mergedMap.set(key, scrubPrivateCustomerKeys(item));
       });
       newlyHydrated.forEach((h) => {
         const key = h.normalizedPhone || h.id;
-        const prev = mergedMap.get(key) || {};
+        const prev = scrubPrivateCustomerKeys(mergedMap.get(key) || {});
         mergedMap.set(key, {
           ...prev,
           id: h.id,
@@ -231,8 +279,7 @@ export async function hydrateMissingDescriptors(
           embeddingId: h.faceEmbeddingId,
           faceDescriptor: h.faceDescriptor,
           faceTemplates: h.faceTemplates,
-          photoUrl: h.photoUrl,
-          walletBalance: h.walletBalance
+          photoUrl: h.photoUrl
         });
       });
       localStorage.setItem(LOCAL_FACES_KEY, JSON.stringify(Array.from(mergedMap.values())));
@@ -253,8 +300,7 @@ export async function hydrateMissingDescriptors(
               phone: h.phone,
               embeddingId: h.faceEmbeddingId,
               faceDescriptor: h.faceDescriptor,
-              faceTemplates: h.faceTemplates,
-              walletBalance: h.walletBalance
+              faceTemplates: h.faceTemplates
             })
           })
         )
@@ -275,8 +321,11 @@ export function readLocalRegisteredCustomers(): RegisteredFaceCustomer[] {
     if (!key) return;
 
     const isEnrolled = Boolean(raw.isEnrolled ?? raw.hasFaceEnrolled ?? raw.isRegistered);
+    const hasPalm = Boolean(raw.hasPalmEnrolled);
     const hasDesc = Array.isArray(raw.faceDescriptor) && raw.faceDescriptor.length === 128;
+    const hasPalmDesc = Array.isArray(raw.palmDescriptor) && raw.palmDescriptor.length === PALM_DESCRIPTOR_LENGTH;
     const templates = sanitizeTemplates(raw.faceTemplates);
+    const palmTmpls = sanitizePalmTemplates(raw.palmTemplates);
     const prev = map.get(key);
 
     const candidate: RegisteredFaceCustomer = {
@@ -285,22 +334,35 @@ export function readLocalRegisteredCustomers(): RegisteredFaceCustomer[] {
       name: raw.name || raw.fullName || raw.displayName || 'Mteja wa PapoPay',
       phone: raw.phone || raw.phoneNumber || norm,
       normalizedPhone: norm,
-      walletBalance: typeof raw.walletBalance === 'number' ? raw.walletBalance : prev?.walletBalance ?? 0,
       faceEmbeddingId: isEnrolled ? (raw.embeddingId || raw.faceEmbeddingId || `EMB-TZ-${key.slice(-4)}`) : 'NOT_ENROLLED',
       faceDescriptor: hasDesc ? raw.faceDescriptor : prev?.faceDescriptor,
       faceTemplates: templates || prev?.faceTemplates,
+      hasFaceEnrolled: isEnrolled || prev?.hasFaceEnrolled,
+      hasPalmEnrolled: hasPalm || hasPalmDesc || prev?.hasPalmEnrolled,
+      palmEmbeddingId: raw.palmEmbeddingId || prev?.palmEmbeddingId,
+      palmDescriptor: hasPalmDesc ? raw.palmDescriptor : prev?.palmDescriptor,
+      palmTemplates: palmTmpls || prev?.palmTemplates,
+      palmPhotoUrl: raw.palmPhotoUrl || prev?.palmPhotoUrl,
+      palmHandedness: raw.palmHandedness || prev?.palmHandedness,
+      palmRegisteredAt: raw.palmRegisteredAt || prev?.palmRegisteredAt,
       biometricProfile: raw.biometricProfile || prev?.biometricProfile,
-      photoUrl: raw.photoUrl || raw.facePhotoUrl || prev?.photoUrl || DEFAULT_AVATAR,
-      isRegistered: isEnrolled,
-      hasAccountButNoFace: !isEnrolled,
+      photoUrl: raw.photoUrl || raw.facePhotoUrl || raw.palmPhotoUrl || prev?.photoUrl || DEFAULT_AVATAR,
+      isRegistered: isEnrolled || Boolean(prev?.isRegistered),
+      hasAccountButNoFace: !(isEnrolled || prev?.isRegistered),
+      hasPinSet: Boolean(raw.hasPinSet || prev?.hasPinSet),
       nidaNumber: raw.nidaNumber || prev?.nidaNumber,
-      pin: raw.pin || prev?.pin,
       dailyLimit: raw.dailyLimit || raw.faceDailyLimit || prev?.dailyLimit || 500000,
-      enrolledAt: raw.enrolledAt || raw.faceRegisteredAt || prev?.enrolledAt,
+      enrolledAt: raw.enrolledAt || raw.faceRegisteredAt || raw.palmRegisteredAt || prev?.enrolledAt,
       source: fallbackSource
     };
 
-    if (!prev || (candidate.faceDescriptor && !prev.faceDescriptor) || (candidate.isRegistered && !prev.isRegistered)) {
+    if (
+      !prev ||
+      (candidate.faceDescriptor && !prev.faceDescriptor) ||
+      (candidate.palmDescriptor && !prev.palmDescriptor) ||
+      (candidate.hasPalmEnrolled && !prev.hasPalmEnrolled) ||
+      (candidate.isRegistered && !prev.isRegistered)
+    ) {
       map.set(key, candidate);
     }
   };
@@ -330,7 +392,7 @@ async function fetchServerFaceCustomers(): Promise<RegisteredFaceCustomer[]> {
     const data = await res.json();
     if (!data?.ok || !Array.isArray(data.customers)) return [];
     return data.customers.map((c: any) => ({
-      ...c,
+      ...scrubPrivateCustomerKeys(c),
       source: 'firestore' as const
     }));
   } catch {
@@ -343,7 +405,7 @@ async function backfillUnsyncedLocalCustomers(
   remoteCustomers: RegisteredFaceCustomer[]
 ): Promise<RegisteredFaceCustomer[] | null> {
   const realLocal = localCustomers.filter(
-    (c) => c.isRegistered && c.id && !c.id.startsWith('cust_') && (c.normalizedPhone || c.uid)
+    (c) => (c.isRegistered || c.hasPalmEnrolled) && c.id && !c.id.startsWith('cust_') && (c.normalizedPhone || c.uid)
   );
   if (realLocal.length === 0) return null;
 
@@ -355,14 +417,26 @@ async function backfillUnsyncedLocalCustomers(
 
   const missingOrIncomplete = realLocal.filter((loc) => {
     const match = (loc.normalizedPhone && remoteByPhone.get(loc.normalizedPhone)) || remoteByPhone.get(loc.id);
-    if (!match || !match.isRegistered) return true;
-    const hasLocalDesc = Array.isArray(loc.faceDescriptor) && loc.faceDescriptor.length === 128;
-    const hasRemoteDesc = Array.isArray(match.faceDescriptor) && match.faceDescriptor.length === 128;
-    return hasLocalDesc && !hasRemoteDesc;
+    if (!match) return true;
+    const faceNeedsSync =
+      loc.isRegistered &&
+      (!match.isRegistered ||
+        (Array.isArray(loc.faceDescriptor) &&
+          loc.faceDescriptor.length === 128 &&
+          (!match.faceDescriptor || match.faceDescriptor.length !== 128)));
+    const palmNeedsSync =
+      loc.hasPalmEnrolled &&
+      (!match.hasPalmEnrolled ||
+        (Array.isArray(loc.palmDescriptor) &&
+          loc.palmDescriptor.length === PALM_DESCRIPTOR_LENGTH &&
+          (!match.palmDescriptor || match.palmDescriptor.length !== PALM_DESCRIPTOR_LENGTH)));
+    return Boolean(faceNeedsSync || palmNeedsSync);
   });
 
   if (missingOrIncomplete.length === 0) return null;
-  const sig = missingOrIncomplete.map((m) => `${m.normalizedPhone || m.id}:${Boolean(m.faceDescriptor)}`).join('|');
+  const sig = missingOrIncomplete
+    .map((m) => `${m.normalizedPhone || m.id}:${Boolean(m.faceDescriptor)}:${Boolean(m.palmDescriptor)}`)
+    .join('|');
   if (sig === lastLocalSyncSignature) return null;
   lastLocalSyncSignature = sig;
 
@@ -370,12 +444,12 @@ async function backfillUnsyncedLocalCustomers(
     const res = await fetch('/api/wakala/face-sync-local', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ records: missingOrIncomplete })
+      body: JSON.stringify({ records: missingOrIncomplete.map(scrubPrivateCustomerKeys) })
     });
     if (!res.ok) return null;
     const json = await res.json();
     if (json?.ok && Array.isArray(json.customers)) {
-      return json.customers.map((c: any) => ({ ...c, source: 'firestore' as const }));
+      return json.customers.map((c: any) => ({ ...scrubPrivateCustomerKeys(c), source: 'firestore' as const }));
     }
   } catch {}
   return null;
@@ -383,45 +457,55 @@ async function backfillUnsyncedLocalCustomers(
 
 /**
  * Load all face-registered & account-holding customers from Server Admin API + Firestore `users` merged with localStorage.
+ * NEVER exposes walletBalance or PIN to Wakala / POS / Kiosk callers.
  */
 export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCustomer[]> {
   const byKey = new Map<string, RegisteredFaceCustomer>();
 
   const put = (cust: RegisteredFaceCustomer) => {
-    const key = cust.normalizedPhone || cust.uid || cust.id;
+    const clean = scrubPrivateCustomerKeys(cust) as RegisteredFaceCustomer;
+    const key = clean.normalizedPhone || clean.uid || clean.id;
     if (!key) return;
     const prev = byKey.get(key);
     if (!prev) {
-      byKey.set(key, cust);
+      byKey.set(key, clean);
       return;
     }
     byKey.set(key, {
       ...prev,
-      ...cust,
+      ...clean,
       name:
-        cust.name && cust.name !== 'Mteja wa PapoPay'
-          ? cust.name
+        clean.name && clean.name !== 'Mteja wa PapoPay'
+          ? clean.name
           : prev.name,
       faceDescriptor:
-        Array.isArray(cust.faceDescriptor) && cust.faceDescriptor.length === 128
-          ? cust.faceDescriptor
+        Array.isArray(clean.faceDescriptor) && clean.faceDescriptor.length === 128
+          ? clean.faceDescriptor
           : prev.faceDescriptor,
       faceTemplates:
-        Array.isArray(cust.faceTemplates) && cust.faceTemplates.length > 0
-          ? cust.faceTemplates
+        Array.isArray(clean.faceTemplates) && clean.faceTemplates.length > 0
+          ? clean.faceTemplates
           : prev.faceTemplates,
-      biometricProfile: cust.biometricProfile || prev.biometricProfile,
-      photoUrl: cust.photoUrl && cust.photoUrl !== DEFAULT_AVATAR ? cust.photoUrl : prev.photoUrl,
-      pin: cust.pin || prev.pin,
-      walletBalance:
-        cust.source === 'firestore'
-          ? cust.walletBalance
-          : prev.source === 'firestore'
-          ? prev.walletBalance
-          : Math.max(prev.walletBalance, cust.walletBalance),
-      source: cust.source === 'firestore' || prev.source === 'firestore' ? 'firestore' : cust.source,
-      isRegistered: cust.isRegistered || prev.isRegistered,
-      hasAccountButNoFace: !(cust.isRegistered || prev.isRegistered)
+      hasFaceEnrolled: Boolean(clean.hasFaceEnrolled || clean.isRegistered || prev.hasFaceEnrolled || prev.isRegistered),
+      hasPalmEnrolled: Boolean(clean.hasPalmEnrolled || prev.hasPalmEnrolled),
+      palmEmbeddingId: clean.palmEmbeddingId || prev.palmEmbeddingId,
+      palmDescriptor:
+        Array.isArray(clean.palmDescriptor) && clean.palmDescriptor.length === PALM_DESCRIPTOR_LENGTH
+          ? clean.palmDescriptor
+          : prev.palmDescriptor,
+      palmTemplates:
+        Array.isArray(clean.palmTemplates) && clean.palmTemplates.length > 0
+          ? clean.palmTemplates
+          : prev.palmTemplates,
+      palmPhotoUrl: clean.palmPhotoUrl || prev.palmPhotoUrl,
+      palmHandedness: clean.palmHandedness || prev.palmHandedness,
+      palmRegisteredAt: clean.palmRegisteredAt || prev.palmRegisteredAt,
+      biometricProfile: clean.biometricProfile || prev.biometricProfile,
+      photoUrl: clean.photoUrl && clean.photoUrl !== DEFAULT_AVATAR ? clean.photoUrl : prev.photoUrl,
+      hasPinSet: Boolean(clean.hasPinSet || prev.hasPinSet),
+      source: clean.source === 'firestore' || prev.source === 'firestore' ? 'firestore' : clean.source,
+      isRegistered: clean.isRegistered || prev.isRegistered,
+      hasAccountButNoFace: !(clean.isRegistered || prev.isRegistered)
     });
   };
 
@@ -437,45 +521,67 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
       ? withTimeout(
           Promise.all([
             getDocs(query(collection(db, 'users'), where('hasFaceEnrolled', '==', true), limit(200))).catch(() => null),
+            getDocs(query(collection(db, 'users'), where('hasPalmEnrolled', '==', true), limit(200))).catch(() => null),
             getDocs(query(collection(db, 'users'), where('role', '==', 'customer'), limit(120))).catch(() => null)
           ]),
           2200,
-          [null, null]
+          [null, null, null]
         )
-      : Promise.resolve([null, null] as [any, any]);
+      : Promise.resolve([null, null, null] as [any, any, any]);
 
-    const [serverCustomers, [snap, custSnap]] = await Promise.all([serverPromise, clientFirestorePromise]);
+    const [serverCustomers, [snap, palmSnap, custSnap]] = await Promise.all([serverPromise, clientFirestorePromise]);
 
     for (const sc of serverCustomers) {
       remoteAcc.push(sc);
       put(sc);
     }
 
+    const mapFirestoreUser = (d: any): RegisteredFaceCustomer => {
+      const data = d.data() as any;
+      const phone = data.phone || data.phoneNumber || '';
+      const norm = normalizeTzPhone(data.normalizedPhone || phone);
+      const hasFace = Boolean(data.hasFaceEnrolled);
+      const hasPalm = Boolean(data.hasPalmEnrolled);
+      return {
+        id: d.id,
+        uid: d.id,
+        name: data.fullName || data.displayName || 'Mteja wa PapoPay',
+        phone,
+        normalizedPhone: norm,
+        faceEmbeddingId: hasFace ? (data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`) : 'NOT_ENROLLED',
+        faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
+        faceTemplates: sanitizeTemplates(data.faceTemplates),
+        hasFaceEnrolled: hasFace,
+        hasPalmEnrolled: hasPalm,
+        palmEmbeddingId: hasPalm ? (data.palmEmbeddingId || `PALM-FS-${d.id.slice(0, 6)}`) : undefined,
+        palmDescriptor: Array.isArray(data.palmDescriptor) ? data.palmDescriptor : undefined,
+        palmTemplates: sanitizePalmTemplates(data.palmTemplates),
+        palmPhotoUrl: data.palmPhotoUrl,
+        palmHandedness: data.palmHandedness,
+        palmRegisteredAt: data.palmRegisteredAt,
+        biometricProfile: data.biometricProfile,
+        photoUrl: data.facePhotoUrl || data.palmPhotoUrl || data.photoURL || DEFAULT_AVATAR,
+        isRegistered: hasFace,
+        hasAccountButNoFace: !hasFace,
+        hasPinSet: Boolean(data.walletPinHash || data.walletPin || data.pin),
+        nidaNumber: data.nidaNumber,
+        dailyLimit: data.faceDailyLimit || 500000,
+        enrolledAt: data.faceRegisteredAt || data.palmRegisteredAt,
+        source: 'firestore'
+      };
+    };
+
     if (snap) {
       snap.forEach((d: any) => {
-        const data = d.data() as any;
-        const phone = data.phone || data.phoneNumber || '';
-        const norm = normalizeTzPhone(data.normalizedPhone || phone);
-        const entry: RegisteredFaceCustomer = {
-          id: d.id,
-          uid: d.id,
-          name: data.fullName || data.displayName || 'Mteja wa PapoPay',
-          phone,
-          normalizedPhone: norm,
-          walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
-          faceEmbeddingId: data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`,
-          faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
-          faceTemplates: sanitizeTemplates(data.faceTemplates),
-          biometricProfile: data.biometricProfile,
-          photoUrl: data.facePhotoUrl || data.photoURL || DEFAULT_AVATAR,
-          isRegistered: Boolean(data.hasFaceEnrolled),
-          hasAccountButNoFace: !data.hasFaceEnrolled,
-          nidaNumber: data.nidaNumber,
-          pin: data.pin,
-          dailyLimit: data.faceDailyLimit || 500000,
-          enrolledAt: data.faceRegisteredAt,
-          source: 'firestore'
-        };
+        const entry = mapFirestoreUser(d);
+        remoteAcc.push(entry);
+        put(entry);
+      });
+    }
+
+    if (palmSnap) {
+      palmSnap.forEach((d: any) => {
+        const entry = mapFirestoreUser(d);
         remoteAcc.push(entry);
         put(entry);
       });
@@ -485,34 +591,13 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
       custSnap.forEach((d: any) => {
         const data = d.data() as any;
         const phone = data.phone || data.phoneNumber || '';
-        const norm = normalizeTzPhone(data.normalizedPhone || phone);
         if (!phone && !data.fullName && !data.displayName) return;
-        const entry: RegisteredFaceCustomer = {
-          id: d.id,
-          uid: d.id,
-          name: data.fullName || data.displayName || 'Mteja wa PapoPay',
-          phone,
-          normalizedPhone: norm,
-          walletBalance: typeof data.walletBalance === 'number' ? data.walletBalance : 0,
-          faceEmbeddingId: data.hasFaceEnrolled ? (data.faceEmbeddingId || `EMB-FS-${d.id.slice(0, 6)}`) : 'NOT_ENROLLED',
-          faceDescriptor: Array.isArray(data.faceDescriptor) ? data.faceDescriptor : undefined,
-          faceTemplates: sanitizeTemplates(data.faceTemplates),
-          biometricProfile: data.biometricProfile,
-          photoUrl: data.facePhotoUrl || data.photoURL || DEFAULT_AVATAR,
-          isRegistered: Boolean(data.hasFaceEnrolled),
-          hasAccountButNoFace: !data.hasFaceEnrolled,
-          nidaNumber: data.nidaNumber,
-          pin: data.pin,
-          dailyLimit: data.faceDailyLimit || 500000,
-          enrolledAt: data.faceRegisteredAt,
-          source: 'firestore'
-        };
+        const entry = mapFirestoreUser(d);
         remoteAcc.push(entry);
         put(entry);
       });
     }
 
-    // Automatically push any localStorage-only enrolled faces (from Phone/prior offline sessions) up to Firestore!
     if (localList.length > 0) {
       const syncedRemote = await backfillUnsyncedLocalCustomers(localList, remoteAcc);
       if (syncedRemote) {
@@ -535,7 +620,6 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
     ? await withTimeout(hydrateMissingDescriptors(baseList, true), 6500, baseList)
     : baseList;
   cachedCustomersPool = resultList;
-  lastPoolFetchMs = Date.now();
   return resultList;
 }
 
@@ -547,6 +631,7 @@ export function subscribeEnrolledFaceCustomers(
 ): () => void {
   let active = true;
   let unsubSnapshot: (() => void) | null = null;
+  let unsubPalmSnapshot: (() => void) | null = null;
 
   const refresh = async () => {
     const merged = await loadRegisteredFaceCustomers();
@@ -561,6 +646,10 @@ export function subscribeEnrolledFaceCustomers(
       unsubSnapshot();
       unsubSnapshot = null;
     }
+    if (unsubPalmSnapshot) {
+      unsubPalmSnapshot();
+      unsubPalmSnapshot = null;
+    }
     if (!auth.currentUser) return;
     const q = query(collection(db, 'users'), where('hasFaceEnrolled', '==', true), limit(200));
     unsubSnapshot = onSnapshot(
@@ -570,6 +659,16 @@ export function subscribeEnrolledFaceCustomers(
       },
       (err) => {
         console.warn('[FaceRegistry] Live snapshot warning:', err);
+      }
+    );
+    const qPalm = query(collection(db, 'users'), where('hasPalmEnrolled', '==', true), limit(200));
+    unsubPalmSnapshot = onSnapshot(
+      qPalm,
+      () => {
+        refresh();
+      },
+      (err) => {
+        console.warn('[FaceRegistry] Live palm snapshot warning:', err);
       }
     );
   };
@@ -588,7 +687,6 @@ export function subscribeEnrolledFaceCustomers(
     document.addEventListener('visibilitychange', handleFocus);
   }
 
-  // Keep Desktop/Mobile in sync every 12s even when logged in without Firebase Auth (Demo/PIN Wakala session)
   const pollTimer = setInterval(() => {
     if (typeof document === 'undefined' || document.visibilityState === 'visible') {
       refresh();
@@ -599,6 +697,7 @@ export function subscribeEnrolledFaceCustomers(
     active = false;
     inTabListeners.delete(onUpdate);
     if (unsubSnapshot) unsubSnapshot();
+    if (unsubPalmSnapshot) unsubPalmSnapshot();
     unsubAuth();
     clearInterval(pollTimer);
     if (typeof window !== 'undefined') {
@@ -610,7 +709,7 @@ export function subscribeEnrolledFaceCustomers(
 
 /**
  * Save a newly registered (or updated) face customer to BOTH Firestore `users` AND localStorage registry.
- * Stores multi-angle templates as Firestore-safe object entries [{ label, descriptor }] (never nested arrays).
+ * Never persists walletBalance or plaintext PIN in Wakala localStorage.
  */
 export async function saveEnrolledFaceCustomer(
   input: SaveFaceCustomerInput
@@ -622,8 +721,6 @@ export async function saveEnrolledFaceCustomer(
   const cleanTemplates = sanitizeTemplates(input.faceTemplates);
 
   let docId = input.uid || '';
-  let existingBalance: number | undefined;
-  let existingPin: string | undefined;
 
   try {
     if (!docId && normPhone) {
@@ -634,17 +731,11 @@ export async function saveEnrolledFaceCustomer(
       const snapNorm = await getDocs(qNorm);
       if (!snapNorm.empty) {
         docId = snapNorm.docs[0].id;
-        const d = snapNorm.docs[0].data() as any;
-        if (typeof d.walletBalance === 'number') existingBalance = d.walletBalance;
-        if (d.pin) existingPin = d.pin;
       } else {
         const qPhone = query(collection(db, 'users'), where('phone', 'in', variations), limit(1));
         const snapPhone = await getDocs(qPhone);
         if (!snapPhone.empty) {
           docId = snapPhone.docs[0].id;
-          const d = snapPhone.docs[0].data() as any;
-          if (typeof d.walletBalance === 'number') existingBalance = d.walletBalance;
-          if (d.pin) existingPin = d.pin;
         }
       }
     }
@@ -656,22 +747,12 @@ export async function saveEnrolledFaceCustomer(
     docId = normPhone ? `face_${normPhone}` : `face_${Date.now()}`;
   }
 
-  const finalBalance =
-    typeof input.walletBalance === 'number'
-      ? input.walletBalance
-      : typeof existingBalance === 'number'
-      ? existingBalance
-      : 0;
-
-  const finalPin = input.pin || existingPin || '1234';
-
   const record: RegisteredFaceCustomer = {
     id: docId,
     uid: docId,
     name: cleanName,
     phone: cleanPhone,
     normalizedPhone: normPhone,
-    walletBalance: finalBalance,
     faceEmbeddingId: input.embeddingId,
     faceDescriptor: input.faceDescriptor,
     faceTemplates: cleanTemplates,
@@ -679,8 +760,8 @@ export async function saveEnrolledFaceCustomer(
     photoUrl: input.photoUrl,
     isRegistered: true,
     hasAccountButNoFace: false,
+    hasPinSet: Boolean(input.pin),
     nidaNumber: input.nidaNumber,
-    pin: finalPin,
     dailyLimit: input.dailyLimit || 500000,
     enrolledAt: nowIso,
     source: 'firestore'
@@ -694,15 +775,13 @@ export async function saveEnrolledFaceCustomer(
       body: JSON.stringify({
         ...input,
         uid: docId,
-        walletBalance: finalBalance,
-        pin: finalPin,
         enrolledAt: nowIso
       })
     });
     if (serverRes.ok) {
       const json = await serverRes.json();
       if (json?.ok && json.customer) {
-        persistedCustomer = { ...json.customer, source: 'firestore' };
+        persistedCustomer = { ...scrubPrivateCustomerKeys(json.customer), source: 'firestore' };
         docId = persistedCustomer.id || docId;
       }
     }
@@ -710,7 +789,6 @@ export async function saveEnrolledFaceCustomer(
     console.warn('[FaceRegistry] Server API enroll fallback:', err);
   }
 
-  // Mirror direct Firestore write only when the current Firebase Auth user owns this docId
   if (!persistedCustomer && auth.currentUser && auth.currentUser.uid === docId) {
     try {
       const userRef = doc(db, 'users', docId);
@@ -738,7 +816,7 @@ export async function saveEnrolledFaceCustomer(
     }
   }
 
-  const finalRecord: RegisteredFaceCustomer = persistedCustomer || record;
+  const finalRecord: RegisteredFaceCustomer = scrubPrivateCustomerKeys(persistedCustomer || record);
 
   try {
     const localRecord = {
@@ -753,21 +831,20 @@ export async function saveEnrolledFaceCustomer(
       faceTemplates: finalRecord.faceTemplates,
       biometricProfile: finalRecord.biometricProfile,
       photoUrl: finalRecord.photoUrl,
-      walletBalance: finalRecord.walletBalance,
+      hasPinSet: Boolean(finalRecord.hasPinSet || input.pin),
       dailyLimit: finalRecord.dailyLimit || 500000,
       nidaNumber: finalRecord.nidaNumber,
-      pin: finalRecord.pin || finalPin,
       enrolledAt: finalRecord.enrolledAt || nowIso
     };
 
-    const existingList = safeParseArray(localStorage.getItem(LOCAL_FACES_KEY));
+    const existingList = safeParseArray(localStorage.getItem(LOCAL_FACES_KEY)).map(scrubPrivateCustomerKeys);
     const filteredList = existingList.filter(
       (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) !== normPhone && f.uid !== finalRecord.id
     );
     filteredList.unshift(localRecord);
     localStorage.setItem(LOCAL_FACES_KEY, JSON.stringify(filteredList));
 
-    const existingReg = safeParseArray(localStorage.getItem(LOCAL_REGISTRY_KEY));
+    const existingReg = safeParseArray(localStorage.getItem(LOCAL_REGISTRY_KEY)).map(scrubPrivateCustomerKeys);
     const filteredReg = existingReg.filter(
       (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) !== normPhone && f.uid !== finalRecord.id
     );
@@ -791,8 +868,202 @@ export async function saveEnrolledFaceCustomer(
 }
 
 /**
+ * Save or attach 96-D Palm Biometrics to a PapoPay customer account across Server, Firestore & Local cache.
+ * Never overwrites existing Face ID templates or walletBalance.
+ */
+export async function saveEnrolledPalmCustomer(
+  input: SavePalmCustomerInput
+): Promise<RegisteredFaceCustomer> {
+  const normPhone = normalizeTzPhone(input.phone);
+  const cleanName = input.name.trim();
+  const cleanPhone = input.phone.trim();
+  const nowIso = new Date().toISOString();
+  const cleanPalmTemplates = sanitizePalmTemplates(input.palmTemplates);
+
+  let docId = input.uid || '';
+  if (!docId && normPhone) {
+    const cachedMatch = getCachedRegisteredCustomers().find(
+      (c) => (c.normalizedPhone || normalizeTzPhone(c.phone)) === normPhone
+    );
+    if (cachedMatch?.id && !cachedMatch.id.startsWith('cust_')) {
+      docId = cachedMatch.id;
+    }
+  }
+
+  try {
+    if (!docId && normPhone) {
+      const variations = Array.from(
+        new Set([cleanPhone, normPhone, `+255${normPhone.slice(1)}`, `255${normPhone.slice(1)}`])
+      );
+      const qNorm = query(collection(db, 'users'), where('normalizedPhone', '==', normPhone), limit(1));
+      const snapNorm = await getDocs(qNorm);
+      if (!snapNorm.empty) {
+        docId = snapNorm.docs[0].id;
+      } else {
+        const qPhone = query(collection(db, 'users'), where('phone', 'in', variations), limit(1));
+        const snapPhone = await getDocs(qPhone);
+        if (!snapPhone.empty) {
+          docId = snapPhone.docs[0].id;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[FaceRegistry] Lookup existing user for palm warning:', err);
+  }
+
+  if (!docId) {
+    docId = normPhone ? `face_${normPhone}` : `palm_${Date.now()}`;
+  }
+
+  const existingCached = getCachedRegisteredCustomers().find(
+    (c) => c.id === docId || (normPhone && (c.normalizedPhone || normalizeTzPhone(c.phone)) === normPhone)
+  );
+
+  const fallbackRecord: RegisteredFaceCustomer = {
+    ...(existingCached || {
+      id: docId,
+      uid: docId,
+      name: cleanName,
+      phone: cleanPhone,
+      normalizedPhone: normPhone,
+      faceEmbeddingId: 'NOT_ENROLLED',
+      photoUrl: input.palmPhotoUrl || DEFAULT_AVATAR,
+      isRegistered: false,
+      hasAccountButNoFace: true,
+    }),
+    id: docId,
+    uid: docId,
+    name: cleanName || existingCached?.name || 'Mteja wa PapoPay',
+    phone: cleanPhone || existingCached?.phone || normPhone,
+    normalizedPhone: normPhone || existingCached?.normalizedPhone || '',
+    hasPalmEnrolled: true,
+    palmEmbeddingId: input.palmEmbeddingId,
+    palmDescriptor: input.palmDescriptor,
+    palmTemplates: cleanPalmTemplates,
+    palmPhotoUrl: input.palmPhotoUrl,
+    palmHandedness: input.palmHandedness || 'Any',
+    palmRegisteredAt: nowIso,
+    biometricProfile: input.biometricProfile || existingCached?.biometricProfile,
+    hasPinSet: Boolean(existingCached?.hasPinSet || input.pin),
+    nidaNumber: input.nidaNumber || existingCached?.nidaNumber,
+    dailyLimit: input.dailyLimit || existingCached?.dailyLimit || 500000,
+    enrolledAt: existingCached?.enrolledAt || nowIso,
+    source: 'firestore'
+  };
+
+  let persistedCustomer: RegisteredFaceCustomer | null = null;
+  try {
+    const serverRes = await fetch('/api/wakala/palm-enroll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...input,
+        uid: docId,
+        enrollMode: 'palm',
+        palmRegisteredAt: nowIso,
+        enrolledAt: nowIso
+      })
+    });
+    if (serverRes.ok) {
+      const json = await serverRes.json();
+      if (json?.ok && json.customer) {
+        persistedCustomer = { ...scrubPrivateCustomerKeys(json.customer), source: 'firestore' };
+        docId = persistedCustomer.id || docId;
+      }
+    }
+  } catch (err) {
+    console.warn('[FaceRegistry] Server API palm enroll fallback:', err);
+  }
+
+  if (!persistedCustomer && auth.currentUser && auth.currentUser.uid === docId) {
+    try {
+      const userRef = doc(db, 'users', docId);
+      const firestorePayload: any = {
+        uid: docId,
+        fullName: cleanName,
+        displayName: cleanName,
+        phone: cleanPhone,
+        phoneNumber: cleanPhone,
+        normalizedPhone: normPhone,
+        hasPalmEnrolled: true,
+        palmEmbeddingId: input.palmEmbeddingId,
+        palmDescriptor: input.palmDescriptor,
+        palmHandedness: input.palmHandedness || 'Any',
+        palmRegisteredAt: nowIso,
+        updatedAt: serverTimestamp()
+      };
+      if (input.palmPhotoUrl) firestorePayload.palmPhotoUrl = input.palmPhotoUrl;
+      if (cleanPalmTemplates) firestorePayload.palmTemplates = cleanPalmTemplates;
+      if (input.dailyLimit) firestorePayload.faceDailyLimit = input.dailyLimit;
+      await setDoc(userRef, firestorePayload, { merge: true });
+    } catch (err) {
+      console.warn('[FaceRegistry] Client Firestore palm mirror warning:', err);
+    }
+  }
+
+  const finalRecord: RegisteredFaceCustomer = scrubPrivateCustomerKeys(persistedCustomer || fallbackRecord);
+
+  try {
+    const existingList = safeParseArray(localStorage.getItem(LOCAL_FACES_KEY)).map(scrubPrivateCustomerKeys);
+    const prevLocal = existingList.find(
+      (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) === normPhone || f.uid === finalRecord.id
+    ) || {};
+    const localRecord = {
+      ...prevLocal,
+      id: finalRecord.id,
+      uid: finalRecord.uid || finalRecord.id,
+      isEnrolled: Boolean(finalRecord.isRegistered || prevLocal.isEnrolled),
+      hasFaceEnrolled: Boolean(finalRecord.hasFaceEnrolled || finalRecord.isRegistered || prevLocal.hasFaceEnrolled),
+      hasPalmEnrolled: true,
+      name: finalRecord.name,
+      phone: finalRecord.phone,
+      normalizedPhone: finalRecord.normalizedPhone,
+      embeddingId: finalRecord.faceEmbeddingId || prevLocal.embeddingId || 'NOT_ENROLLED',
+      faceDescriptor: finalRecord.faceDescriptor || prevLocal.faceDescriptor,
+      faceTemplates: finalRecord.faceTemplates || prevLocal.faceTemplates,
+      palmEmbeddingId: finalRecord.palmEmbeddingId,
+      palmDescriptor: finalRecord.palmDescriptor,
+      palmTemplates: finalRecord.palmTemplates,
+      palmPhotoUrl: finalRecord.palmPhotoUrl,
+      palmHandedness: finalRecord.palmHandedness,
+      palmRegisteredAt: finalRecord.palmRegisteredAt || nowIso,
+      photoUrl: finalRecord.photoUrl || prevLocal.photoUrl || input.palmPhotoUrl || DEFAULT_AVATAR,
+      hasPinSet: Boolean(finalRecord.hasPinSet || input.pin || prevLocal.hasPinSet),
+      dailyLimit: finalRecord.dailyLimit || 500000,
+      enrolledAt: finalRecord.enrolledAt || nowIso
+    };
+
+    const filteredList = existingList.filter(
+      (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) !== normPhone && f.uid !== finalRecord.id
+    );
+    filteredList.unshift(localRecord);
+    localStorage.setItem(LOCAL_FACES_KEY, JSON.stringify(filteredList));
+
+    const existingReg = safeParseArray(localStorage.getItem(LOCAL_REGISTRY_KEY)).map(scrubPrivateCustomerKeys);
+    const filteredReg = existingReg.filter(
+      (f: any) => normalizeTzPhone(f.normalizedPhone || f.phone) !== normPhone && f.uid !== finalRecord.id
+    );
+    filteredReg.unshift(localRecord);
+    localStorage.setItem(LOCAL_REGISTRY_KEY, JSON.stringify(filteredReg));
+
+    if (input.setAsCurrentDeviceProfile !== false) {
+      localStorage.setItem(LOCAL_PRIMARY_FACE_KEY, JSON.stringify(localRecord));
+    }
+  } catch {}
+
+  cachedCustomersPool = [
+    finalRecord,
+    ...cachedCustomersPool.filter(
+      (c) => (normPhone ? c.normalizedPhone !== normPhone : true) && c.id !== finalRecord.id
+    )
+  ];
+  notifyInTabListeners(cachedCustomersPool);
+
+  return finalRecord;
+}
+
+/**
  * Perform real 1:N biometric identification from a live video or image snapshot against ALL registered customers.
- * Supports GemsLabs quality checks, multi-template matching, and active liveness anti-spoof signals.
  */
 export async function identifyCustomerFromCamera(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | string,
@@ -830,7 +1101,6 @@ export async function identifyCustomerFromCamera(
     };
   }
 
-  // Passive Anti-Spoof check (texture, LCD glare, Moiré & 3D nasal protrusion)
   if (
     probe.antiSpoof &&
     !probe.antiSpoof.ok &&
@@ -848,7 +1118,6 @@ export async function identifyCustomerFromCamera(
     };
   }
 
-  // Optional active liveness gate (blink OR smile detected either on frame or tracked in HUD)
   const sig = options?.livenessSignals;
   const liveExpressionOk =
     probe.smileScore >= 0.42 ||
@@ -874,8 +1143,6 @@ export async function identifyCustomerFromCamera(
   const hydratedCandidates = await hydrateMissingDescriptors(candidates, true);
   let match = matchFaceDescriptor(probe.descriptor, hydratedCandidates, maxDist);
 
-  // Cross-camera mirror-invariance fallback:
-  // Photos enrolled via WhatsApp, rear camera, or upload may have opposite horizontal orientation to front webcam.
   if ((!match.matched || match.distance > 0.46) && match.reason !== 'no_enrolled_vectors') {
     const flippedProbe = await extractFaceBiometrics(source, {
       mirrored: !(options?.mirrored ?? true),
@@ -928,7 +1195,126 @@ export async function identifyCustomerFromCamera(
 }
 
 /**
- * Update a matched customer's real wallet balance in Firestore + localStorage and record audit log in `payments`.
+ * Perform real 1:N Palm biometric identification from live camera or frozen snapshot against registered Palm users.
+ */
+export async function identifyCustomerByPalm(
+  source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | string,
+  candidates: RegisteredFaceCustomer[],
+  options?: {
+    mirrored?: boolean;
+    maxDistance?: number;
+    enforceQuality?: boolean;
+    requireLiveness?: boolean;
+    livenessSignals?: { pinchCount?: number; livenessObserved?: boolean };
+  }
+): Promise<{
+  status: 'matched' | 'unregistered' | 'no_hand' | 'low_quality' | 'spoof_suspected';
+  customer?: RegisteredFaceCustomer;
+  match?: PalmMatchResult<RegisteredFaceCustomer>;
+  probePhotoUrl?: string;
+  probeDescriptor?: number[];
+  handedness?: 'Left' | 'Right';
+  quality?: PalmQualityMetrics;
+  cosineSimilarity?: number;
+  livenessPassed?: boolean;
+  message?: string;
+}> {
+  const probe = await extractPalmBiometrics(source, {
+    mirrored: options?.mirrored ?? true,
+    enforceQuality: options?.enforceQuality ?? false,
+    strictOpen: false
+  });
+
+  if (!probe.ok) {
+    return {
+      status: probe.reason === 'low_quality' || probe.reason === 'not_open_palm' ? 'low_quality' : 'no_hand',
+      quality: probe.quality,
+      message: probe.message
+    };
+  }
+
+  const sig = options?.livenessSignals;
+  const livenessOk =
+    probe.opennessScore >= 55 ||
+    Boolean(sig?.livenessObserved) ||
+    Number(sig?.pinchCount || 0) > 0;
+
+  if (options?.requireLiveness && !sig?.livenessObserved && Number(sig?.pinchCount || 0) === 0) {
+    return {
+      status: 'spoof_suspected',
+      probePhotoUrl: probe.photoUrl,
+      probeDescriptor: probe.descriptor,
+      handedness: probe.handedness,
+      quality: probe.quality,
+      livenessPassed: false,
+      message: 'Ulinzi wa Liveness: Fumbua kiganja kisha kunja vidole kidogo kuthibitisha uhai.'
+    };
+  }
+
+  const palmCandidates = candidates.filter(
+    (c) =>
+      c.hasPalmEnrolled ||
+      (Array.isArray(c.palmDescriptor) && c.palmDescriptor.length === PALM_DESCRIPTOR_LENGTH) ||
+      (Array.isArray(c.palmTemplates) && c.palmTemplates.length > 0)
+  );
+
+  const maxDist = options?.maxDistance ?? 0.44;
+  let match = matchPalmDescriptor(probe.descriptor, palmCandidates, maxDist, probe.handedness);
+
+  // Also test horizontal flip invariance in case user enrolled with Selfie (front) and pays at Kaunta (back camera)
+  if ((!match.matched || match.distance > 0.34) && match.reason !== 'no_enrolled_vectors') {
+    const flipped = await extractPalmBiometrics(source, {
+      mirrored: !(options?.mirrored ?? true),
+      enforceQuality: false,
+      strictOpen: false
+    });
+    if (flipped.ok) {
+      const flippedMatch = matchPalmDescriptor(flipped.descriptor, palmCandidates, maxDist, flipped.handedness);
+      if (
+        (flippedMatch.matched && !match.matched) ||
+        (flippedMatch.matched === match.matched && flippedMatch.distance < match.distance)
+      ) {
+        match = flippedMatch;
+      }
+    }
+  }
+
+  if (match.matched && match.candidate) {
+    return {
+      status: 'matched',
+      customer: match.candidate,
+      match,
+      probePhotoUrl: probe.photoUrl,
+      probeDescriptor: probe.descriptor,
+      handedness: probe.handedness,
+      quality: probe.quality,
+      cosineSimilarity: match.cosineSimilarity,
+      livenessPassed: livenessOk
+    };
+  }
+
+  return {
+    status: 'unregistered',
+    match,
+    probePhotoUrl: probe.photoUrl,
+    probeDescriptor: probe.descriptor,
+    handedness: probe.handedness,
+    quality: probe.quality,
+    cosineSimilarity: match.cosineSimilarity,
+    livenessPassed: livenessOk,
+    message:
+      match.reason === 'ambiguous_match'
+        ? 'Kiganja hakijatofautishwa wazi. Fumbua vidole vyote kwenye mwanga mzuri na skani tena.'
+        : match.reason === 'no_enrolled_vectors'
+        ? 'Hakuna kiganja kilichosajiliwa bado. Tafadhali sajili kiganja kwanza.'
+        : 'Kiganja hiki hakijasajiliwa kwenye PapoPay Palm Pay.'
+  };
+}
+
+/**
+ * Execute an atomic server-authoritative Wakala / POS / Kiosk transaction.
+ * Server checks customer balance & PIN atomically, sends private WhatsApp receipt WITH new balance to customer,
+ * and NEVER returns customer's walletBalance or balanceAfter to Wakala/POS/Kiosk UI.
  */
 export async function recordWakalaFaceTransaction(params: {
   customer: RegisteredFaceCustomer;
@@ -937,99 +1323,95 @@ export async function recordWakalaFaceTransaction(params: {
   typeLabel: string;
   amount: number;
   commission: number;
-  newBalance: number;
+  customerPin?: string;
+  requirePin?: boolean;
   wakalaId: string;
   wakalaName: string;
   securityMethod: string;
   faceConfidence?: number;
   extraNote?: string;
-}): Promise<void> {
-  const { customer, txId, type, typeLabel, amount, commission, newBalance, wakalaId, wakalaName, securityMethod, faceConfidence, extraNote } =
-    params;
+}): Promise<{ ok: boolean; txId: string }> {
+  const {
+    customer,
+    txId,
+    type,
+    typeLabel,
+    amount,
+    commission,
+    customerPin,
+    requirePin,
+    wakalaId,
+    wakalaName,
+    securityMethod,
+    faceConfidence,
+    extraNote
+  } = params;
   const normPhone = customer.normalizedPhone || normalizeTzPhone(customer.phone);
 
-  let serverTxOk = false;
-  try {
-    const txRes = await fetch('/api/wakala/face-tx', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customerId: customer.id,
-        customerName: customer.name,
-        customerPhone: customer.phone,
-        normalizedPhone: normPhone,
-        txId,
-        type,
-        typeLabel,
-        amount,
-        commission,
-        newBalance,
-        wakalaId,
-        wakalaName,
-        securityMethod,
-        faceConfidence,
-        extraNote
-      })
-    });
-    serverTxOk = txRes.ok;
-  } catch {}
-
-  if (!serverTxOk && auth.currentUser) {
-    try {
-      if (customer.id && !customer.id.startsWith('cust_unreg_') && customer.source !== 'demo') {
-        await updateDoc(doc(db, 'users', customer.id), {
-          walletBalance: newBalance,
-          updatedAt: serverTimestamp()
-        });
-      }
-      await setDoc(doc(db, 'payments', txId), {
-        txId,
-        customerId: customer.id,
-        customerName: customer.name,
-        customerPhone: customer.phone,
-        normalizedPhone: normPhone,
-        operation: type,
-        typeLabel,
-        amount,
-        commission,
-        balanceAfter: newBalance,
-        wakalaId,
-        wakalaName,
-        securityMethod,
-        faceConfidence: faceConfidence || null,
-        extraNote: extraNote || null,
-        status: 'completed',
-        createdAt: serverTimestamp()
-      });
-    } catch (err) {
-      console.warn('[FaceRegistry] Firestore transaction persistence warning:', err);
+  // Demo cards stay strictly client-simulated
+  if (customer.source === 'demo') {
+    if ((type === 'withdraw' || requirePin) && (!customerPin || customerPin !== '1234')) {
+      throw new Error('PIN ya muamala (Demo: 1234) si sahihi.');
     }
+    return { ok: true, txId };
   }
 
-  try {
-    const updateEntry = (f: any) => {
-      const fNorm = normalizeTzPhone(f.normalizedPhone || f.phone);
-      if ((normPhone && fNorm === normPhone) || f.uid === customer.id || f.id === customer.id) {
-        return { ...f, walletBalance: newBalance };
-      }
-      return f;
-    };
+  const txRes = await fetch('/api/wakala/face-tx', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      customerId: customer.id,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      normalizedPhone: normPhone,
+      txId,
+      type,
+      typeLabel,
+      amount,
+      commission,
+      customerPin,
+      requirePin,
+      wakalaId,
+      wakalaName,
+      securityMethod,
+      faceConfidence,
+      extraNote
+    })
+  });
 
-    const list1 = safeParseArray(localStorage.getItem(LOCAL_FACES_KEY));
-    if (list1.length > 0) localStorage.setItem(LOCAL_FACES_KEY, JSON.stringify(list1.map(updateEntry)));
+  const json = await txRes.json().catch(() => ({}));
+  if (!txRes.ok || !json?.ok) {
+    throw new Error(
+      String(json?.error || 'Imeshindwa kukamilisha muamala. Mteja anaweza kuhakiki salio lake kwenye PapoPay App au WhatsApp.')
+    );
+  }
 
-    const list2 = safeParseArray(localStorage.getItem(LOCAL_REGISTRY_KEY));
-    if (list2.length > 0) localStorage.setItem(LOCAL_REGISTRY_KEY, JSON.stringify(list2.map(updateEntry)));
+  return { ok: true, txId };
+}
 
-    const primary = localStorage.getItem(LOCAL_PRIMARY_FACE_KEY);
-    if (primary) {
-      const parsed = JSON.parse(primary);
-      const pNorm = normalizeTzPhone(parsed.normalizedPhone || parsed.phone);
-      if ((normPhone && pNorm === normPhone) || parsed.uid === customer.id) {
-        parsed.walletBalance = newBalance;
-        localStorage.setItem(LOCAL_PRIMARY_FACE_KEY, JSON.stringify(parsed));
-        localStorage.setItem('papopay_wallet_balance', String(newBalance));
-      }
-    }
-  } catch {}
+/**
+ * Trigger private WhatsApp delivery of a customer's real PapoWallet balance directly to the customer's WhatsApp
+ * without displaying it on the Wakala / POS / Kiosk terminal.
+ */
+export async function sendCustomerBalanceToWhatsApp(params: {
+  customerId?: string;
+  customerName?: string;
+  customerPhone: string;
+  normalizedPhone?: string;
+  wakalaName?: string;
+}): Promise<{ ok: boolean; sent: boolean; message: string }> {
+  const res = await fetch('/api/wakala/send-balance-whatsapp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params)
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json?.ok) {
+    throw new Error(String(json?.error || 'Imeshindikana kutuma taarifa ya salio kwenye WhatsApp ya mteja.'));
+  }
+  return {
+    ok: true,
+    sent: Boolean(json.sent),
+    message: String(json.message || 'Salio limetumwa kwa siri kwenye WhatsApp ya mteja.')
+  };
 }

@@ -9,7 +9,7 @@ import {
   Utensils, Store, Banknote, ShoppingBag, Scissors, Pill, Building2, 
   Flame, MapPin, Coffee, LayoutGrid, Calendar, ArrowLeftRight, 
   Layers, TrendingUp, Gift, Tag, Link2, MessageSquare, Trophy, 
-  UserCheck, X, FileText, Globe, Clock, Shield, Sliders, ScanFace, Smile,
+  UserCheck, X, FileText, Globe, Clock, Shield, Sliders, ScanFace, Smile, Hand,
   Scan, Activity, UserX, UserPlus, Delete, Menu
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
@@ -33,6 +33,7 @@ import { FacePaymentModal } from '../tegex/FacePaymentModal';
 import { PapoPayKioskTerminal } from './PapoPayKioskTerminal';
 import { PysourceVisionCheckout } from './PysourceVisionCheckout';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
+import { PalmRegistrationModal } from './PalmRegistrationModal';
 import { PapoPayWakalaPOS } from './PapoPayWakalaPOS';
 import WhatsAppAIAssistantModal from '../common/WhatsAppAIAssistantModal';
 import { PAPO_LIPA_NAMBA, PAPO_LIPA_NAMBA_NAME } from '../../constants/lipaNamba';
@@ -173,19 +174,30 @@ export default function PapoPayHome() {
   // Search filter
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Linked WhatsApp / Guest phone from ?phone= query param or sessionStorage
+  // Linked WhatsApp / Guest phone + HMAC-signed WhatsApp token (?phone=...&wt=...) from WhatsApp portal link
   const rawPhoneParam = (searchParams.get('phone') || '').trim();
+  const rawWtParam = (searchParams.get('wt') || '').trim();
+  const [waToken, setWaToken] = useState<string>(() => {
+    if (rawWtParam) return rawWtParam;
+    try {
+      return sessionStorage.getItem('papopay_wa_token') || '';
+    } catch {
+      return '';
+    }
+  });
   const [linkedPhone, setLinkedPhone] = useState<string>(() => {
     const cleanParam = rawPhoneParam.replace(/\D/g, '');
-    if (cleanParam.length >= 9) return `+255${cleanParam.slice(-9)}`;
+    if (cleanParam.length >= 9 && rawWtParam) return `+255${cleanParam.slice(-9)}`;
     try {
+      const savedToken = sessionStorage.getItem('papopay_wa_token') || '';
       const saved = sessionStorage.getItem('papopay_linked_phone') || '';
-      if (saved.replace(/\D/g, '').length >= 9) return saved;
+      if (savedToken && saved.replace(/\D/g, '').length >= 9) return saved;
     } catch {}
     return '';
   });
   const [linkedPhoneInput, setLinkedPhoneInput] = useState('');
   const [isSyncingLinkedWallet, setIsSyncingLinkedWallet] = useState(false);
+  const [isRequestingWaBalance, setIsRequestingWaBalance] = useState(false);
   const [linkedWalletInfo, setLinkedWalletInfo] = useState<{
     found: boolean;
     uid?: string | null;
@@ -196,14 +208,50 @@ export default function PapoPayHome() {
 
   useEffect(() => {
     const cleanParam = rawPhoneParam.replace(/\D/g, '');
-    if (cleanParam.length >= 9) {
+    if (rawWtParam) {
+      setWaToken(rawWtParam);
+      try {
+        sessionStorage.setItem('papopay_wa_token', rawWtParam);
+      } catch {}
+    }
+    if (cleanParam.length >= 9 && (rawWtParam || waToken)) {
       const canonical = `+255${cleanParam.slice(-9)}`;
       setLinkedPhone(canonical);
       try {
         sessionStorage.setItem('papopay_linked_phone', canonical);
       } catch {}
     }
-  }, [rawPhoneParam]);
+  }, [rawPhoneParam, rawWtParam, waToken]);
+
+  const requestWhatsAppBalance = React.useCallback(async (rawPhone: string) => {
+    const digits = String(rawPhone || '').replace(/\D/g, '');
+    if (digits.length < 9) {
+      toast.error('Weka namba sahihi ya simu (mf. 0687225353).');
+      return;
+    }
+    setIsRequestingWaBalance(true);
+    try {
+      const resp = await fetch('/api/payments/request-whatsapp-balance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: digits })
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Imeshindikana kutuma taarifa ya salio WhatsApp.');
+        return;
+      }
+      setLinkedPhoneInput('');
+      toast.success(
+        json?.message || 'Salio lako na linki salama zimetumwa kwa siri kwenye WhatsApp yako!',
+        { duration: 6000 }
+      );
+    } catch {
+      toast.error('Hitilafu ya mtandao wakati wa kuomba salio WhatsApp.');
+    } finally {
+      setIsRequestingWaBalance(false);
+    }
+  }, []);
 
   // Balance state synced with Firestore profile or live API (never fake stale localStorage when unauthenticated)
   const [balanceTZS, setBalanceTZS] = useState<number>(() => {
@@ -255,17 +303,46 @@ export default function PapoPayHome() {
   }, [user?.uid]);
 
   const syncWalletFromServer = React.useCallback(
-    async (phoneStr: string, uidStr?: string) => {
+    async (phoneStr: string, uidStr?: string, overrideWaToken?: string) => {
       const digits = String(phoneStr || '').replace(/\D/g, '');
+      const activeWaToken = String(overrideWaToken ?? waToken ?? '').trim();
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+
+      // Privacy Guard: Never query wallet balance or transactions without owner Firebase Auth or signed WhatsApp token
+      if (!idToken && !activeWaToken) return;
       if (digits.length < 9 && !uidStr) return;
+
       setIsSyncingLinkedWallet(true);
       try {
         const qs = new URLSearchParams();
         if (digits.length >= 9) qs.set('phone', digits);
         if (uidStr) qs.set('uid', uidStr);
-        const resp = await fetch(`/api/payments/papopay-wallet-balance?${qs.toString()}`);
+        if (activeWaToken) qs.set('wt', activeWaToken);
+
+        const reqHeaders: Record<string, string> = {};
+        if (idToken) reqHeaders.Authorization = `Bearer ${idToken}`;
+
+        const resp = await fetch(`/api/payments/papopay-wallet-balance?${qs.toString()}`, {
+          headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
+        });
+        if (resp.status === 401 || resp.status === 403) {
+          if (!uidStr) {
+            setWaToken('');
+            setLinkedPhone('');
+            setLinkedWalletInfo(null);
+            setBalanceTZS(0);
+            setReservedBalanceTZS(0);
+            setCoinsBalance(0);
+            setTransactions([]);
+            try {
+              sessionStorage.removeItem('papopay_wa_token');
+              sessionStorage.removeItem('papopay_linked_phone');
+            } catch {}
+          }
+          return;
+        }
         const json = await resp.json().catch(() => null);
-        if (!json) return;
+        if (!resp.ok || !json) return;
 
         setLinkedWalletInfo({
           found: Boolean(json.found),
@@ -291,8 +368,10 @@ export default function PapoPayHome() {
         }
 
         // Fetch unified 8-type ledger alongside summary
-        const txResp = await fetch(`/api/wallet/transactions?${qs.toString()}&limit=60`).catch(() => null);
-        const txJson = txResp ? await txResp.json().catch(() => null) : null;
+        const txResp = await fetch(`/api/wallet/transactions?${qs.toString()}&limit=60`, {
+          headers: Object.keys(reqHeaders).length > 0 ? reqHeaders : undefined,
+        }).catch(() => null);
+        const txJson = txResp && txResp.ok ? await txResp.json().catch(() => null) : null;
         const serverRows = Array.isArray(txJson?.transactions) && txJson.transactions.length > 0
           ? txJson.transactions
           : Array.isArray(json.transactions)
@@ -346,7 +425,7 @@ export default function PapoPayHome() {
         setIsSyncingLinkedWallet(false);
       }
     },
-    [profile?.walletBalance]
+    [profile?.walletBalance, waToken]
   );
 
   // Load Treasury settings (fees & enabled mobile money networks)
@@ -361,11 +440,11 @@ export default function PapoPayHome() {
       .catch(() => {});
   }, []);
 
-  // Sync WhatsApp / phone wallet when not signed in with Firebase Auth
+  // Sync WhatsApp wallet ONLY when carrying a valid HMAC-signed WhatsApp token (wt)
   useEffect(() => {
     if (user?.uid) return;
-    if (linkedPhone.replace(/\D/g, '').length >= 9) {
-      syncWalletFromServer(linkedPhone);
+    if (linkedPhone.replace(/\D/g, '').length >= 9 && waToken) {
+      syncWalletFromServer(linkedPhone, undefined, waToken);
     } else {
       setBalanceTZS(0);
       setReservedBalanceTZS(0);
@@ -373,7 +452,7 @@ export default function PapoPayHome() {
       setLinkedWalletInfo(null);
       setTransactions([]);
     }
-  }, [user?.uid, linkedPhone, syncWalletFromServer]);
+  }, [user?.uid, linkedPhone, waToken, syncWalletFromServer]);
 
   // Live Firestore sync for logged-in user's PapoWallet, reservedBalance, username, PIN & points
   useEffect(() => {
@@ -443,12 +522,27 @@ export default function PapoPayHome() {
     return false;
   });
   const [isFaceRegisterModalOpen, setIsFaceRegisterModalOpen] = useState(false);
+  const [isPalmRegistered, setIsPalmRegistered] = useState(() => {
+    if ((profile as any)?.hasPalmEnrolled) return true;
+    try {
+      const stored = localStorage.getItem('papopay_registered_face');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        return Boolean(parsed.hasPalmEnrolled);
+      }
+    } catch {}
+    return false;
+  });
+  const [isPalmRegisterModalOpen, setIsPalmRegisterModalOpen] = useState(false);
 
   useEffect(() => {
     if (profile?.hasFaceEnrolled) {
       setIsFaceRegistered(true);
     }
-  }, [profile?.hasFaceEnrolled]);
+    if ((profile as any)?.hasPalmEnrolled) {
+      setIsPalmRegistered(true);
+    }
+  }, [profile?.hasFaceEnrolled, (profile as any)?.hasPalmEnrolled]);
 
   // WhatsApp Assistant & Express /pay Deep-Link Checkout State
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
@@ -1182,15 +1276,11 @@ export default function PapoPayHome() {
           if (String(d.paymentStatus || '').toLowerCase() === 'paid') {
             window.clearTimeout(timeoutHandle);
             if (unsubWatch) unsubWatch();
-            if (!user?.uid) {
+            if (!user?.uid && waToken) {
               const cleanDigits = cleanPhone.replace(/\D/g, '');
               if (cleanDigits.length >= 9) {
                 const canonical = `+255${cleanDigits.slice(-9)}`;
-                setLinkedPhone(canonical);
-                try {
-                  sessionStorage.setItem('papopay_linked_phone', canonical);
-                } catch {}
-                syncWalletFromServer(canonical);
+                syncWalletFromServer(canonical, undefined, waToken);
               }
             }
             setIsProcessingTopUp(false);
@@ -2296,14 +2386,14 @@ export default function PapoPayHome() {
                 {/* WhatsApp / Phone Wallet Sync Status when not logged in via Firebase */}
                 {!user?.uid && (
                   <div className="pt-2 border-t border-white/15">
-                    {resolvedPhoneDigits.length >= 9 ? (
+                    {resolvedPhoneDigits.length >= 9 && waToken ? (
                       <div className="flex items-center justify-between gap-2 text-[11px] text-blue-100">
                         <span className="truncate font-mono">
                           🟢 WhatsApp: +255{resolvedPhoneDigits.slice(-9)}
                         </span>
                         <div className="flex items-center gap-1 shrink-0">
                           <button
-                            onClick={() => syncWalletFromServer(resolvedPhoneDigits)}
+                            onClick={() => syncWalletFromServer(resolvedPhoneDigits, undefined, waToken)}
                             disabled={isSyncingLinkedWallet}
                             className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-white font-bold transition-colors"
                             title="Sasisha Salio"
@@ -2313,24 +2403,26 @@ export default function PapoPayHome() {
                           <button
                             onClick={() => {
                               setLinkedPhone('');
+                              setWaToken('');
                               setLinkedWalletInfo(null);
                               setBalanceTZS(0);
                               setCoinsBalance(0);
                               setTransactions([]);
                               try {
                                 sessionStorage.removeItem('papopay_linked_phone');
+                                sessionStorage.removeItem('papopay_wa_token');
                               } catch {}
                             }}
                             className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold"
                           >
-                            Badili
+                            Toka
                           </button>
                         </div>
                       </div>
                     ) : (
                       <div className="space-y-1.5">
                         <p className="text-[10px] text-blue-100/90 leading-tight">
-                          Ingia au weka namba yako ya WhatsApp kuona salio lako halisi:
+                          Ingia kwenye akaunti au omba salio litumwe WhatsApp yako pekee:
                         </p>
                         <div className="flex items-center gap-1.5">
                           <input
@@ -2341,22 +2433,12 @@ export default function PapoPayHome() {
                             className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white/15 border border-white/25 text-white placeholder:text-blue-100/70 text-xs font-mono focus:outline-none focus:bg-white/25"
                           />
                           <button
-                            onClick={() => {
-                              const d = linkedPhoneInput.replace(/\D/g, '');
-                              if (d.length < 9) {
-                                toast.error('Weka namba sahihi ya simu (mf. 0687225353).');
-                                return;
-                              }
-                              const canonical = `+255${d.slice(-9)}`;
-                              setLinkedPhone(canonical);
-                              try {
-                                sessionStorage.setItem('papopay_linked_phone', canonical);
-                              } catch {}
-                              setLinkedPhoneInput('');
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-white text-[#1f4fe4] hover:bg-blue-50 text-[11px] font-black shrink-0"
+                            type="button"
+                            disabled={isRequestingWaBalance}
+                            onClick={() => requestWhatsAppBalance(linkedPhoneInput)}
+                            className="px-2.5 py-1.5 rounded-lg bg-white text-[#1f4fe4] hover:bg-blue-50 disabled:opacity-60 text-[11px] font-black shrink-0"
                           >
-                            Fungua
+                            {isRequestingWaBalance ? '...' : 'Tuma WA'}
                           </button>
                         </div>
                       </div>
@@ -2656,19 +2738,23 @@ export default function PapoPayHome() {
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="text-2xl font-black font-mono tabular-nums tracking-tight">
-                      {showBalance
-                        ? (currency === 'TZS' ? `TZS ${balanceTZS.toLocaleString()}` : `$${(balanceTZS / 2600).toFixed(2)}`)
-                        : '••••••••'}
+                      {(user?.uid || (waToken && linkedWalletInfo?.found))
+                        ? (showBalance
+                            ? (currency === 'TZS' ? `TZS ${balanceTZS.toLocaleString()}` : `$${(balanceTZS / 2600).toFixed(2)}`)
+                            : '••••••••')
+                        : '🔒 Siri (Ingia / WhatsApp)'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowBalance(!showBalance)}
-                      className="p-1 text-white/90 hover:text-white cursor-pointer"
-                    >
-                      {showBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-                    </button>
+                    {(user?.uid || (waToken && linkedWalletInfo?.found)) && (
+                      <button
+                        type="button"
+                        onClick={() => setShowBalance(!showBalance)}
+                        className="p-1 text-white/90 hover:text-white cursor-pointer"
+                      >
+                        {showBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+                      </button>
+                    )}
                   </div>
-                  {reservedBalanceTZS > 0 && showBalance && (
+                  {(user?.uid || (waToken && linkedWalletInfo?.found)) && reservedBalanceTZS > 0 && showBalance && (
                     <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400/20 text-amber-100 text-[10px] font-mono font-bold">
                       <Clock className="w-3 h-3" /> Escrow: {formatAmount(reservedBalanceTZS)}
                     </span>
@@ -2697,7 +2783,7 @@ export default function PapoPayHome() {
 
               {!user?.uid && (
                 <div className="pt-2 border-t border-white/15">
-                  {resolvedPhoneDigits.length >= 9 ? (
+                  {resolvedPhoneDigits.length >= 9 && waToken ? (
                     <div className="flex items-center justify-between gap-2 text-[11px] text-blue-100">
                       <span className="truncate font-mono">
                         🟢 WhatsApp: +255{resolvedPhoneDigits.slice(-9)}
@@ -2705,7 +2791,7 @@ export default function PapoPayHome() {
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={() => syncWalletFromServer(resolvedPhoneDigits)}
+                          onClick={() => syncWalletFromServer(resolvedPhoneDigits, undefined, waToken)}
                           disabled={isSyncingLinkedWallet}
                           className="px-2 py-0.5 rounded bg-white/20 text-white font-bold"
                         >
@@ -2715,15 +2801,19 @@ export default function PapoPayHome() {
                           type="button"
                           onClick={() => {
                             setLinkedPhone('');
+                            setWaToken('');
                             setLinkedWalletInfo(null);
                             setBalanceTZS(0);
                             setCoinsBalance(0);
                             setTransactions([]);
-                            try { sessionStorage.removeItem('papopay_linked_phone'); } catch {}
+                            try {
+                              sessionStorage.removeItem('papopay_linked_phone');
+                              sessionStorage.removeItem('papopay_wa_token');
+                            } catch {}
                           }}
                           className="px-2 py-0.5 rounded bg-white/15 text-white text-[10px] font-bold"
                         >
-                          Badili
+                          Toka
                         </button>
                       </div>
                     </div>
@@ -2731,27 +2821,18 @@ export default function PapoPayHome() {
                     <div className="flex items-center gap-1.5">
                       <input
                         type="tel"
-                        placeholder="Weka namba ya WhatsApp (07xx...)"
+                        placeholder="Weka namba yako kupokea salio WhatsApp"
                         value={linkedPhoneInput}
                         onChange={(e) => setLinkedPhoneInput(e.target.value)}
                         className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white/15 border border-white/25 text-white placeholder:text-blue-100/75 text-xs font-mono focus:outline-none focus:bg-white/25"
                       />
                       <button
                         type="button"
-                        onClick={() => {
-                          const d = linkedPhoneInput.replace(/\D/g, '');
-                          if (d.length < 9) {
-                            toast.error('Weka namba sahihi ya simu (mf. 0687225353).');
-                            return;
-                          }
-                          const canonical = `+255${d.slice(-9)}`;
-                          setLinkedPhone(canonical);
-                          try { sessionStorage.setItem('papopay_linked_phone', canonical); } catch {}
-                          setLinkedPhoneInput('');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-white text-[#1f4fe4] text-[11px] font-black shrink-0"
+                        disabled={isRequestingWaBalance}
+                        onClick={() => requestWhatsAppBalance(linkedPhoneInput)}
+                        className="px-3 py-1.5 rounded-lg bg-white text-[#1f4fe4] disabled:opacity-60 text-[11px] font-black shrink-0"
                       >
-                        Fungua
+                        {isRequestingWaBalance ? '...' : 'Tuma WA'}
                       </button>
                     </div>
                   )}
@@ -3946,10 +4027,19 @@ export default function PapoPayHome() {
                         <button
                           type="button"
                           onClick={() => setIsFaceRegisterModalOpen(true)}
-                          className="px-5 py-3.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all"
+                          className="px-5 py-3.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
                         >
                           <UserPlus className="w-4 h-4 text-cyan-300" />
                           <span>{isFaceRegistered ? 'Sasisha Uso Wako' : 'Sajili Uso Wako Sasa'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setIsPalmRegisterModalOpen(true)}
+                          className="px-5 py-3.5 rounded-2xl bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40 text-teal-200 font-black text-xs uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                        >
+                          <Hand className="w-4 h-4 text-teal-300" />
+                          <span>{isPalmRegistered ? 'Sasisha Kiganja (Palm)' : 'Sajili Kiganja (Palm Pay)'}</span>
                         </button>
 
                         <div className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/5 border border-white/10 text-xs font-mono">
@@ -4241,10 +4331,20 @@ export default function PapoPayHome() {
                         <button
                           type="button"
                           onClick={() => setIsFaceRegisterModalOpen(true)}
-                          className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all"
+                          className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
                         >
                           <UserPlus className="w-3.5 h-3.5" />
                           <span>{isFaceRegistered ? 'Sajili / Badili Uso' : 'Sajili Uso Wako Sasa'}</span>
+                        </button>
+
+                        {/* Open Palm Registration Modal */}
+                        <button
+                          type="button"
+                          onClick={() => setIsPalmRegisterModalOpen(true)}
+                          className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                        >
+                          <Hand className="w-3.5 h-3.5" />
+                          <span>{isPalmRegistered ? 'Palm Pay: Imesajiliwa ✓' : 'Sajili Kiganja (Palm)'}</span>
                         </button>
 
                         <button
@@ -5857,9 +5957,11 @@ export default function PapoPayHome() {
                         <label className="text-[11px] font-bold uppercase tracking-wider text-neutral-400">
                           Chagua Njia ya Malipo
                         </label>
-                        <span className="text-[11px] font-mono font-bold text-[#3b66f5] tabular-nums">
-                          Salio: TZS {balanceTZS.toLocaleString()}
-                        </span>
+                        {(user?.uid || (waToken && linkedWalletInfo?.found)) && (
+                          <span className="text-[11px] font-mono font-bold text-[#3b66f5] tabular-nums">
+                            Salio: TZS {balanceTZS.toLocaleString()}
+                          </span>
+                        )}
                       </div>
                       <div className="grid grid-cols-2 gap-2">
                         {([
@@ -6249,7 +6351,7 @@ export default function PapoPayHome() {
       <PysourceVisionCheckout
         isOpen={isVisionCheckoutOpen}
         onClose={() => setIsVisionCheckoutOpen(false)}
-        userBalance={balanceTZS}
+        userBalance={user?.uid || (waToken && linkedWalletInfo?.found) ? balanceTZS : undefined}
         onPaymentSuccess={(amount, receiptDesc) => {
           setBalanceTZS(prev => Math.max(0, prev - amount));
           const newTx: TransactionItem = {
@@ -6279,6 +6381,19 @@ export default function PapoPayHome() {
         onSuccess={(regData) => {
           setIsFaceRegistered(true);
           toast.success(`Uso wa ${regData.name} umesajiliwa kikamilifu! Sasa unaweza kulipa kwa uso.`);
+        }}
+      />
+
+      {/* Biometric Palm Pay Registration Modal */}
+      <PalmRegistrationModal
+        isOpen={isPalmRegisterModalOpen}
+        onClose={() => setIsPalmRegisterModalOpen(false)}
+        uid={user?.uid}
+        initialName={profile?.displayName || (profile as any)?.name || ''}
+        initialPhone={whatsappFaceMeta.whatsappPhone || profile?.phoneNumber || profile?.phone || expressBuyerPhone || ''}
+        onSuccess={(regData) => {
+          setIsPalmRegistered(true);
+          toast.success(`Kiganja cha ${regData.name} kimesajiliwa kwa Palm Pay!`);
         }}
       />
 

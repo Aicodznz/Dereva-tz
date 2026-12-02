@@ -439,18 +439,6 @@ export default function LocationPicker({
   });
 
   const showVendors = categoryFilter !== 'location_only';
-
-  const toggleShowVendors = () => {
-    if (showVendors) {
-      setCategoryFilter('location_only');
-      try { localStorage.setItem('location_picker_filter', 'location_only'); } catch {}
-      setSelectedVendor(null);
-      setSelectedDriver(null);
-    } else {
-      setCategoryFilter('all');
-      try { localStorage.setItem('location_picker_filter', 'all'); } catch {}
-    }
-  };
   const [isAROpen, setIsAROpen] = useState(false);
   const [activeRoute, setActiveRoute] = useState<any>(null);
 
@@ -1259,30 +1247,6 @@ export default function LocationPicker({
                     Satelaiti
                   </button>
                 </div>
-
-                {/* Direct Toggle for Lokesheni Tu (Ficha Maduka) vs Onyesha Maduka */}
-                <button
-                  type="button"
-                  onClick={toggleShowVendors}
-                  className={`px-2.5 py-1 rounded-xl text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md border backdrop-blur-md transition-all cursor-pointer ${
-                    categoryFilter === 'location_only'
-                      ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white border-orange-400/80 shadow-orange-500/20 ring-2 ring-orange-400/30'
-                      : 'bg-white/90 dark:bg-neutral-900/90 text-neutral-700 dark:text-neutral-200 border-white/60 dark:border-neutral-700/60 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                  }`}
-                  title={categoryFilter === 'location_only' ? "Hali ya Lokesheni Tu imewashwa (Maduka yamefichwa). Bonyeza kuonyesha maduka." : "Bonyeza kuficha maduka uone lokesheni tu bila vizuizi."}
-                >
-                  {categoryFilter === 'location_only' ? (
-                    <>
-                      <MapPin className="w-3 h-3 text-white" />
-                      <span>📍 Lokesheni Tu</span>
-                    </>
-                  ) : (
-                    <>
-                      <Layers className="w-3 h-3 text-blue-500" />
-                      <span>🏬 Ficha Maduka</span>
-                    </>
-                  )}
-                </button>
               </div>
 
               {/* Offline Manager, Expansion & GPS Toggle in Top Right */}
@@ -1312,14 +1276,6 @@ export default function LocationPicker({
                   className="w-8 h-8 bg-white/90 dark:bg-neutral-900/90 backdrop-blur-md rounded-xl flex items-center justify-center text-orange-600 shadow-md border border-white/60 dark:border-neutral-700/60 hover:scale-105 active:scale-95 transition-all cursor-pointer"
                 >
                   {isLocating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Navigation className="w-3.5 h-3.5" />}
-                </button>
-                <button 
-                  type="button"
-                  onClick={() => setIsMapExpanded(!isMapExpanded)}
-                  title={isMapExpanded ? "Punguza ramani" : "Panua ramani"}
-                  className="w-8 h-8 bg-white/90 dark:bg-neutral-900/90 backdrop-blur-md rounded-xl flex items-center justify-center text-neutral-700 dark:text-neutral-200 shadow-md border border-white/60 dark:border-neutral-700/60 hover:scale-105 active:scale-95 transition-all cursor-pointer"
-                >
-                  {isMapExpanded ? <RotateCw className="w-3.5 h-3.5" /> : <Layers className="w-3.5 h-3.5" />}
                 </button>
               </div>
 
@@ -1545,16 +1501,6 @@ export default function LocationPicker({
                   ))}
                 </div>
               </div>
-
-              {/* Clean Location Mode Floating Helper Pill */}
-              {categoryFilter === 'location_only' && (
-                <div className="absolute bottom-12 left-1/2 -translate-x-1/2 z-[1000] pointer-events-none transition-all max-w-[92%]">
-                  <div className="bg-neutral-900/90 dark:bg-black/90 backdrop-blur-md text-white text-[10px] font-bold px-3 py-1 rounded-full shadow-lg border border-orange-500/40 flex items-center gap-1.5 whitespace-nowrap">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                    <span className="truncate">Gusa ramani popote kuchagua anwani</span>
-                  </div>
-                </div>
-              )}
 
               {/* Subtle No Stores Found Pill if category filter has no results (non-blocking) */}
               {categoryFilter !== 'all' && categoryFilter !== 'location_only' && filteredVendors.length === 0 && (

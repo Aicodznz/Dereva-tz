@@ -38,6 +38,7 @@ import {
   lookupP2PRecipientVerified,
   updateWalletSecurityProfile,
 } from './walletEngine.js';
+import { signWhatsAppWalletToken } from './userAuth.js';
 import {
   computeTransferFee,
   computeWithdrawalFee,
@@ -358,6 +359,7 @@ export type WhatsAppInteractivePayload =
           walletBalance?: number;
           points?: number;
           username?: string;
+          walletToken?: string;
         };
       };
       fallbackInteractive?: WhatsAppInteractivePayload;
@@ -441,6 +443,7 @@ export type WhatsAppInteractivePayload =
         targetPhone?: string;
         payerPhone?: string;
         walletBalance?: number;
+        walletToken?: string;
         checkoutUrl: string;
         items?: Array<{ name: string; price: number; quantity: number; imageUrl?: string }>;
         shippingRequired?: boolean;
@@ -5102,6 +5105,7 @@ export function buildWhatsAppInteractive(
         flowKind: 'papopay_home',
         walletSummary: {
           phone: session?.details?.phone || session?.senderId || '',
+          walletToken: signWhatsAppWalletToken(String(session?.details?.phone || session?.senderId || '')),
         },
       },
       fallbackInteractive: papopayFallbackList,
@@ -6819,6 +6823,7 @@ async function processMetaInputCore(
                 purpose: 'payment_request',
                 checkoutUrl: createdLink.checkoutUrl,
                 payerPhone: custPhone,
+                walletToken: custPhone ? signWhatsAppWalletToken(custPhone) : undefined,
               },
               fallbackInteractive: {
                 type: 'cta_url',
@@ -6903,6 +6908,7 @@ async function processMetaInputCore(
                 purpose: 'split_bill',
                 checkoutUrl: splitLink.checkoutUrl,
                 payerPhone: custPhone,
+                walletToken: custPhone ? signWhatsAppWalletToken(custPhone) : undefined,
               },
               fallbackInteractive: {
                 type: 'cta_url',
@@ -12383,7 +12389,11 @@ async function routeToServiceFlow(
         .replace(/\D/g, '');
       const qs = new URLSearchParams();
       if (tab) qs.set('tab', tab);
-      if (pDigits.length >= 9) qs.set('phone', pDigits);
+      if (pDigits.length >= 9) {
+        qs.set('phone', pDigits);
+        const wt = signWhatsAppWalletToken(pDigits);
+        if (wt) qs.set('wt', wt);
+      }
       const qStr = qs.toString();
       return `${publicBaseUrl}/papopay${qStr ? `?${qStr}` : ''}`;
     };
@@ -12548,6 +12558,7 @@ async function routeToServiceFlow(
           checkoutUrl,
           payerPhone: params.payerPhone || '',
           walletBalance: Number(params.walletBalance || 0),
+          walletToken: params.payerPhone ? signWhatsAppWalletToken(params.payerPhone) : undefined,
         },
         fallbackInteractive: fallbackCta,
       };
@@ -13454,6 +13465,8 @@ async function routeToServiceFlow(
       if (pDigits.length >= 9) {
         qs.set('phone', pDigits);
         qs.set('whatsappPhone', pDigits);
+        const wt = signWhatsAppWalletToken(pDigits);
+        if (wt) qs.set('wt', wt);
       }
       if (extraParams) {
         Object.entries(extraParams).forEach(([k, v]) => {

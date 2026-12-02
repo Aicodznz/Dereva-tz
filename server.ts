@@ -19,7 +19,11 @@ import {
   recordWakalaFaceTxServer,
 } from "./api/_lib/wakalaFaceSync";
 import { findOrEnsureWalletUser, getPapoWalletSummaryAndStatement } from "./api/_lib/papoWalletSettlement";
-import { verifyUserBearerToken } from "./api/_lib/userAuth";
+import {
+  authorizeWalletOwnerOrAdmin,
+  signWhatsAppWalletToken,
+  verifyUserBearerToken,
+} from "./api/_lib/userAuth";
 import {
   computeTransferFee,
   computeWithdrawalFee,
@@ -1581,6 +1585,22 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
+  app.post("/api/wakala/palm-enroll", async (req, res) => {
+    try {
+      const result = await upsertWakalaFaceCustomer(dbAdmin, {
+        ...(req.body || {}),
+        enrollMode: (req.body && req.body.enrollMode) || "palm",
+      });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      console.error("[Wakala Palm Enroll] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhifadhi usajili wa kiganja." });
+    }
+  });
+
   app.post("/api/wakala/face-sync-local", async (req, res) => {
     try {
       const records = Array.isArray(req.body?.records) ? req.body.records : [];
@@ -1599,10 +1619,97 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(400).json({ ok: false, error: "txId and customerId are required" });
       }
       const result = await recordWakalaFaceTxServer(dbAdmin, body);
-      return res.json(result);
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json({
+          ok: false,
+          insufficientBalance: Boolean(result.insufficientBalance),
+          error: result.error || "Imeshindwa kukamilisha muamala.",
+        });
+      }
+
+      // Send private WhatsApp receipt WITH new balance directly to customer's own WhatsApp ONLY
+      const notify = result.privateCustomerNotify;
+      if (notify?.phone) {
+        const custDigits = String(notify.phone).replace(/\D/g, "");
+        if (custDigits.length >= 9) {
+          const wt = signWhatsAppWalletToken(custDigits);
+          const appBase = (process.env.APP_PUBLIC_URL || getPublicAppBaseUrl()).replace(/\/+$/, "");
+          const portalUrl = `${appBase}/papopay?phone=${encodeURIComponent(custDigits)}${wt ? `&wt=${encodeURIComponent(wt)}` : ""}`;
+          const opName = String(body.typeLabel || result.type || "Muamala wa PapoPay").trim();
+          const placeName = String(body.wakalaName || "Wakala / POS Kaunta").trim();
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: custDigits,
+            text:
+              `🔔 *RISITI YA SIRI YA PAPOPAY*\n` +
+              `🔖 Rejea: *#${result.txId}*\n\n` +
+              `• Huduma: *${opName}*\n` +
+              `• Kituo: *${placeName}*\n` +
+              `• Kiasi: *TZS ${Number(result.amount || 0).toLocaleString()}/=*\n` +
+              `• Salio Lako Jipya: *TZS ${Number(notify.newBalance || 0).toLocaleString()}/=*\n\n` +
+              `🔒 _Kwa usalama wako, wakala wala muuzaji hawezi kuona salio lako._\n` +
+              `👉 Fungua akaunti yako: ${portalUrl}`,
+          }).catch(() => {});
+        }
+      }
+
+      // NEVER return walletBalance / newBalance / balanceAfter to Wakala, POS Kaunta, or Kiosk
+      return res.json({
+        ok: true,
+        txId: result.txId,
+        type: result.type,
+        amount: result.amount,
+        commission: result.commission,
+      });
     } catch (err: any) {
       console.error("[Wakala Face Tx] Error:", err);
       return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhifadhi muamala." });
+    }
+  });
+
+  // Wakala / POS can trigger a private balance WhatsApp delivery directly to customer without seeing it on screen
+  app.post("/api/wakala/send-balance-whatsapp", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const customerId = String(body.customerId || "").trim();
+      const rawPhone = String(body.customerPhone || body.normalizedPhone || "").trim();
+      const digits = rawPhone.replace(/\D/g, "");
+      if (digits.length < 9 && !customerId) {
+        return res.status(400).json({ ok: false, error: "Namba ya simu ya mteja inahitajika." });
+      }
+      const summary = await getPapoWalletSummaryAndStatement(dbAdmin, rawPhone, customerId || undefined);
+      const targetPhone = String(summary.phone || rawPhone).replace(/\D/g, "");
+      if (targetPhone.length < 9) {
+        return res.status(400).json({ ok: false, error: "Namba ya WhatsApp ya mteja haijapatikana." });
+      }
+
+      const wt = signWhatsAppWalletToken(targetPhone);
+      const appBase = (process.env.APP_PUBLIC_URL || getPublicAppBaseUrl()).replace(/\/+$/, "");
+      const portalUrl = `${appBase}/papopay?phone=${encodeURIComponent(targetPhone)}${wt ? `&wt=${encodeURIComponent(wt)}` : ""}`;
+      const wakalaName = String(body.wakalaName || "Kituo cha PapoPay").trim();
+
+      const waRes = await sendMetaOutboundMessage({
+        channel: "whatsapp",
+        recipientId: targetPhone,
+        text:
+          `🔐 *SALIO LAKO LA SIRI — PAPOPAY*\n\n` +
+          `👤 Mmiliki: *${summary.displayName || body.customerName || "Mteja wa PapoPay"}*\n` +
+          `🆔 Wallet ID: *${summary.walletId || `PP${targetPhone.slice(-7)}`}*\n` +
+          `💰 Salio Linalopatikana: *TZS ${Number(summary.walletBalance || 0).toLocaleString()}/=*\n` +
+          (summary.reservedBalance ? `⏳ Salio Lililoshikiliwa (Escrow): *TZS ${Number(summary.reservedBalance).toLocaleString()}/=*\n` : "") +
+          `⭐ PapoPoints: *${Number(summary.points || 0).toLocaleString()}*\n\n` +
+          `🔒 _Ombi limetumwa kupitia ${wakalaName}. Wakala HAJAONA salio lako._\n` +
+          `👉 Fungua taarifa kamili: ${portalUrl}`,
+      });
+
+      return res.json({
+        ok: true,
+        sent: Boolean(waRes?.sent),
+        message: "Taarifa ya salio imetumwa kwa siri moja kwa moja kwenye WhatsApp ya mteja.",
+      });
+    } catch (err: any) {
+      console.error("[Wakala Send Balance WhatsApp] Error:", err);
+      return res.status(500).json({ ok: false, error: "Imeshindikana kutuma salio kwenye WhatsApp ya mteja." });
     }
   });
 
@@ -1831,21 +1938,43 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // PapoPay Wallet Balance Summary for In-Chat Checkout Sheet & /papopay Web Sync
+  // PapoPay Wallet Balance Summary (strictly locked to Owner Bearer, Admin, or HMAC-signed WhatsApp Token)
   app.get("/api/payments/papopay-wallet-balance", async (req, res) => {
     try {
       const phone = String(req.query.phone || "").trim();
       const uid = String(req.query.uid || "").trim();
+      const waToken = String(req.query.wt || "").trim();
       if (phone.replace(/\D/g, "").length < 9 && !uid) {
         return res.json({
           found: false,
           walletId: "",
           walletBalance: 0,
+          reservedBalance: 0,
           points: 0,
           isCardFrozen: false,
           transactions: [],
         });
       }
+
+      const auth = await authorizeWalletOwnerOrAdmin(req.headers.authorization, dbAdmin, {
+        uid: uid || undefined,
+        phone: phone || undefined,
+        waToken: waToken || undefined,
+      });
+      if (!auth.ok) {
+        return res.status(auth.status).json({
+          found: false,
+          authRequired: true,
+          walletId: "",
+          walletBalance: 0,
+          reservedBalance: 0,
+          points: 0,
+          isCardFrozen: false,
+          transactions: [],
+          error: auth.error,
+        });
+      }
+
       const summary = await getPapoWalletSummaryAndStatement(dbAdmin, phone, uid || undefined);
       return res.json({
         found: summary.found,
@@ -1875,6 +2004,50 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         verified: false,
         transactions: [],
       });
+    }
+  });
+
+  // Self-service WhatsApp Balance Delivery: sends private balance + signed portal link ONLY to that phone's WhatsApp
+  app.post("/api/payments/request-whatsapp-balance", async (req, res) => {
+    try {
+      const rawPhone = String(req.body?.phone || "").trim();
+      const digits = rawPhone.replace(/\D/g, "");
+      if (digits.length < 9) {
+        return res.status(400).json({ ok: false, error: "Weka namba sahihi ya simu ya Tanzania." });
+      }
+      const norm9 = digits.slice(-9);
+      const waRecipient = `255${norm9}`;
+      const summary = await getPapoWalletSummaryAndStatement(dbAdmin, `0${norm9}`);
+      const wt = signWhatsAppWalletToken(waRecipient);
+      const appBase = (process.env.APP_PUBLIC_URL || getPublicAppBaseUrl()).replace(/\/+$/, "");
+      const portalUrl = `${appBase}/papopay?phone=${encodeURIComponent(waRecipient)}${wt ? `&wt=${encodeURIComponent(wt)}` : ""}`;
+
+      const msg = summary.found
+        ? `🔐 *SALIO LAKO LA PAPOPAY*\n\n` +
+          `👤 Mmiliki: *${summary.displayName || "Mteja wa PapoPay"}*\n` +
+          `🆔 Wallet ID: *${summary.walletId}*\n` +
+          `💰 Salio: *TZS ${Number(summary.walletBalance || 0).toLocaleString()}/=*\n` +
+          (summary.reservedBalance ? `⏳ Escrow: *TZS ${Number(summary.reservedBalance).toLocaleString()}/=*\n` : "") +
+          `⭐ PapoPoints: *${Number(summary.points || 0).toLocaleString()}*\n\n` +
+          `👉 Fungua akaunti yako salama kwenye kivinjari:\n${portalUrl}`
+        : `🔐 *PAPOPAY WALLET*\n\n` +
+          `Akaunti ya namba *0${norm9}* bado haijaanza kutumika au haina salio bado.\n` +
+          `👉 Fungua au sajili kupitia kiungo hiki:\n${portalUrl}`;
+
+      const waRes = await sendMetaOutboundMessage({
+        channel: "whatsapp",
+        recipientId: waRecipient,
+        text: msg,
+      });
+
+      // NEVER return walletBalance in HTTP response
+      return res.json({
+        ok: true,
+        sent: Boolean(waRes?.sent),
+        message: "Salio lako na kiungo salama vimetumwa moja kwa moja kwenye WhatsApp ya namba hiyo.",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindikana kutuma salio kwenye WhatsApp." });
     }
   });
 
@@ -2150,7 +2323,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Unified Wallet Ledger History (8 Fintech Types)
+  // Unified Wallet Ledger History (strictly locked to Owner Bearer, Admin, or HMAC-signed WhatsApp Token)
   app.get("/api/wallet/transactions", async (req, res) => {
     try {
       let boundUid: string | undefined;
@@ -2160,12 +2333,28 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           boundUid = authRes.user.uid;
         }
       }
-      const uid = boundUid || (typeof req.query.uid === "string" ? req.query.uid.trim() : undefined);
+      const reqUid = typeof req.query.uid === "string" ? req.query.uid.trim() : undefined;
+      const uid = boundUid || reqUid;
       const phone = typeof req.query.phone === "string" ? req.query.phone.trim() : undefined;
+      const waToken = typeof req.query.wt === "string" ? req.query.wt.trim() : undefined;
       const limitNum = Number(req.query.limit || 50);
 
       if (!uid && (!phone || phone.replace(/\D/g, "").length < 9)) {
         return res.json({ ok: true, transactions: [] });
+      }
+
+      const auth = await authorizeWalletOwnerOrAdmin(req.headers.authorization, dbAdmin, {
+        uid,
+        phone,
+        waToken,
+      });
+      if (!auth.ok) {
+        return res.status(auth.status).json({
+          ok: false,
+          authRequired: true,
+          transactions: [],
+          error: auth.error,
+        });
       }
 
       const transactions = await getUserWalletTransactions(dbAdmin, { uid, phone, limit: limitNum });

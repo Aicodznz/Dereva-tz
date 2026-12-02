@@ -42,6 +42,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { auth } from '../../firebase';
 
 export interface PapoPayOrderMeta {
   orderId?: string;
@@ -54,6 +55,7 @@ export interface PapoPayOrderMeta {
   checkoutUrl?: string;
   payerPhone?: string;
   walletBalance?: number;
+  walletToken?: string;
   methodLabel?: string;
   newBalance?: number;
   token?: string | null;
@@ -270,15 +272,24 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
     setSheet({ kind: 'flow', payload });
 
     const phoneLookup = payload?.papopayFlowMeta?.walletSummary?.phone || defaultPhone || '';
+    const waToken = String(payload?.papopayFlowMeta?.walletSummary?.walletToken || '').trim();
     if (String(phoneLookup).replace(/\D/g, '').length >= 9) {
-      fetch(`/api/payments/papopay-wallet-balance?phone=${encodeURIComponent(phoneLookup)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d && typeof d.walletBalance === 'number') {
-            setWalletBalance(d.walletBalance);
+      (async () => {
+        try {
+          const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+          if (waToken || idToken) {
+            const wtParam = waToken ? `&wt=${encodeURIComponent(waToken)}` : '';
+            const res = await fetch(
+              `/api/payments/papopay-wallet-balance?phone=${encodeURIComponent(phoneLookup)}${wtParam}`,
+              { headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined }
+            );
+            const d = res.ok ? await res.json() : null;
+            if (d && typeof d.walletBalance === 'number') {
+              setWalletBalance(d.walletBalance);
+            }
           }
-        })
-        .catch(() => {});
+        } catch {}
+      })();
       fetch(`/api/payments/papopay-recent-recipients?phone=${encodeURIComponent(phoneLookup)}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
@@ -340,6 +351,7 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
       checkoutUrl: meta.checkoutUrl || params?.payment_settings?.[0]?.payment_link?.uri || '',
       payerPhone: meta.payerPhone || defaultPhone || '',
       walletBalance: Number(meta.walletBalance || 0),
+      walletToken: meta.walletToken || '',
       methodLabel: meta.methodLabel || 'PapoPay Wallet',
       newBalance: meta.newBalance,
       token: meta.token || null,
@@ -360,7 +372,14 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
 
     if (phoneToUse.replace(/\D/g, '').length >= 9) {
       try {
-        const res = await fetch(`/api/payments/papopay-wallet-balance?phone=${encodeURIComponent(phoneToUse)}`);
+        const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+        const waToken = String(meta.walletToken || '').trim();
+        if (!waToken && !idToken) return;
+        const wtParam = waToken ? `&wt=${encodeURIComponent(waToken)}` : '';
+        const res = await fetch(
+          `/api/payments/papopay-wallet-balance?phone=${encodeURIComponent(phoneToUse)}${wtParam}`,
+          { headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined }
+        );
         if (res.ok) {
           const data = await res.json();
           if (typeof data.walletBalance === 'number') {

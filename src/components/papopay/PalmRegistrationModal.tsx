@@ -1,0 +1,748 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  Hand,
+  CheckCircle2,
+  AlertCircle,
+  X,
+  ShieldCheck,
+  Camera,
+  RefreshCw,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  Phone,
+  User,
+  Check,
+  Lock,
+  SwitchCamera,
+} from 'lucide-react';
+import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
+import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
+import { toast } from 'sonner';
+import { normalizeTzPhone } from '../../lib/faceBiometrics';
+import {
+  averagePalmDescriptors,
+  ensurePalmModelsLoaded,
+  extractPalmBiometrics,
+  matchPalmDescriptor,
+  PALM_DESCRIPTOR_LENGTH,
+  PALM_MODEL_VERSION,
+  PalmTemplateEntry,
+} from '../../lib/palmBiometrics';
+import {
+  loadRegisteredFaceCustomers,
+  RegisteredFaceCustomer,
+  saveEnrolledPalmCustomer,
+} from '../../lib/faceRegistry';
+
+interface PalmRegistrationModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onSuccess: (registeredData: {
+    name: string;
+    phone: string;
+    palmEmbeddingId: string;
+    palmPhotoUrl?: string;
+    palmDescriptor?: number[];
+    palmTemplates?: PalmTemplateEntry[];
+    palmHandedness?: 'Left' | 'Right' | 'Any';
+    pin?: string;
+    customer?: RegisteredFaceCustomer;
+  }) => void;
+  initialName?: string;
+  initialPhone?: string;
+  uid?: string;
+  setAsCurrentDeviceProfile?: boolean;
+}
+
+type Step = 'info_form' | 'camera_capture' | 'analyzing_mesh' | 'completed';
+
+interface CaptureStageDef {
+  id: 'open_center' | 'liveness_flex' | 'angled_verify';
+  title: string;
+  instruction: string;
+}
+
+const PALM_CAPTURE_STAGES: CaptureStageDef[] = [
+  {
+    id: 'open_center',
+    title: '1. Kiganja Wazi Katikati',
+    instruction: 'Weka kiganja wazi ndani ya fremu kwenye mwanga mzuri',
+  },
+  {
+    id: 'liveness_flex',
+    title: '2. Kunja Vidole & Fumbua (Liveness)',
+    instruction: 'Kunja vidole kidogo kisha fumbua tena kuonesha uhai',
+  },
+  {
+    id: 'angled_verify',
+    title: '3. Mkao wa Mwisho (Stability)',
+    instruction: 'Shikilia kiganja wazi imara kwa alama imara za 1:N',
+  },
+];
+
+export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
+  isOpen,
+  onClose,
+  onSuccess,
+  initialName = '',
+  initialPhone = '',
+  uid,
+  setAsCurrentDeviceProfile = true,
+}) => {
+  const [step, setStep] = useState<Step>('info_form');
+  const [fullName, setFullName] = useState(initialName);
+  const [phone, setPhone] = useState(initialPhone);
+  const [pin, setPin] = useState('1234');
+  const [dailyLimit, setDailyLimit] = useState<number>(250000);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
+  const [analysisProgress, setAnalysisProgress] = useState(0);
+  const [palmEmbeddingId, setPalmEmbeddingId] = useState('');
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+
+  // Live tracker telemetry
+  const [isPalmReady, setIsPalmReady] = useState(false);
+  const [liveConfidence, setLiveConfidence] = useState(0);
+  const [liveLux, setLiveLux] = useState(85);
+  const [liveSharpness, setLiveSharpness] = useState(65);
+  const [liveDistance, setLiveDistance] = useState(35);
+  const [liveOpenness, setLiveOpenness] = useState(0);
+  const [liveHandedness, setLiveHandedness] = useState<'Left' | 'Right' | 'Unknown'>('Unknown');
+  const [livePinchCount, setLivePinchCount] = useState(0);
+  const [liveQualityOk, setLiveQualityOk] = useState(false);
+  const [liveQualityScore, setLiveQualityScore] = useState(0);
+  const [liveQualityHint, setLiveQualityHint] = useState('Weka kiganja wazi katikati ya kamera');
+
+  // Guided 3-stage capture state
+  const [stageIndex, setStageIndex] = useState(0);
+  const [capturedTemplates, setCapturedTemplates] = useState<PalmTemplateEntry[]>([]);
+  const [isStageBusy, setIsStageBusy] = useState(false);
+  const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(true);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const readyFramesRef = useRef<number>(0);
+
+  const speak = (text: string) => {
+    if (!soundEnabled || typeof window === 'undefined') return;
+    try {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'sw-TZ';
+        utterance.rate = 1.05;
+        window.speechSynthesis.speak(utterance);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      if (initialName) setFullName(initialName);
+      if (initialPhone) setPhone(initialPhone);
+      ensurePalmModelsLoaded().catch(() => {});
+    }
+  }, [isOpen, initialName, initialPhone]);
+
+  const stopCamera = () => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+  };
+
+  const startCamera = async (facing: 'user' | 'environment' = cameraFacing) => {
+    try {
+      setCameraError(null);
+      stopCamera();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      mediaStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+    } catch {
+      setCameraError('Kamera haipatikani. Tafadhali ruhusu matumizi ya kamera kwenye kivinjari.');
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && step === 'camera_capture') {
+      startCamera(cameraFacing);
+    } else {
+      stopCamera();
+    }
+    return () => stopCamera();
+  }, [isOpen, step, cameraFacing]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setStep('info_form');
+      setCapturedPhoto(null);
+      setAnalysisProgress(0);
+      setPalmEmbeddingId('');
+      setCaptureError(null);
+      setStageIndex(0);
+      setCapturedTemplates([]);
+      setIsStageBusy(false);
+      readyFramesRef.current = 0;
+    }
+  }, [isOpen]);
+
+  const activeStage = PALM_CAPTURE_STAGES[stageIndex] || PALM_CAPTURE_STAGES[0];
+
+  const handlePalmTracked = (data: PalmTrackResult) => {
+    setLiveConfidence(data.confidence);
+    setLiveLux(data.brightness);
+    setLiveSharpness(data.sharpness);
+    setLiveDistance(data.distanceCm);
+    setLiveOpenness(data.opennessScore);
+    setLiveHandedness(data.handedness);
+    setLivePinchCount(data.pinchCount);
+    setLiveQualityOk(data.qualityOk);
+    setLiveQualityScore(data.qualityScore);
+    setLiveQualityHint(data.qualityHint);
+    setIsPalmReady(data.detected);
+
+    if (!autoCaptureEnabled || step !== 'camera_capture' || isStageBusy) return;
+
+    if (!data.detected || !data.qualityOk) {
+      readyFramesRef.current = 0;
+      return;
+    }
+
+    if (activeStage.id === 'open_center') {
+      if (data.opennessScore >= 62 && data.qualityScore >= 58) {
+        readyFramesRef.current += 1;
+        if (readyFramesRef.current >= 4) {
+          readyFramesRef.current = 0;
+          captureCurrentStage(false);
+        }
+      }
+    } else if (activeStage.id === 'liveness_flex') {
+      if (data.pinchCount >= 1 && data.opennessScore >= 60) {
+        readyFramesRef.current += 1;
+        if (readyFramesRef.current >= 3) {
+          readyFramesRef.current = 0;
+          captureCurrentStage(false);
+        }
+      }
+    } else if (activeStage.id === 'angled_verify') {
+      if (data.opennessScore >= 62 && data.qualityScore >= 58) {
+        readyFramesRef.current += 1;
+        if (readyFramesRef.current >= 4) {
+          readyFramesRef.current = 0;
+          captureCurrentStage(false);
+        }
+      }
+    }
+  };
+
+  const handleProceedToCamera = () => {
+    if (!fullName.trim() || !phone.trim()) {
+      toast.error('Tafadhali jaza Jina Kamili na Namba ya Simu kwanza.');
+      return;
+    }
+    if (!/^\d{4,6}$/.test(pin.trim())) {
+      toast.error('Weka PIN ya siri yenye tarakimu 4 hadi 6.');
+      return;
+    }
+    triggerHapticTap();
+    setStageIndex(0);
+    setCapturedTemplates([]);
+    setCaptureError(null);
+    readyFramesRef.current = 0;
+    setStep('camera_capture');
+    speak('Weka kiganja chako wazi mbele ya kamera kwenye mwanga mzuri.');
+  };
+
+  const finalizePalmEnrollment = async (templates: PalmTemplateEntry[], leadPhoto: string) => {
+    const firstVector = templates[0]?.descriptor;
+    if (!firstVector || firstVector.length !== PALM_DESCRIPTOR_LENGTH) {
+      setCaptureError('Imeshindwa kutoa alama za kiganja. Tafadhali jaribu tena.');
+      setStep('camera_capture');
+      return;
+    }
+
+    const averagedDescriptor = averagePalmDescriptors(templates.map((t) => t.descriptor));
+    const dominantHand = templates[0]?.handedness || (liveHandedness !== 'Unknown' ? liveHandedness : 'Right');
+    const normPhone = normalizeTzPhone(phone);
+
+    // Check against other users to avoid duplicate different-account palm reuse
+    const existingCustomers = await loadRegisteredFaceCustomers().catch(() => []);
+    const existingMatch = matchPalmDescriptor(
+      averagedDescriptor,
+      existingCustomers.filter((c) => c.source !== 'demo' && c.hasPalmEnrolled),
+      0.34,
+      dominantHand === 'Any' ? undefined : dominantHand
+    );
+
+    if (existingMatch.matched && existingMatch.candidate) {
+      const matchedNorm = normalizeTzPhone(existingMatch.candidate.normalizedPhone || existingMatch.candidate.phone);
+      const isSameCustomer =
+        (uid && existingMatch.candidate.uid === uid) ||
+        (normPhone && matchedNorm === normPhone);
+
+      if (!isSameCustomer) {
+        setStep('camera_capture');
+        setStageIndex(0);
+        setCapturedTemplates([]);
+        setCaptureError(
+          `Kiganja hiki tayari kimesajiliwa kwa akaunti ya ${existingMatch.candidate.name}. Kila akaunti hutumia kiganja chake.`
+        );
+        speak('Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine.');
+        toast.error(`Tayari kimesajiliwa: ${existingMatch.candidate.name}`);
+        return;
+      }
+    }
+
+    const newPalmId = `PALM-TZ-${Math.floor(1000 + Math.random() * 9000)}-${fullName
+      .trim()
+      .slice(0, 3)
+      .toUpperCase()}`;
+    setPalmEmbeddingId(newPalmId);
+    setStep('analyzing_mesh');
+    setAnalysisProgress(25);
+    speak('Tunahifadhi alama za kiganja chako kwa usalama wa PapoPay...');
+
+    setTimeout(() => setAnalysisProgress(65), 350);
+
+    try {
+      const savedCustomer = await saveEnrolledPalmCustomer({
+        uid,
+        name: fullName.trim(),
+        phone: phone.trim(),
+        palmEmbeddingId: newPalmId,
+        palmPhotoUrl: leadPhoto,
+        palmDescriptor: averagedDescriptor,
+        palmTemplates: templates,
+        palmHandedness: dominantHand,
+        biometricProfile: {
+          qualityScore: liveQualityScore || 88,
+          livenessVerified: true,
+          capturedStages: templates.map((t) => t.label),
+          modelVersion: PALM_MODEL_VERSION,
+        },
+        dailyLimit,
+        pin: pin.trim(),
+        setAsCurrentDeviceProfile,
+      });
+
+      setAnalysisProgress(100);
+      setStep('completed');
+      playPaymentChime();
+      triggerHapticTap();
+      speak(`Hongera ${fullName.split(' ')[0]}! Kiganja chako kimesajiliwa kwenye PapoPay Palm Pay.`);
+
+      setTimeout(() => {
+        onSuccess({
+          name: savedCustomer.name,
+          phone: savedCustomer.phone,
+          palmEmbeddingId: savedCustomer.palmEmbeddingId || newPalmId,
+          palmPhotoUrl: savedCustomer.palmPhotoUrl || leadPhoto,
+          palmDescriptor: savedCustomer.palmDescriptor || averagedDescriptor,
+          palmTemplates: templates,
+          palmHandedness: dominantHand,
+          pin: pin.trim(),
+          customer: savedCustomer,
+        });
+      }, 1150);
+    } catch (err: any) {
+      console.error('Palm enrollment error:', err);
+      setStep('camera_capture');
+      setCaptureError(err?.message || 'Imeshindwa kuhifadhi alama za kiganja. Jaribu tena.');
+    }
+  };
+
+  const captureCurrentStage = async (manualTrigger: boolean) => {
+    if (isStageBusy || !videoRef.current) return;
+    if (videoRef.current.readyState < 2 || videoRef.current.videoWidth === 0) {
+      if (manualTrigger) {
+        setCaptureError('Kamera bado inawaka. Subiri sekunde moja.');
+      }
+      return;
+    }
+
+    setIsStageBusy(true);
+    setCaptureError(null);
+
+    try {
+      const res = await extractPalmBiometrics(videoRef.current, {
+        mirrored: cameraFacing === 'user',
+        enforceQuality: manualTrigger ? false : true,
+        strictOpen: true,
+      });
+
+      if (!res.ok) {
+        if (manualTrigger) {
+          setCaptureError(res.message);
+          toast.warning(res.message);
+        }
+        return;
+      }
+
+      const stage = PALM_CAPTURE_STAGES[stageIndex];
+      const nextTemplate: PalmTemplateEntry = {
+        label: stage.id,
+        descriptor: res.descriptor,
+        handedness: res.handedness,
+      };
+      const updated = [...capturedTemplates, nextTemplate];
+      setCapturedTemplates(updated);
+      if (stageIndex === 0 && res.photoUrl) {
+        setCapturedPhoto(res.photoUrl);
+      }
+
+      triggerHapticTap();
+      const nextIdx = stageIndex + 1;
+      if (nextIdx < PALM_CAPTURE_STAGES.length) {
+        setStageIndex(nextIdx);
+        readyFramesRef.current = 0;
+        const nextStage = PALM_CAPTURE_STAGES[nextIdx];
+        speak(nextStage.instruction);
+        toast.success(`Sampuli ${nextIdx}/3 Imepatikana ✓`, {
+          description: nextStage.instruction,
+        });
+      } else {
+        stopCamera();
+        await finalizePalmEnrollment(updated, res.photoUrl || capturedPhoto || '');
+      }
+    } finally {
+      setIsStageBusy(false);
+    }
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <AnimatePresence>
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+        <motion.div
+          initial={{ opacity: 0, scale: 0.94, y: 16 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.94, y: 16 }}
+          className="relative w-full max-w-md rounded-3xl overflow-hidden bg-[#0a0f18] border border-teal-500/30 shadow-2xl shadow-teal-950/60 flex flex-col max-h-[92vh]"
+        >
+          {/* Header */}
+          <div className="flex items-center justify-between px-6 py-4 bg-gradient-to-r from-[#0e1925] to-[#0a131c] border-b border-white/10">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-full bg-teal-500/20 flex items-center justify-center border border-teal-400/40 text-teal-300">
+                <Hand className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-white">Usajili wa Kiganja (Palm Pay)</h3>
+                <p className="text-[10px] text-teal-400 font-mono uppercase tracking-wider">
+                  21-Point Palm &amp; Crease 96-D Vector
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSoundEnabled(!soundEnabled)}
+                className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                title={soundEnabled ? 'Zima Sauti' : 'Washa Sauti'}
+              >
+                {soundEnabled ? <Volume2 className="w-4 h-4 text-teal-400" /> : <VolumeX className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-2 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="p-6 overflow-y-auto flex-1 space-y-5">
+            {step === 'info_form' && (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-2xl bg-teal-950/40 border border-teal-500/20 flex items-start gap-2.5">
+                  <ShieldCheck className="w-5 h-5 text-teal-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-teal-100/90 leading-relaxed">
+                    <strong className="text-teal-300">PapoPay Palm Pay:</strong> LIPA kwa kuonyesha kiganja cha mkono wako kwenye Wakala, POS Kaunta, au Kiosk — hahitaji kadi wala kugusa skrini!
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5 mb-1">
+                      <User className="w-3.5 h-3.5 text-teal-400" /> Jina Kamili la Mteja
+                    </label>
+                    <input
+                      type="text"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Mf. Baraka Juma Mrema"
+                      className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white text-sm focus:outline-hidden focus:border-teal-400"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5 mb-1">
+                        <Phone className="w-3.5 h-3.5 text-teal-400" /> Namba ya Simu
+                      </label>
+                      <input
+                        type="tel"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="0712 345 678"
+                        className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white font-mono text-sm focus:outline-hidden focus:border-teal-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5 mb-1">
+                        <Lock className="w-3.5 h-3.5 text-emerald-400" /> PIN ya Siri
+                      </label>
+                      <input
+                        type="password"
+                        maxLength={6}
+                        value={pin}
+                        onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+                        placeholder="1234"
+                        className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white font-mono text-sm tracking-widest focus:outline-hidden focus:border-teal-400"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-bold text-neutral-300 block mb-1">
+                      Kikomo cha Malipo ya Kiganja kwa Siku:
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {[100000, 250000, 500000].map((lim) => (
+                        <button
+                          key={lim}
+                          type="button"
+                          onClick={() => setDailyLimit(lim)}
+                          className={`py-2.5 px-2 rounded-xl text-xs font-mono font-bold border transition-all cursor-pointer tabular-nums ${
+                            dailyLimit === lim
+                              ? 'bg-teal-500/20 border-teal-400 text-white'
+                              : 'bg-white/5 border-white/5 text-neutral-400'
+                          }`}
+                        >
+                          TZS {lim >= 1000000 ? `${lim / 1000000}M` : `${lim / 1000}k`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleProceedToCamera}
+                  className="w-full min-h-[44px] py-3.5 rounded-2xl bg-gradient-to-r from-teal-400 to-emerald-500 hover:from-teal-300 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-teal-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all mt-2 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Endelea Kuskani Kiganja (Hatua 3)</span>
+                </button>
+              </div>
+            )}
+
+            {step === 'camera_capture' && (
+              <div className="space-y-3.5 flex flex-col items-center">
+                <div className="w-full grid grid-cols-3 gap-2">
+                  {PALM_CAPTURE_STAGES.map((st, idx) => {
+                    const done = idx < capturedTemplates.length;
+                    const active = idx === stageIndex;
+                    return (
+                      <div
+                        key={st.id}
+                        className={`p-2 rounded-xl border text-left transition-all ${
+                          done
+                            ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                            : active
+                            ? 'bg-teal-500/15 border-teal-400 text-white'
+                            : 'bg-white/5 border-white/10 text-neutral-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[10px] font-mono font-bold">
+                          <span>HATUA {idx + 1}/3</span>
+                          {done && <Check className="w-3 h-3 text-emerald-400" />}
+                        </div>
+                        <p className="text-[10px] font-bold truncate mt-0.5">
+                          {st.id === 'open_center' ? 'Kiganja Wazi' : st.id === 'liveness_flex' ? 'Kunja Vidole' : 'Thibitisha'}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className={`relative w-full aspect-[4/3] rounded-3xl overflow-hidden border-4 ${
+                    liveQualityOk && isPalmReady ? 'border-emerald-400/80' : 'border-teal-500/60'
+                  } bg-black flex items-center justify-center shadow-2xl transition-colors`}
+                >
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    autoPlay
+                    className={`absolute inset-0 w-full h-full object-cover ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''}`}
+                  />
+
+                  <BiometricPalmCanvas
+                    videoRef={videoRef}
+                    onPalmTracked={handlePalmTracked}
+                    mirrored={cameraFacing === 'user'}
+                    phase="align_center"
+                    hudMode="mesh"
+                    palmConfidence={liveConfidence}
+                    lightingQuality={liveLux}
+                    distanceCm={liveDistance}
+                    showCornerStats={false}
+                  />
+
+                  <div className="absolute top-2.5 right-2.5 z-20">
+                    <button
+                      type="button"
+                      onClick={() => setCameraFacing((prev) => (prev === 'user' ? 'environment' : 'user'))}
+                      className="px-2.5 py-1 rounded-full bg-black/75 border border-white/15 text-[10px] font-bold text-teal-300 flex items-center gap-1 cursor-pointer"
+                    >
+                      <SwitchCamera className="w-3.5 h-3.5" />
+                      <span>{cameraFacing === 'user' ? 'Mbele' : 'Nyuma'}</span>
+                    </button>
+                  </div>
+
+                  <div className="absolute bottom-2.5 inset-x-3 z-20 pointer-events-none flex justify-center">
+                    <span
+                      className={`text-[10px] font-mono px-3 py-1 rounded-full border ${
+                        isPalmReady && liveQualityOk
+                          ? 'bg-emerald-950/90 text-emerald-300 border-emerald-400/40'
+                          : 'bg-black/85 text-amber-300 border-amber-500/40'
+                      }`}
+                    >
+                      {isPalmReady ? liveQualityHint : 'Weka kiganja wazi ndani ya fremu'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="w-full grid grid-cols-4 gap-1.5 text-center font-mono text-[10px] tabular-nums">
+                  <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <span className="text-neutral-400 block text-[9px]">MKONO</span>
+                    <strong className="text-teal-300">
+                      {liveHandedness === 'Left' ? 'Kushoto' : liveHandedness === 'Right' ? 'Kulia' : '---'}
+                    </strong>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <span className="text-neutral-400 block text-[9px]">UWAZI</span>
+                    <strong className={liveOpenness >= 58 ? 'text-emerald-400' : 'text-amber-400'}>{liveOpenness}%</strong>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <span className="text-neutral-400 block text-[9px]">MWANGA</span>
+                    <strong className={liveLux >= 24 ? 'text-emerald-400' : 'text-amber-400'}>{liveLux}</strong>
+                  </div>
+                  <div className="p-1.5 rounded-xl bg-white/5 border border-white/10">
+                    <span className="text-neutral-400 block text-[9px]">UBORA</span>
+                    <strong className={liveQualityOk ? 'text-emerald-400' : 'text-amber-400'}>{liveQualityScore}%</strong>
+                  </div>
+                </div>
+
+                {(captureError || cameraError) && (
+                  <div className="w-full p-3 rounded-2xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span>{captureError || cameraError}</span>
+                  </div>
+                )}
+
+                <div className="w-full p-3 rounded-2xl bg-teal-950/30 border border-teal-500/25 text-center space-y-1">
+                  <div className="flex items-center justify-center gap-1.5 text-sm font-black text-white">
+                    <Hand className="w-4 h-4 text-teal-400" />
+                    <span>{activeStage.title}</span>
+                  </div>
+                  <p className="text-xs text-neutral-300">{activeStage.instruction}</p>
+                  {activeStage.id === 'liveness_flex' && livePinchCount >= 1 && (
+                    <p className="text-[11px] font-mono text-emerald-400 font-bold">✓ Mwendo wa uhai (Liveness) umethibitishwa!</p>
+                  )}
+                </div>
+
+                <div className="flex flex-col w-full gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isStageBusy}
+                    onClick={() => captureCurrentStage(true)}
+                    className="w-full min-h-[44px] py-3 rounded-2xl bg-gradient-to-r from-teal-400 to-emerald-500 hover:from-teal-300 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-teal-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    {isStageBusy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    <span>
+                      {stageIndex + 1 < PALM_CAPTURE_STAGES.length
+                        ? `Nasa Kiganja (${stageIndex + 1}/3)`
+                        : 'Kamilisha & Hifadhi Palm Pay'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setAutoCaptureEnabled(!autoCaptureEnabled)}
+                    className={`w-full py-2 rounded-xl border text-[11px] font-bold cursor-pointer ${
+                      autoCaptureEnabled
+                        ? 'bg-teal-500/15 border-teal-500/30 text-teal-300'
+                        : 'bg-white/5 border-white/10 text-neutral-400'
+                    }`}
+                  >
+                    Auto-Capture: {autoCaptureEnabled ? 'IMEWASHWA' : 'IMEZIMWA'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {step === 'analyzing_mesh' && (
+              <div className="py-8 flex flex-col items-center justify-center space-y-4 text-center">
+                <div className="relative w-24 h-24 rounded-3xl bg-teal-500/10 border-2 border-teal-400 flex items-center justify-center shadow-lg shadow-teal-500/30 overflow-hidden">
+                  {capturedPhoto ? (
+                    <img src={capturedPhoto} alt="Captured Palm" className="w-full h-full object-cover opacity-75" />
+                  ) : (
+                    <RefreshCw className="w-10 h-10 text-teal-400 animate-spin" />
+                  )}
+                  <Sparkles className="w-5 h-5 text-amber-300 absolute top-2 right-2" />
+                </div>
+
+                <div className="space-y-1">
+                  <h4 className="text-base font-black text-white">Inaunganisha Alama 96-D za Kiganja...</h4>
+                  <p className="text-xs text-neutral-400 font-mono">Palm ID: {palmEmbeddingId}</p>
+                </div>
+
+                <div className="w-full max-w-xs bg-neutral-800 rounded-full h-2 overflow-hidden mt-2">
+                  <motion.div
+                    className="h-full bg-gradient-to-r from-teal-400 to-emerald-400"
+                    style={{ width: `${analysisProgress}%` }}
+                    transition={{ duration: 0.3 }}
+                  />
+                </div>
+                <span className="text-xs font-mono text-teal-300 tabular-nums">{analysisProgress}% Complete</span>
+              </div>
+            )}
+
+            {step === 'completed' && (
+              <div className="py-6 flex flex-col items-center justify-center space-y-3 text-center">
+                <div className="w-20 h-20 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-[0_0_35px_#10b981]">
+                  <Check className="w-10 h-10 stroke-[3]" />
+                </div>
+
+                <div className="space-y-1">
+                  <h4 className="text-lg font-black text-white">Hongera, Palm Pay Imewashwa!</h4>
+                  <p className="text-xs text-emerald-300 font-bold">
+                    {fullName} &bull; {phone}
+                  </p>
+                  <p className="text-xs text-neutral-400 max-w-xs mt-2">
+                    Kiganja chako kimehifadhiwa kwenye mfumo. Sasa unaweza kulipa kwa kuonyesha kiganja kwa Wakala, POS Kaunta, au Kiosk!
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        </motion.div>
+      </div>
+    </AnimatePresence>
+  );
+};

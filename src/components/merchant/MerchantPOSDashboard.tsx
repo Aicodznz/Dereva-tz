@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
-  Store, Utensils, Building2, ScanFace, CheckCircle2, 
+  Store, Utensils, Building2, ScanFace, Hand, CheckCircle2, 
   AlertCircle, X, ShieldCheck, RefreshCw, Volume2, 
   VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, 
@@ -12,11 +12,15 @@ import { QRCodeSVG } from 'qrcode.react';
 import { Link, useNavigate } from 'react-router-dom';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
+import { BiometricPalmCanvas, PalmTrackResult } from '../papopay/BiometricPalmCanvas';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
+import { PalmRegistrationModal } from '../papopay/PalmRegistrationModal';
 import { ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
+import { ensurePalmModelsLoaded, PalmTemplateEntry } from '../../lib/palmBiometrics';
 import {
   subscribeEnrolledFaceCustomers,
   identifyCustomerFromCamera,
+  identifyCustomerByPalm,
   recordWakalaFaceTransaction,
   RegisteredFaceCustomer
 } from '../../lib/faceRegistry';
@@ -62,10 +66,16 @@ interface SimulatedCustomer {
   name: string;
   phone: string;
   normalizedPhone?: string;
-  walletBalance: number;
   faceEmbeddingId: string;
   faceDescriptor?: number[];
   faceTemplates?: FaceTemplateEntry[];
+  hasFaceEnrolled?: boolean;
+  hasPalmEnrolled?: boolean;
+  palmEmbeddingId?: string;
+  palmDescriptor?: number[];
+  palmTemplates?: PalmTemplateEntry[];
+  palmPhotoUrl?: string;
+  palmHandedness?: 'Left' | 'Right';
   avatar: string;
   isRegistered: boolean;
   matchConfidence?: number;
@@ -77,8 +87,10 @@ const POS_CLIENTS_DB: SimulatedCustomer[] = [
     id: 'cust_baraka',
     name: 'Baraka Juma Mrema',
     phone: '0754 *** 892',
-    walletBalance: 3450000,
     faceEmbeddingId: 'EMB-TZ-DAR-9821-VERIFIED',
+    hasFaceEnrolled: true,
+    hasPalmEnrolled: true,
+    palmEmbeddingId: 'PALM-TZ-DAR-9821-VERIFIED',
     avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
     isRegistered: true
   },
@@ -86,8 +98,10 @@ const POS_CLIENTS_DB: SimulatedCustomer[] = [
     id: 'cust_zawadi',
     name: 'Zawadi Bakari Said',
     phone: '0713 *** 401',
-    walletBalance: 820000,
     faceEmbeddingId: 'EMB-TZ-DAR-4102-VERIFIED',
+    hasFaceEnrolled: true,
+    hasPalmEnrolled: true,
+    palmEmbeddingId: 'PALM-TZ-DAR-4102-VERIFIED',
     avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
     isRegistered: true
   },
@@ -95,8 +109,10 @@ const POS_CLIENTS_DB: SimulatedCustomer[] = [
     id: 'cust_kelvin',
     name: 'Kelvin Mwamba',
     phone: '0788 *** 619',
-    walletBalance: 125000,
     faceEmbeddingId: 'EMB-TZ-DAR-7719-VERIFIED',
+    hasFaceEnrolled: true,
+    hasPalmEnrolled: true,
+    palmEmbeddingId: 'PALM-TZ-DAR-7719-VERIFIED',
     avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80',
     isRegistered: true
   },
@@ -104,8 +120,9 @@ const POS_CLIENTS_DB: SimulatedCustomer[] = [
     id: 'cust_unregistered',
     name: 'Mgeni Hajajisajili (Unregistered)',
     phone: '0769 *** 000',
-    walletBalance: 0,
     faceEmbeddingId: 'UNREGISTERED_NULL',
+    hasFaceEnrolled: false,
+    hasPalmEnrolled: false,
     avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
     isRegistered: false
   }
@@ -159,11 +176,13 @@ export default function MerchantPOSDashboard() {
   const [scanMode, setScanMode] = useState<'live' | 'demo'>('live');
 
   // Biometric verification state
+  const [biometricMode, setBiometricMode] = useState<'face' | 'palm'>('face');
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationPhase, setVerificationPhase] = useState<'idle' | 'align' | 'verifying' | 'success' | 'unregistered'>('idle');
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isEnrollOpen, setIsEnrollOpen] = useState(false);
+  const [isPalmEnrollOpen, setIsPalmEnrollOpen] = useState(false);
   const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(false);
   const [liveTrack, setLiveTrack] = useState<FaceTrackResult>({
     detected: false,
@@ -184,6 +203,27 @@ export default function MerchantPOSDashboard() {
     qualityOk: false,
     qualityScore: 0,
     qualityHint: 'Weka uso katikati ya kamera',
+    usingRealLandmarks: false
+  });
+  const [livePalmTrack, setLivePalmTrack] = useState<PalmTrackResult>({
+    detected: false,
+    confidence: 0,
+    handedness: 'Unknown',
+    palmX: 0,
+    palmY: 0,
+    palmWidth: 0,
+    palmHeight: 0,
+    brightness: 85,
+    distanceCm: 38,
+    sharpness: 70,
+    palmSpread: 0,
+    pinchDistance: 0,
+    isOpenPalm: false,
+    pinchCount: 0,
+    livenessObserved: false,
+    qualityOk: false,
+    qualityScore: 0,
+    qualityHint: 'Onyesha kiganja wazi mbele ya kamera',
     usingRealLandmarks: false
   });
 
@@ -234,21 +274,28 @@ export default function MerchantPOSDashboard() {
   useEffect(() => {
     startCamera();
     ensureFaceModelsLoaded().catch(() => {});
+    ensurePalmModelsLoaded().catch(() => {});
     const unsub = subscribeEnrolledFaceCustomers((loaded: RegisteredFaceCustomer[]) => {
       const liveMapped: SimulatedCustomer[] = loaded
-        .filter((c) => c.isRegistered)
+        .filter((c) => c.isRegistered || c.hasPalmEnrolled)
         .map((c) => ({
           id: c.id,
           uid: c.uid,
           name: c.name,
           phone: c.phone,
           normalizedPhone: c.normalizedPhone,
-          walletBalance: c.walletBalance,
           faceEmbeddingId: c.faceEmbeddingId,
           faceDescriptor: c.faceDescriptor,
           faceTemplates: c.faceTemplates,
-          avatar: c.photoUrl,
-          isRegistered: true,
+          hasFaceEnrolled: Boolean(c.hasFaceEnrolled ?? c.isRegistered),
+          hasPalmEnrolled: Boolean(c.hasPalmEnrolled),
+          palmEmbeddingId: c.palmEmbeddingId,
+          palmDescriptor: c.palmDescriptor,
+          palmTemplates: c.palmTemplates,
+          palmPhotoUrl: c.palmPhotoUrl,
+          palmHandedness: c.palmHandedness,
+          avatar: c.photoUrl || c.palmPhotoUrl || POS_CLIENTS_DB[0].avatar,
+          isRegistered: c.isRegistered,
           source: c.source || 'firestore'
         }));
       setCustomers([
@@ -256,7 +303,7 @@ export default function MerchantPOSDashboard() {
         ...POS_CLIENTS_DB.map((c) => ({ ...c, source: 'demo' as const }))
       ]);
     });
-    speak(`Karibu kwenye Kaunta ya POS ya ${merchantProfile.merchantStoreName}. Mfumo wa malipo ya uso upo tayari.`);
+    speak(`Karibu kwenye Kaunta ya POS ya ${merchantProfile.merchantStoreName}. Mfumo wa malipo ya uso na kiganja upo tayari.`);
     return () => {
       unsub();
       stopCamera();
@@ -327,7 +374,7 @@ export default function MerchantPOSDashboard() {
     toast.success(`Bidhaa mpya "${newItem.name}" imeongezwa kwenye katalogi!`);
   };
 
-  // Execute Face Checkout (Live 1:N Biometrics or explicit Demo selection)
+  // Execute Face or Palm Checkout (Live 1:N Biometrics or explicit Demo selection)
   const handleExecuteFaceCheckout = async () => {
     if (isVerifying) return;
     if (cartItems.length === 0) {
@@ -337,7 +384,11 @@ export default function MerchantPOSDashboard() {
 
     setIsVerifying(true);
     setVerificationPhase('align');
-    speak("Mteja anaombwa kutazama mbele ya kamera ili kulipa bili.");
+    speak(
+      biometricMode === 'palm'
+        ? 'Mteja anaombwa kuweka kiganja chake mbele ya kamera ili kulipa bili.'
+        : 'Mteja anaombwa kutazama mbele ya kamera ili kulipa bili.'
+    );
 
     try {
       let payer: SimulatedCustomer | null = selectedCustomer;
@@ -350,121 +401,212 @@ export default function MerchantPOSDashboard() {
           return;
         }
         setVerificationPhase('verifying');
-        const livePool: RegisteredFaceCustomer[] = customers
-          .filter((c) => c.isRegistered && c.source !== 'demo')
-          .map((c) => ({
-            id: c.id,
-            uid: c.uid,
-            name: c.name,
-            phone: c.phone,
-            normalizedPhone: c.normalizedPhone || normalizeTzPhone(c.phone),
-            walletBalance: c.walletBalance,
-            faceEmbeddingId: c.faceEmbeddingId,
-            faceDescriptor: c.faceDescriptor,
-            faceTemplates: c.faceTemplates,
-            photoUrl: c.avatar,
-            isRegistered: true,
-            source: c.source
-          }));
 
-        const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
-          mirrored: true,
-          maxDistance: 0.57,
-          enforceQuality: true,
-          requireLiveness: requireSmileOrBlink,
-          livenessSignals: {
-            blinkCount: liveTrack.blinkCount,
-            isSmiling: liveTrack.isSmiling
+        if (biometricMode === 'palm') {
+          const palmPool: RegisteredFaceCustomer[] = customers
+            .filter((c) => c.hasPalmEnrolled && c.source !== 'demo')
+            .map((c) => ({
+              id: c.id,
+              uid: c.uid,
+              name: c.name,
+              phone: c.phone,
+              normalizedPhone: c.normalizedPhone || normalizeTzPhone(c.phone),
+              faceEmbeddingId: c.faceEmbeddingId,
+              hasPalmEnrolled: true,
+              palmEmbeddingId: c.palmEmbeddingId,
+              palmDescriptor: c.palmDescriptor,
+              palmTemplates: c.palmTemplates,
+              palmPhotoUrl: c.palmPhotoUrl,
+              palmHandedness: c.palmHandedness,
+              photoUrl: c.palmPhotoUrl || c.avatar,
+              isRegistered: Boolean(c.isRegistered),
+              source: c.source
+            }));
+
+          const res = await identifyCustomerByPalm(videoRef.current, palmPool, {
+            mirrored: true,
+            maxDistance: 0.34,
+            enforceQuality: true,
+            requireLiveness: requireSmileOrBlink,
+            livenessSignals: {
+              pinchCount: livePalmTrack.pinchCount,
+              livenessObserved: livePalmTrack.livenessObserved
+            }
+          });
+
+          if (res.status === 'no_palm' || res.status === 'low_quality') {
+            toast.warning(res.message || 'Hakuna kiganja kilichoonekana wazi mbele ya kamera.');
+            setVerificationPhase('idle');
+            setIsVerifying(false);
+            return;
           }
-        });
 
-        if (res.status === 'no_face' || res.status === 'low_quality') {
-          toast.warning(res.message || 'Hakuna uso ulioonekana wazi mbele ya kamera.');
-          setVerificationPhase('idle');
-          setIsVerifying(false);
-          return;
+          if (res.status === 'spoof_suspected') {
+            toast.warning(res.message || 'Tafadhali kunja vidole kidogo kisha uvifungue kuthibitisha uhai.');
+            speak('Tafadhali kunja vidole kidogo kisha uvifungue.');
+            setVerificationPhase('idle');
+            setIsVerifying(false);
+            return;
+          }
+
+          if (res.status !== 'matched' || !res.customer) {
+            setSelectedCustomer(null);
+            setVerificationPhase('unregistered');
+            setIsVerifying(false);
+            speak('Samahani, kiganja chako hakijasajiliwa kwenye PapoPay. Tafadhali sajili kiganja kwanza.');
+            toast.error(res.message || 'Kiganja Hakijasajiliwa! Mteja bado hajasajili Palm Pay.', { icon: '⚠️' });
+            return;
+          }
+
+          payer = {
+            id: res.customer.id,
+            uid: res.customer.uid,
+            name: res.customer.name,
+            phone: res.customer.phone,
+            normalizedPhone: res.customer.normalizedPhone,
+            faceEmbeddingId: res.customer.faceEmbeddingId || res.customer.palmEmbeddingId || '',
+            hasFaceEnrolled: res.customer.hasFaceEnrolled,
+            hasPalmEnrolled: true,
+            palmEmbeddingId: res.customer.palmEmbeddingId,
+            palmDescriptor: res.customer.palmDescriptor,
+            palmTemplates: res.customer.palmTemplates,
+            palmPhotoUrl: res.customer.palmPhotoUrl,
+            palmHandedness: res.customer.palmHandedness,
+            avatar: res.customer.palmPhotoUrl || res.customer.photoUrl,
+            isRegistered: true,
+            matchConfidence: res.match?.confidencePct || 96.5,
+            source: res.customer.source
+          };
+        } else {
+          const livePool: RegisteredFaceCustomer[] = customers
+            .filter((c) => c.isRegistered && c.source !== 'demo')
+            .map((c) => ({
+              id: c.id,
+              uid: c.uid,
+              name: c.name,
+              phone: c.phone,
+              normalizedPhone: c.normalizedPhone || normalizeTzPhone(c.phone),
+              faceEmbeddingId: c.faceEmbeddingId,
+              faceDescriptor: c.faceDescriptor,
+              faceTemplates: c.faceTemplates,
+              photoUrl: c.avatar,
+              isRegistered: true,
+              source: c.source
+            }));
+
+          const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
+            mirrored: true,
+            maxDistance: 0.57,
+            enforceQuality: true,
+            requireLiveness: requireSmileOrBlink,
+            livenessSignals: {
+              blinkCount: liveTrack.blinkCount,
+              isSmiling: liveTrack.isSmiling
+            }
+          });
+
+          if (res.status === 'no_face' || res.status === 'low_quality') {
+            toast.warning(res.message || 'Hakuna uso ulioonekana wazi mbele ya kamera.');
+            setVerificationPhase('idle');
+            setIsVerifying(false);
+            return;
+          }
+
+          if (res.status === 'spoof_suspected') {
+            toast.warning(res.message || 'Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.');
+            speak('Tafadhali tabasamu kidogo au pepesa macho.');
+            setVerificationPhase('idle');
+            setIsVerifying(false);
+            return;
+          }
+
+          if (res.status !== 'matched' || !res.customer) {
+            setSelectedCustomer(null);
+            setVerificationPhase('unregistered');
+            setIsVerifying(false);
+            speak("Samahani, uso wako haujasajiliwa kwenye PapoPay. Tafadhali sajili uso wako ili uweze kulipa.");
+            toast.error(res.message || "Uso Haujasajiliwa! Mteja bado hajasajili Face ID.", { icon: '⚠️' });
+            return;
+          }
+
+          payer = {
+            id: res.customer.id,
+            uid: res.customer.uid,
+            name: res.customer.name,
+            phone: res.customer.phone,
+            normalizedPhone: res.customer.normalizedPhone,
+            faceEmbeddingId: res.customer.faceEmbeddingId,
+            faceDescriptor: res.customer.faceDescriptor,
+            faceTemplates: res.customer.faceTemplates,
+            hasFaceEnrolled: true,
+            hasPalmEnrolled: res.customer.hasPalmEnrolled,
+            palmEmbeddingId: res.customer.palmEmbeddingId,
+            avatar: res.customer.photoUrl,
+            isRegistered: true,
+            matchConfidence: res.match?.confidencePct || 96.5,
+            source: res.customer.source
+          };
         }
-
-        if (res.status === 'spoof_suspected') {
-          toast.warning(res.message || 'Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.');
-          speak('Tafadhali tabasamu kidogo au pepesa macho.');
-          setVerificationPhase('idle');
-          setIsVerifying(false);
-          return;
-        }
-
-        if (res.status !== 'matched' || !res.customer) {
-          setSelectedCustomer(null);
-          setVerificationPhase('unregistered');
-          setIsVerifying(false);
-          speak("Samahani, uso wako haujasajiliwa kwenye PapoPay. Tafadhali sajili uso wako ili uweze kulipa.");
-          toast.error(res.message || "Uso Haujasajiliwa! Mteja bado hajasajili Face ID.", { icon: '⚠️' });
-          return;
-        }
-
-        payer = {
-          id: res.customer.id,
-          uid: res.customer.uid,
-          name: res.customer.name,
-          phone: res.customer.phone,
-          normalizedPhone: res.customer.normalizedPhone,
-          walletBalance: res.customer.walletBalance,
-          faceEmbeddingId: res.customer.faceEmbeddingId,
-          faceDescriptor: res.customer.faceDescriptor,
-          faceTemplates: res.customer.faceTemplates,
-          avatar: res.customer.photoUrl,
-          isRegistered: true,
-          matchConfidence: res.match?.confidencePct || 96.5,
-          source: res.customer.source
-        };
       } else {
-        if (!payer || payer.isRegistered === false) {
+        const isTargetEnrolled =
+          biometricMode === 'palm'
+            ? payer && payer.hasPalmEnrolled !== false && payer.isRegistered !== false
+            : payer && payer.isRegistered !== false;
+        if (!isTargetEnrolled) {
           setVerificationPhase('unregistered');
           setIsVerifying(false);
-          speak("Samahani, uso wako haujasajiliwa kwenye PapoPay.");
-          toast.error("Uso Haujasajiliwa! Mteja bado hajasajili Face ID.", { icon: '⚠️' });
+          speak(
+            biometricMode === 'palm'
+              ? 'Samahani, kiganja chako hakijasajiliwa kwenye PapoPay.'
+              : 'Samahani, uso wako haujasajiliwa kwenye PapoPay.'
+          );
+          toast.error(
+            biometricMode === 'palm'
+              ? 'Kiganja Hakijasajiliwa! Mteja bado hajasajili Palm Pay.'
+              : 'Uso Haujasajiliwa! Mteja bado hajasajili Face ID.',
+            { icon: '⚠️' }
+          );
           return;
         }
         setVerificationPhase('verifying');
       }
 
-      if (payer.walletBalance < cartTotal) {
-        toast.error(`Salio la ${payer.name} halitoshi (Salio: TZS ${payer.walletBalance.toLocaleString()})`);
-        speak("Samahani, salio la mteja halitoshi kulipia bili hii.");
-        setVerificationPhase('idle');
-        setIsVerifying(false);
-        return;
-      }
-
-      const newBalance = Math.max(0, payer.walletBalance - cartTotal);
       const txId = `POS-SALE-${Math.floor(100000 + Math.random() * 900000)}`;
 
-      if (payer.source !== 'demo') {
-        await recordWakalaFaceTransaction({
-          customer: {
-            id: payer.id,
-            uid: payer.uid,
-            name: payer.name,
-            phone: payer.phone,
-            normalizedPhone: payer.normalizedPhone || normalizeTzPhone(payer.phone),
-            walletBalance: payer.walletBalance,
-            faceEmbeddingId: payer.faceEmbeddingId,
-            faceDescriptor: payer.faceDescriptor,
-            photoUrl: payer.avatar,
-            isRegistered: true,
-            source: payer.source
-          },
-          txId,
-          type: 'merchant_pos',
-          typeLabel: `POS Checkout (${merchantProfile.merchantStoreName})`,
-          amount: cartTotal,
-          commission: 0,
-          newBalance,
-          wakalaId: merchantProfile.posTerminalId,
-          wakalaName: merchantProfile.merchantStoreName,
-          securityMethod: 'Merchant POS Face ID 1:N',
-          faceConfidence: payer.matchConfidence || 99.0
-        });
+      if (payer!.source !== 'demo') {
+        try {
+          await recordWakalaFaceTransaction({
+            customer: {
+              id: payer!.id,
+              uid: payer!.uid,
+              name: payer!.name,
+              phone: payer!.phone,
+              normalizedPhone: payer!.normalizedPhone || normalizeTzPhone(payer!.phone),
+              faceEmbeddingId: payer!.faceEmbeddingId,
+              faceDescriptor: payer!.faceDescriptor,
+              palmEmbeddingId: payer!.palmEmbeddingId,
+              hasPalmEnrolled: payer!.hasPalmEnrolled,
+              photoUrl: payer!.avatar,
+              isRegistered: true,
+              source: payer!.source
+            },
+            txId,
+            type: 'merchant_pos',
+            typeLabel: `POS Checkout (${merchantProfile.merchantStoreName})`,
+            amount: cartTotal,
+            commission: 0,
+            wakalaId: merchantProfile.posTerminalId,
+            wakalaName: merchantProfile.merchantStoreName,
+            securityMethod: biometricMode === 'palm' ? 'Merchant POS Palm Pay 1:N' : 'Merchant POS Face ID 1:N',
+            faceConfidence: payer!.matchConfidence || 99.0
+          });
+        } catch (txErr: any) {
+          toast.error(txErr?.message || 'Salio la mteja halitoshi kulipia bili hii.');
+          speak('Samahani, malipo hayakukamilika. Mteja anaweza kuangalia salio lake kwenye PapoPay App au WhatsApp.');
+          setVerificationPhase('idle');
+          setIsVerifying(false);
+          return;
+        }
       }
 
       setVerificationPhase('success');
@@ -475,23 +617,25 @@ export default function MerchantPOSDashboard() {
       setTodaySales(prev => prev + cartTotal);
       setTodayCustomers(prev => prev + 1);
 
-      const updatedPayer: SimulatedCustomer = { ...payer, walletBalance: newBalance };
-      setCustomers(prev => prev.map(c => c.id === payer!.id ? updatedPayer : c));
-      setSelectedCustomer(updatedPayer);
+      setCustomers(prev => prev.map(c => c.id === payer!.id ? payer! : c));
+      setSelectedCustomer(payer);
 
-      speak(`Malipo ya shilingi ${cartTotal.toLocaleString()} yamethibitishwa kwa uso wa ${payer.name.split(' ')[0]}. Risiti ya TRA imetolewa. Asante na karibu tena.`);
-      toast.success(`Malipo ya TZS ${cartTotal.toLocaleString()} Yamethibitishwa (${payer.name})!`, { icon: '✨' });
+      speak(
+        `Malipo ya shilingi ${cartTotal.toLocaleString()} yamethibitishwa kwa ${biometricMode === 'palm' ? 'kiganja' : 'uso'} cha ${payer!.name.split(' ')[0]}. Risiti ya TRA imetolewa. Asante na karibu tena.`
+      );
+      toast.success(`Malipo ya TZS ${cartTotal.toLocaleString()} Yamethibitishwa (${payer!.name})!`, { icon: '✨' });
 
       const receipt = {
         txId,
-        customerName: payer.name,
-        customerPhone: payer.phone,
-        customerPhoto: payer.avatar,
+        customerName: payer!.name,
+        customerPhone: payer!.phone,
+        customerPhoto: payer!.avatar,
         storeName: merchantProfile.merchantStoreName,
         posTerminalId: merchantProfile.posTerminalId,
         items: [...cartItems],
         amount: cartTotal,
-        faceConfidence: Number((payer.matchConfidence || 96.5).toFixed(1)),
+        biometricLabel: biometricMode === 'palm' ? 'Kiganja Kimethibitishwa' : 'Uso Umethibitishwa',
+        faceConfidence: Number((payer!.matchConfidence || 96.5).toFixed(1)),
         time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
         date: 'Leo'
       };
@@ -671,8 +815,49 @@ export default function MerchantPOSDashboard() {
         {/* MAIN POS VIEW: CAMERA SCANNER (LEFT) & BILLING CART (RIGHT) */}
         <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* LEFT: CUSTOMER CAMERA SCANNER & SIMULATOR (6 COLS) */}
-          <div className="lg:col-span-6 flex flex-col items-center space-y-4">
-            <div className="relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 border-cyan-500/40 bg-black flex items-center justify-center shadow-2xl shadow-cyan-950/60">
+          <div className="lg:col-span-6 flex flex-col items-center space-y-3">
+            {/* Biometric Mode Toggle */}
+            <div className="w-full flex items-center justify-between gap-2 bg-[#0a1120] px-3.5 py-2 rounded-2xl border border-white/10">
+              <span className="text-[11px] font-bold text-neutral-300">Njia ya Malipo Kaunta:</span>
+              <div className="flex items-center gap-1 bg-black/50 p-1 rounded-xl border border-white/10 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBiometricMode('face');
+                    setVerificationPhase('idle');
+                    triggerHapticTap();
+                  }}
+                  className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    biometricMode === 'face'
+                      ? 'bg-cyan-500 text-neutral-950 font-black'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  <ScanFace className="w-3.5 h-3.5" />
+                  <span>Uso (Face ID)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBiometricMode('palm');
+                    setVerificationPhase('idle');
+                    triggerHapticTap();
+                  }}
+                  className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    biometricMode === 'palm'
+                      ? 'bg-emerald-500 text-neutral-950 font-black'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  <Hand className="w-3.5 h-3.5" />
+                  <span>Kiganja (Palm Pay)</span>
+                </button>
+              </div>
+            </div>
+
+            <div className={`relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 bg-black flex items-center justify-center shadow-2xl ${
+              biometricMode === 'palm' ? 'border-emerald-500/45 shadow-emerald-950/50' : 'border-cyan-500/40 shadow-cyan-950/60'
+            }`}>
               <video
                 ref={videoRef}
                 playsInline
@@ -681,34 +866,60 @@ export default function MerchantPOSDashboard() {
                 className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
               />
 
-              {/* 68-Landmark & YOLO Biometric Canvas */}
-              <BiometricFaceCanvas
-                videoRef={videoRef}
-                onFaceTracked={setLiveTrack}
-                mirrored={true}
-                phase={
-                  verificationPhase === 'unregistered'
-                    ? 'unregistered'
-                    : verificationPhase === 'success'
-                    ? 'success'
-                    : verificationPhase === 'verifying'
-                    ? 'verifying'
-                    : 'align_center'
-                }
-                isUnregistered={Boolean(selectedCustomer && !selectedCustomer.isRegistered) || verificationPhase === 'unregistered'}
-                hudMode={hudMode}
-                faceConfidence={selectedCustomer?.isRegistered ? (selectedCustomer.matchConfidence ?? liveTrack.confidence) : liveTrack.confidence}
-                lightingQuality={liveTrack.brightness}
-                distanceCm={liveTrack.distanceCm}
-                headYaw={liveTrack.headYaw}
-              />
+              {/* Face Mesh or Palm HandLandmarker Biometric Canvas */}
+              {biometricMode === 'palm' ? (
+                <BiometricPalmCanvas
+                  videoRef={videoRef}
+                  onPalmTracked={setLivePalmTrack}
+                  mirrored={true}
+                  phase={
+                    verificationPhase === 'unregistered'
+                      ? 'unregistered'
+                      : verificationPhase === 'success'
+                      ? 'success'
+                      : verificationPhase === 'verifying'
+                      ? 'verifying'
+                      : 'align_center'
+                  }
+                  isUnregistered={Boolean(selectedCustomer && !selectedCustomer.hasPalmEnrolled) || verificationPhase === 'unregistered'}
+                  hudMode={hudMode}
+                  palmConfidence={selectedCustomer?.hasPalmEnrolled ? (selectedCustomer.matchConfidence ?? livePalmTrack.confidence) : livePalmTrack.confidence}
+                  lightingQuality={livePalmTrack.brightness}
+                  distanceCm={livePalmTrack.distanceCm}
+                />
+              ) : (
+                <BiometricFaceCanvas
+                  videoRef={videoRef}
+                  onFaceTracked={setLiveTrack}
+                  mirrored={true}
+                  phase={
+                    verificationPhase === 'unregistered'
+                      ? 'unregistered'
+                      : verificationPhase === 'success'
+                      ? 'success'
+                      : verificationPhase === 'verifying'
+                      ? 'verifying'
+                      : 'align_center'
+                  }
+                  isUnregistered={Boolean(selectedCustomer && !selectedCustomer.isRegistered) || verificationPhase === 'unregistered'}
+                  hudMode={hudMode}
+                  faceConfidence={selectedCustomer?.isRegistered ? (selectedCustomer.matchConfidence ?? liveTrack.confidence) : liveTrack.confidence}
+                  lightingQuality={liveTrack.brightness}
+                  distanceCm={liveTrack.distanceCm}
+                  headYaw={liveTrack.headYaw}
+                />
+              )}
 
               {/* Top Corner AI Tag */}
               <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[58%]">
                 <span className="px-3 py-1 rounded-xl bg-black/80 backdrop-blur-md text-[10px] font-mono text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 truncate tabular-nums">
                   <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                   <span className="truncate">
-                    {liveTrack.detected
+                    {biometricMode === 'palm'
+                      ? livePalmTrack.detected
+                        ? `${livePalmTrack.qualityHint} · ${Math.round(livePalmTrack.confidence)}%`
+                        : 'Customer Palm Scanner · Wave-to-Pay'
+                      : liveTrack.detected
                       ? `${liveTrack.qualityHint} · ${Math.round(liveTrack.sharpness)}%`
                       : 'Customer Face Scanner · Smile-to-Pay'}
                   </span>
@@ -726,7 +937,7 @@ export default function MerchantPOSDashboard() {
                       hudMode === m ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400 hover:text-white'
                     }`}
                   >
-                    {m === 'mesh' ? '68-Mesh' : m === 'neural_box' ? 'YOLO' : 'Depth'}
+                    {m === 'mesh' ? (biometricMode === 'palm' ? '21-Joints' : '68-Mesh') : m === 'neural_box' ? 'YOLO' : 'Depth'}
                   </button>
                 ))}
               </div>
@@ -742,22 +953,28 @@ export default function MerchantPOSDashboard() {
                     <UserX className="w-8 h-8 stroke-[2.5]" />
                   </div>
                   <span className="px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-mono font-black border border-amber-500/40 uppercase mb-1">
-                    Uso Haujasajiliwa Kwenye PapoPay ⚠️
+                    {biometricMode === 'palm' ? 'Kiganja Hakijasajiliwa Kwenye PapoPay' : 'Uso Haujasajiliwa Kwenye PapoPay'}
                   </span>
                   <h3 className="text-xl font-black text-white">
                     MTEJA HAJAJISAJILI!
                   </h3>
                   <p className="text-amber-200 text-xs font-medium mt-1 max-w-xs">
-                    Mteja anaweza kujisajili kwa sekunde 30 tu ili kuanza kulipa kwa uso popote.
+                    {biometricMode === 'palm'
+                      ? 'Mteja anaweza kusajili kiganja chake kwa sekunde 20 ili kulipa kwa Palm Pay popote.'
+                      : 'Mteja anaweza kujisajili kwa sekunde 30 tu ili kuanza kulipa kwa uso popote.'}
                   </p>
 
                   <button
                     type="button"
-                    onClick={() => setIsEnrollOpen(true)}
-                    className="mt-4 px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all"
+                    onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsEnrollOpen(true))}
+                    className="mt-4 px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4" />
-                    <span>Sajili Mteja Mpya Hapa (Face ID)</span>
+                    <span>
+                      {biometricMode === 'palm'
+                        ? 'Sajili Mteja Mpya Hapa (Palm Pay)'
+                        : 'Sajili Mteja Mpya Hapa (Face ID)'}
+                    </span>
                   </button>
                 </motion.div>
               )}
@@ -799,17 +1016,14 @@ export default function MerchantPOSDashboard() {
                       </p>
                     </div>
                   </div>
-
-                  <div className="text-right">
-                    <span className="text-[9px] uppercase font-bold text-neutral-400 block">Salio la Mteja</span>
-                    <span className="text-sm font-mono font-bold text-cyan-300">
-                      TZS {selectedCustomer.walletBalance.toLocaleString()}
-                    </span>
-                  </div>
                 </div>
               ) : (
                 <div className="absolute bottom-3 inset-x-3 z-20 bg-black/80 backdrop-blur-md p-3 rounded-2xl border border-cyan-500/20 flex items-center justify-between text-xs text-cyan-200">
-                  <span>Inasubiri skani ya kamera halisi (Live Face ID)</span>
+                  <span>
+                    {biometricMode === 'palm'
+                      ? 'Inasubiri skani ya kamera halisi (Live Palm Pay)'
+                      : 'Inasubiri skani ya kamera halisi (Live Face ID)'}
+                  </span>
                   <span className="font-mono text-[10px] text-emerald-400">1:N Ready</span>
                 </div>
               )}
@@ -987,7 +1201,7 @@ export default function MerchantPOSDashboard() {
                 </span>
               </div>
 
-              {/* Smile to Pay Checkout Button + Liveness Gate */}
+              {/* Biometric Checkout Button + Liveness Gate */}
               <div className="flex flex-col sm:flex-row gap-2">
                 <button
                   type="button"
@@ -997,12 +1211,18 @@ export default function MerchantPOSDashboard() {
                 >
                   {isVerifying ? (
                     <RefreshCw className="w-5 h-5 animate-spin" />
+                  ) : biometricMode === 'palm' ? (
+                    <Hand className="w-5 h-5" />
                   ) : (
                     <ScanFace className="w-5 h-5" />
                   )}
                   <span>
                     {isVerifying
-                      ? 'Inasoma Uso na Kuthibitisha Malipo...'
+                      ? biometricMode === 'palm'
+                        ? 'Inasoma Kiganja na Kuthibitisha Malipo...'
+                        : 'Inasoma Uso na Kuthibitisha Malipo...'
+                      : biometricMode === 'palm'
+                      ? `Lipa Bili TZS ${cartTotal.toLocaleString()} kwa Kiganja`
                       : `Lipa Bili TZS ${cartTotal.toLocaleString()} kwa Tabasamu`}
                   </span>
                 </button>
@@ -1015,7 +1235,7 @@ export default function MerchantPOSDashboard() {
                       ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
                       : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
                   }`}
-                  title="Zuia picha/video feki kwa kutaka tabasamu au kupepesa macho"
+                  title="Zuia picha/video feki kwa uthibitisho wa uhai"
                 >
                   <ShieldCheck className="w-4 h-4" />
                   <span>Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}</span>
@@ -1082,7 +1302,9 @@ export default function MerchantPOSDashboard() {
                 <div className="w-12 h-12 rounded-full bg-emerald-500/20 text-emerald-400 mx-auto flex items-center justify-center">
                   <CheckCircle2 className="w-7 h-7" />
                 </div>
-                <h3 className="text-base font-black">Stakabadhi ya Malipo ya Uso</h3>
+                <h3 className="text-base font-black">
+                  Stakabadhi ya Malipo ya {lastReceipt.biometricLabel?.includes('Kiganja') ? 'Kiganja' : 'Uso'}
+                </h3>
                 <p className="text-[10px] font-mono text-cyan-300">{lastReceipt.txId}</p>
               </div>
 
@@ -1092,7 +1314,7 @@ export default function MerchantPOSDashboard() {
                   TZS {lastReceipt.amount.toLocaleString()}
                 </span>
                 <p className="text-[10px] text-emerald-400 font-mono mt-0.5 tabular-nums">
-                  Uso Umethibitishwa: {(lastReceipt.faceConfidence ?? 96.5).toFixed(1)}% Match
+                  {lastReceipt.biometricLabel || 'Uso Umethibitishwa'}: {(lastReceipt.faceConfidence ?? 96.5).toFixed(1)}% Match
                 </p>
               </div>
 
@@ -1136,7 +1358,7 @@ export default function MerchantPOSDashboard() {
         )}
       </AnimatePresence>
 
-      {/* ON-THE-SPOT ENROLLMENT MODAL */}
+      {/* ON-THE-SPOT ENROLLMENT MODAL (FACE ID) */}
       <FaceRegistrationModal
         isOpen={isEnrollOpen}
         onClose={() => setIsEnrollOpen(false)}
@@ -1151,10 +1373,12 @@ export default function MerchantPOSDashboard() {
             name: c?.name || regData.name,
             phone: c?.phone || regData.phone,
             normalizedPhone: c?.normalizedPhone || normalizeTzPhone(regData.phone),
-            walletBalance: c?.walletBalance ?? 0,
             faceEmbeddingId: c?.faceEmbeddingId || regData.embeddingId,
             faceDescriptor: c?.faceDescriptor || regData.faceDescriptor,
             faceTemplates: c?.faceTemplates || regData.faceTemplates,
+            hasFaceEnrolled: true,
+            hasPalmEnrolled: c?.hasPalmEnrolled,
+            palmEmbeddingId: c?.palmEmbeddingId,
             avatar: c?.photoUrl || regData.photoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
             isRegistered: true,
             matchConfidence: 99.6,
@@ -1165,6 +1389,42 @@ export default function MerchantPOSDashboard() {
           setVerificationPhase('idle');
           toast.success(`Uso wa ${newCust.name} umesajiliwa kikamilifu! Sasa anaweza kulipa bili kwa uso.`);
           speak(`Uso wa ${newCust.name.split(' ')[0]} umesajiliwa kikamilifu kwenye kaunta.`);
+        }}
+      />
+
+      {/* ON-THE-SPOT ENROLLMENT MODAL (PALM PAY) */}
+      <PalmRegistrationModal
+        isOpen={isPalmEnrollOpen}
+        onClose={() => setIsPalmEnrollOpen(false)}
+        initialName=""
+        initialPhone=""
+        setAsCurrentDeviceProfile={false}
+        onSuccess={(regData) => {
+          const c = regData.customer;
+          const newCust: SimulatedCustomer = {
+            id: c?.id || `cust_${Date.now()}`,
+            uid: c?.uid,
+            name: c?.name || regData.name,
+            phone: c?.phone || regData.phone,
+            normalizedPhone: c?.normalizedPhone || normalizeTzPhone(regData.phone),
+            faceEmbeddingId: c?.faceEmbeddingId || regData.palmEmbeddingId,
+            hasFaceEnrolled: c?.hasFaceEnrolled,
+            hasPalmEnrolled: true,
+            palmEmbeddingId: c?.palmEmbeddingId || regData.palmEmbeddingId,
+            palmDescriptor: c?.palmDescriptor || regData.palmDescriptor,
+            palmTemplates: c?.palmTemplates || regData.palmTemplates,
+            palmPhotoUrl: c?.palmPhotoUrl || regData.palmPhotoUrl,
+            palmHandedness: c?.palmHandedness || regData.palmHandedness,
+            avatar: c?.palmPhotoUrl || c?.photoUrl || regData.palmPhotoUrl || POS_CLIENTS_DB[0].avatar,
+            isRegistered: true,
+            matchConfidence: 99.4,
+            source: 'firestore'
+          };
+          setCustomers(prev => [newCust, ...prev.filter(x => x.id !== newCust.id)]);
+          setSelectedCustomer(newCust);
+          setVerificationPhase('idle');
+          toast.success(`Kiganja cha ${newCust.name} kimesajiliwa kikamilifu! Sasa anaweza kulipa bili kwa kiganja.`, { icon: '✋' });
+          speak(`Kiganja cha ${newCust.name.split(' ')[0]} kimesajiliwa kikamilifu kwenye kaunta.`);
         }}
       />
     </div>

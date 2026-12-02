@@ -95,7 +95,7 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
     dbAdmin.collection('payments').limit(150).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('orders').limit(120).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('admin_audit_logs').limit(100).get().catch(() => ({ docs: [] })),
-    listWakalaFaceCustomers(dbAdmin).catch(() => []),
+    listWakalaFaceCustomers(dbAdmin, { includeAdminBalance: true }).catch(() => []),
   ]);
 
   const wallets: any[] = [];
@@ -109,7 +109,7 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
       walletId: `PP${String(fc.normalizedPhone || key).slice(-7)}`,
       displayName: fc.name,
       phone: fc.phone || fc.normalizedPhone || '',
-      walletBalance: Number(fc.walletBalance || 0),
+      walletBalance: Number(fc.adminOnlyWalletBalance || 0),
       faceEmbeddingId: fc.faceEmbeddingId || 'NOT_ENROLLED',
       hasFaceEnrolled: Boolean(fc.isRegistered),
       hasDescriptor: Array.isArray(fc.faceDescriptor) && fc.faceDescriptor.length === 128,
