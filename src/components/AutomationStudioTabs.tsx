@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 import { doc, setDoc } from 'firebase/firestore';
 import { WhatsAppCustomersManager } from './admin/WhatsAppCustomersManager';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { 
   Brain, 
   Send, 
@@ -184,7 +185,8 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
   const [isSavingTemplates, setIsSavingTemplates] = useState(false);
 
   useEffect(() => {
-    fetch('/api/meta/template-config')
+    getAuthHeaders({}, false)
+      .then((headers) => fetch('/api/meta/template-config', { headers }))
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         const s = data?.settings;
@@ -239,38 +241,42 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
   const [checkoutTplResult, setCheckoutTplResult] = useState<any>(null);
 
   useEffect(() => {
-    fetch('/api/meta/flows/config')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!data?.config) return;
-        const c = data.config;
-        setFlowEnableNative(c.enableNativeFlows !== false);
-        if (c.hubFlowId) setFlowHubId(c.hubFlowId);
-        if (c.papopayFlowId) setFlowPapoPayId(c.papopayFlowId);
-        if (c.rideFlowId) setFlowRideId(c.rideFlowId);
-        if (c.foodFlowId) setFlowFoodId(c.foodFlowId);
-        if (c.checkoutFlowId) setFlowCheckoutId(c.checkoutFlowId);
-        if (c.registerFlowId) setFlowRegisterId(c.registerFlowId);
-        if (c.paymentConfiguration) setFlowPaymentConfig(c.paymentConfiguration);
-        if (data.dataEndpointUri) setFlowDataEndpointUri(data.dataEndpointUri);
-        if (data.schemas) setFlowSchemas(data.schemas);
-      })
-      .catch(() => {});
+    getAuthHeaders({}, false)
+      .then((headers) => {
+        fetch('/api/meta/flows/config', { headers })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data?.config) return;
+            const c = data.config;
+            setFlowEnableNative(c.enableNativeFlows !== false);
+            if (c.hubFlowId) setFlowHubId(c.hubFlowId);
+            if (c.papopayFlowId) setFlowPapoPayId(c.papopayFlowId);
+            if (c.rideFlowId) setFlowRideId(c.rideFlowId);
+            if (c.foodFlowId) setFlowFoodId(c.foodFlowId);
+            if (c.checkoutFlowId) setFlowCheckoutId(c.checkoutFlowId);
+            if (c.registerFlowId) setFlowRegisterId(c.registerFlowId);
+            if (c.paymentConfiguration) setFlowPaymentConfig(c.paymentConfiguration);
+            if (data.dataEndpointUri) setFlowDataEndpointUri(data.dataEndpointUri);
+            if (data.schemas) setFlowSchemas(data.schemas);
+          })
+          .catch(() => {});
 
-    fetch('/api/meta/welcome-config')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!data?.settings) return;
-        const s = data.settings;
-        setWelcomeEnable(s.enableWelcomeMessage !== false);
-        if (s.welcomeIntroSw) setWelcomeIntroSw(s.welcomeIntroSw);
-        if (s.welcomeIntroEn) setWelcomeIntroEn(s.welcomeIntroEn);
-        if (Array.isArray(s.iceBreakers) && s.iceBreakers.length > 0) {
-          setIceBreakers(s.iceBreakers.slice(0, 4));
-        }
-        if (s.lastSyncStatus && s.lastSyncMessage) {
-          setWelcomeSyncStatus({ status: s.lastSyncStatus, message: s.lastSyncMessage });
-        }
+        fetch('/api/meta/welcome-config', { headers })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data?.settings) return;
+            const s = data.settings;
+            setWelcomeEnable(s.enableWelcomeMessage !== false);
+            if (s.welcomeIntroSw) setWelcomeIntroSw(s.welcomeIntroSw);
+            if (s.welcomeIntroEn) setWelcomeIntroEn(s.welcomeIntroEn);
+            if (Array.isArray(s.iceBreakers) && s.iceBreakers.length > 0) {
+              setIceBreakers(s.iceBreakers.slice(0, 4));
+            }
+            if (s.lastSyncStatus && s.lastSyncMessage) {
+              setWelcomeSyncStatus({ status: s.lastSyncStatus, message: s.lastSyncMessage });
+            }
+          })
+          .catch(() => {});
       })
       .catch(() => {});
   }, []);
@@ -280,7 +286,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
     try {
       const res = await fetch('/api/meta/flows/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           enableNativeFlows: flowEnableNative,
           hubFlowId: flowHubId.trim(),
@@ -310,7 +316,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
     try {
       const res = await fetch('/api/meta/flows/publish', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           flowKey,
           wabaId: metaWabaId.trim() || undefined,
@@ -348,7 +354,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
       try {
         const res = await fetch('/api/meta/flows/publish', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
             flowKey: k,
             wabaId: metaWabaId.trim() || undefined,
@@ -395,7 +401,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
     try {
       const res = await fetch('/api/meta/welcome-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           enableWelcomeMessage: welcomeEnable,
           welcomeIntroSw,
@@ -434,7 +440,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
     try {
       const res = await fetch('/api/payments/send-checkout-template', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           recipientPhone: tplTestPhone.trim(),
           itemTitle: tplTestTitle.trim() || 'PapoPay Order',
@@ -773,7 +779,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                   try {
                     const res = await fetch('/api/meta/broadcast-promo', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: await getAuthHeaders(),
                       body: JSON.stringify({
                         message: broadcastMessage.trim(),
                         audience: broadcastAudience,
@@ -823,7 +829,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                     try {
                       const res = await fetch('/api/meta/abandoned-recovery/run', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: await getAuthHeaders(),
                         body: JSON.stringify({}),
                       });
                       const data = await res.json();
@@ -1105,7 +1111,7 @@ export const AutomationStudioTabs: React.FC<AutomationStudioTabsProps> = ({
                   try {
                     const res = await fetch('/api/meta/template-config', {
                       method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
+                      headers: await getAuthHeaders(),
                       body: JSON.stringify({
                         enable24hTemplateFallback: tplEnableFallback,
                         templateLanguageCode: tplLanguageCode.trim() || 'sw',

@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
+import { getAuthHeaders } from '../../lib/authHeaders';
 import {
   AlertTriangle,
   Ban,
@@ -99,10 +100,11 @@ export const WhatsAppCustomersManager: React.FC<WhatsAppCustomersManagerProps> =
   const fetchCustomers = useCallback(async () => {
     setLoading(true);
     try {
+      const headers = await getAuthHeaders({}, false);
       const [custRes, ticketRes, sosRes] = await Promise.all([
-        fetch('/api/meta/customers'),
-        fetch('/api/meta/support-tickets').catch(() => null),
-        fetch('/api/meta/sos-alerts').catch(() => null),
+        fetch('/api/meta/customers', { headers }),
+        fetch('/api/meta/support-tickets', { headers }).catch(() => null),
+        fetch('/api/meta/sos-alerts', { headers }).catch(() => null),
       ]);
       if (!custRes.ok) throw new Error('Imeshindwa kupakia orodha ya wateja');
       const data = await custRes.json();
@@ -134,9 +136,10 @@ export const WhatsAppCustomersManager: React.FC<WhatsAppCustomersManagerProps> =
     }
     setTicketBusyId(ticket.id);
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/meta/support-reply', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           ticketId: ticket.id,
           action,
@@ -178,9 +181,10 @@ export const WhatsAppCustomersManager: React.FC<WhatsAppCustomersManagerProps> =
     const nextBlocked = !customer.blocked;
     setBusyKey(customer.id);
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/meta/customers', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: nextBlocked ? 'block' : 'unblock',
           channel: customer.channel,
@@ -220,9 +224,10 @@ export const WhatsAppCustomersManager: React.FC<WhatsAppCustomersManagerProps> =
   const handleDeleteCustomer = async (customer: MetaCustomerRow) => {
     setBusyKey(customer.id);
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/meta/customers', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           action: 'delete',
           channel: customer.channel,
@@ -262,9 +267,10 @@ export const WhatsAppCustomersManager: React.FC<WhatsAppCustomersManagerProps> =
   const handleResolveSos = async (alert: SosAlertRow) => {
     setSosBusyId(alert.id);
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch(`/api/meta/sos-alerts/${encodeURIComponent(alert.id)}/resolve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ note: 'Imethibitishwa salama na Admin Desk' }),
       });
       if (!res.ok) throw new Error('Imeshindwa kufunga tahadhari ya SOS');

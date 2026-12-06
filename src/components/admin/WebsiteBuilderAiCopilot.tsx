@@ -6,6 +6,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { CanvasWidget } from '../../types/widgetCanvas';
 import { toast } from 'sonner';
+import { getAuthHeaders } from '../../lib/authHeaders';
 
 interface WebsiteBuilderAiCopilotProps {
   isOpen: boolean;
@@ -365,7 +366,7 @@ export const WebsiteBuilderAiCopilot: React.FC<WebsiteBuilderAiCopilotProps> = (
     try {
       const response = await fetch('/api/website-builder/ai-assist', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           prompt: query,
           channel: activeChannel,

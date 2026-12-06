@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { auth } from '../../firebase';
+import { getAuthHeaders } from '../../lib/authHeaders';
 
 export interface PapoPayOrderMeta {
   orderId?: string;
@@ -227,7 +228,16 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
     const timer = setTimeout(async () => {
       setFlowLookingUp(true);
       try {
-        const resp = await fetch(`/api/wallet/recipient-lookup?q=${encodeURIComponent(q)}`);
+        const lookupParams = new URLSearchParams({ q });
+        const waTok = String(interactive?.papopayFlowMeta?.walletSummary?.walletToken || '').trim();
+        const senderP = String(interactive?.papopayFlowMeta?.walletSummary?.phone || defaultPhone || '').trim();
+        if (waTok && senderP) {
+          lookupParams.set('wt', waTok);
+          lookupParams.set('senderPhone', senderP);
+        }
+        const resp = await fetch(`/api/wallet/recipient-lookup?${lookupParams.toString()}`, {
+          headers: await getAuthHeaders({}, false),
+        });
         const data = resp.ok ? await resp.json() : null;
         if (!cancelled && data?.ok) {
           setFlowVerifiedProfile(data);
@@ -290,16 +300,24 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
           }
         } catch {}
       })();
-      fetch(`/api/payments/papopay-recent-recipients?phone=${encodeURIComponent(phoneLookup)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d && Array.isArray(d.recipients)) {
-            setRecentRecipients(d.recipients);
-          } else {
-            setRecentRecipients([]);
-          }
-        })
-        .catch(() => setRecentRecipients([]));
+      if (waToken || auth.currentUser) {
+        getAuthHeaders({}, false)
+          .then((headers) => {
+            const wtParam = waToken ? `&wt=${encodeURIComponent(waToken)}` : '';
+            return fetch(`/api/payments/papopay-recent-recipients?phone=${encodeURIComponent(phoneLookup)}${wtParam}`, {
+              headers,
+            });
+          })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && Array.isArray(d.recipients)) {
+              setRecentRecipients(d.recipients);
+            } else {
+              setRecentRecipients([]);
+            }
+          })
+          .catch(() => setRecentRecipients([]));
+      }
     } else {
       setRecentRecipients([]);
     }
@@ -433,7 +451,7 @@ export const WhatsAppInteractiveMessageView: React.FC<WhatsAppInteractiveMessage
     try {
       const res = await fetch('/api/payments/papopay-whatsapp-checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           amount: Number(meta.amount || 0),
           method: paymentMethod,

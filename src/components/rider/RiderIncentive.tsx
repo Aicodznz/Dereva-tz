@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../AuthContext';
 import { toast } from 'sonner';
+import { getAuthHeaders } from '../../lib/authHeaders';
 import { 
   DriverVoice, 
   getDefaultAudioSettings, 
@@ -116,22 +117,22 @@ export default function RiderIncentive({ onBack }: { onBack: () => void }) {
     setClaimingId(quest.id);
 
     try {
-      // 1. Trigger Sound & Voice celebration
-      DriverVoice.bonusClaimed(quest.reward);
-
-      // 2. Deposit money into driver's wallet
-      const currentWallet = profile?.walletBalance || 0;
-      const newWallet = currentWallet + quest.rewardValue;
-      const newPoints = points + 50;
-
-      await updateProfileData({
-        walletBalance: newWallet,
-        points: newPoints
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/incentive-claim', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ questId: quest.id }),
       });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Bado hujatimiza masharti ya kuchukua bonasi hii.');
+        return;
+      }
 
+      DriverVoice.bonusClaimed(quest.reward);
+      const newPoints = typeof json.newPoints === 'number' ? json.newPoints : points + 50;
+      const newWallet = typeof json.newBalance === 'number' ? json.newBalance : (profile?.walletBalance || 0) + Number(json.reward || quest.rewardValue);
       setPoints(newPoints);
-
-      // 3. Mark quest as claimed
       setQuests(prev => prev.map(q => q.id === quest.id ? { ...q, claimed: true } : q));
 
       toast.success('🎉 Pesa ya Bonasi Imewekwa!', {

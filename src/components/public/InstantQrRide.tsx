@@ -137,8 +137,15 @@ export default function InstantQrRide() {
       }
       try {
         setLoadingDriver(true);
-        const docRef = doc(db, 'users', effectiveDriverId);
-        const snap = await getDoc(docRef);
+        let snap = await getDoc(doc(db, 'drivers', effectiveDriverId));
+        if (!snap.exists()) {
+          try {
+            const userSnap = await getDoc(doc(db, 'users', effectiveDriverId));
+            if (userSnap.exists()) snap = userSnap;
+          } catch {
+            // Private users doc unavailable to guest scanners
+          }
+        }
         if (snap.exists() && isMounted) {
           const data = snap.data();
           setDriver({ id: snap.id, ...data });

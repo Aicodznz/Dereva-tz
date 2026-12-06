@@ -542,7 +542,7 @@ export async function updateWalletSecurityProfile(
   }
 }
 
-async function verifyAndConsumePinAttempt(
+export async function verifyAndConsumePinAttempt(
   dbAdmin: any,
   userUid: string,
   suppliedPin: string

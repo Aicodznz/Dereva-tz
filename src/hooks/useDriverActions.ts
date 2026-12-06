@@ -1,6 +1,7 @@
 import { db } from '../firebase';
 import { doc, getDoc, updateDoc, addDoc, collection, serverTimestamp, runTransaction } from 'firebase/firestore';
 import { DriverInfo, RideStatus } from '../types/ride.types';
+import { getAuthHeaders } from '../lib/authHeaders';
 
 async function notifyMetaRideStatus(payload: {
   rideId: string;
@@ -12,7 +13,7 @@ async function notifyMetaRideStatus(payload: {
   const attemptSend = async () => {
     const resp = await fetch('/api/meta/ride-status-notify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await getAuthHeaders(),
       body: JSON.stringify(payload),
     });
     if (!resp.ok) {
@@ -156,7 +157,7 @@ export function useDriverActions(rideId: string | null) {
         driverId,
         amount,
         method: rideMethod,
-        status: 'paid',
+        status: rideMethod === 'cash' ? 'cash_collected' : 'pending_confirmation',
         createdAt: serverTimestamp()
       });
 

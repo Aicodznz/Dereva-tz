@@ -20,6 +20,7 @@ import { useBusinessConfig } from '../BusinessConfigContext';
 import { useAuth } from '../AuthContext';
 import { toast } from 'sonner';
 import BusBooking from './BusBooking';
+import { getAuthHeaders } from '../lib/authHeaders';
 
 const serviceMapping: Record<string, { category: VendorCategory, labelKey: string, icon: any, color: string }> = {
   'chakula': { category: 'restaurant', labelKey: 'PapoFood', icon: Utensils, color: 'bg-red-500' },
@@ -235,7 +236,7 @@ export default function ServiceDetail() {
       const bookingRefDoc = await addDoc(collection(db, 'orders'), bookingData);
       fetch('/api/meta/vendor-order-notify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           orderId: bookingRefDoc.id,
           orderData: { ...bookingData, id: bookingRefDoc.id, bookingCode: refCode, totalAmount: bookingData.total }
@@ -288,7 +289,7 @@ export default function ServiceDetail() {
       const docRef = await addDoc(collection(db, 'orders'), bookingData);
       fetch('/api/meta/vendor-order-notify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           orderId: docRef.id,
           orderData: { ...bookingData, id: docRef.id, bookingCode: refCode, totalAmount: fee }

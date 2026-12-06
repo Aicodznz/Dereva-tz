@@ -1,3 +1,5 @@
+import { getAuthHeaders } from '../lib/authHeaders';
+
 export interface MongikePaymentResponse {
   status: string;
   message: string;
@@ -22,9 +24,7 @@ export const initiatePayment = async (request: PaymentRequest): Promise<MongikeP
   try {
     const response = await fetch('/api/payments/initiate', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: await getAuthHeaders(),
       body: JSON.stringify(request),
     });
 

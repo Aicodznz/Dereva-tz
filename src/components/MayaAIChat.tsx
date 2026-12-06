@@ -11,6 +11,7 @@ import {
 import { useNavigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '../AuthContext';
+import { getAuthHeaders } from '../lib/authHeaders';
 
 export type AIRole = 'mteja' | 'dereva' | 'vendor';
 
@@ -561,7 +562,7 @@ export default function MayaAIChat() {
 
       const res = await fetch('/api/maya/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           message: text,
           history: historyPayload,

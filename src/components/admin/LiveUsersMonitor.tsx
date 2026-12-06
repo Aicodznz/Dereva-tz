@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
+import { getAuthHeaders } from '../../lib/authHeaders';
 import {
   collection,
   doc,
@@ -262,7 +263,8 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
     let active = true;
     const fetchSos = async () => {
       try {
-        const res = await fetch('/api/meta/sos-alerts');
+        const headers = await getAuthHeaders({}, false);
+        const res = await fetch('/api/meta/sos-alerts', { headers });
         if (!res.ok) return;
         const data = await res.json().catch(() => null);
         if (active && Array.isArray(data?.alerts)) {
@@ -1474,16 +1476,18 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
         u.userDoc?.metaSenderId || (u.uid.startsWith('meta-whatsapp-') ? u.uid.replace('meta-whatsapp-', '') : '');
       const metaChannel = u.userDoc?.channel || (u.uid.startsWith('meta-') ? u.uid.split('-')[1] : '');
       if (metaSenderId && (metaChannel === 'whatsapp' || metaChannel === 'messenger' || metaChannel === 'instagram')) {
-        fetch('/api/meta/customers', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: nextStatus === 'blocked' ? 'block' : 'unblock',
-            channel: metaChannel,
-            senderId: metaSenderId,
-            blocked: nextStatus === 'blocked',
-          }),
-        }).catch(() => {});
+        getAuthHeaders().then((headers) =>
+          fetch('/api/meta/customers', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              action: nextStatus === 'blocked' ? 'block' : 'unblock',
+              channel: metaChannel,
+              senderId: metaSenderId,
+              blocked: nextStatus === 'blocked',
+            }),
+          })
+        ).catch(() => {});
       }
 
       await logUserActivity({

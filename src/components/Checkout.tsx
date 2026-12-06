@@ -41,6 +41,8 @@ import { ThermalReceiptModal } from './ThermalReceiptModal';
 import { LoyaltyCardModal } from './LoyaltyCardModal';
 import { loyaltyService } from '../services/loyaltyService';
 import { buildCustomerReceiptWhatsAppUrl, buildKitchenOrderWhatsAppUrl } from '../utils/whatsappHelper';
+import { getAuthHeaders } from '../lib/authHeaders';
+import { initiatePayment } from '../services/paymentService';
 
 export default function Checkout() {
   const { cartItems, totalAmount, clearCart } = useCart();
@@ -75,11 +77,6 @@ export default function Checkout() {
   const [loyaltyDiscount, setLoyaltyDiscount] = useState<{ amount: number; desc: string } | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<any | null>(null);
   const [loyaltyResult, setLoyaltyResult] = useState<{ card: any; earnedStamp: boolean; earnedReward: boolean; earnedPoints: number } | null>(null);
-
-  const initiatePayment = async (data: any) => {
-    console.log("Initiating payment:", data);
-    return { success: true };
-  };
 
   // Pre-fill table number if saved in localStorage
   useEffect(() => {
@@ -318,13 +315,47 @@ export default function Checkout() {
         updatedAt: serverTimestamp(),
       };
 
-      const orderRef = await addDoc(collection(db, 'orders'), orderData);
+      let resolvedOrderId = '';
+
+      if (paymentMethod === 'papo_credit') {
+        const checkoutResp = await fetch('/api/orders/wallet-checkout', {
+          method: 'POST',
+          headers: await getAuthHeaders(),
+          body: JSON.stringify({
+            mode: 'credit',
+            items: cartItems,
+            vendorId: primaryVendorId || '',
+            vendorName,
+            deliveryAddress: orderType === 'delivery' ? address : '',
+            customerName: profile?.displayName || user.displayName || 'Mteja',
+            customerPhone: phoneNumber,
+            deliveryFee,
+            couponCode: appliedCoupon ? appliedCoupon.code : undefined,
+          }),
+        });
+        const checkoutJson = await checkoutResp.json().catch(() => ({}));
+        if (!checkoutResp.ok || !checkoutJson?.ok) {
+          toast.error(checkoutJson?.error || 'Imeshindikana kulipa kwa PapoCredit.');
+          setIsSubmitting(false);
+          return;
+        }
+        resolvedOrderId = checkoutJson.orderId || '';
+        orderData.paymentStatus = 'paid';
+        toast.success('Imelipwa kwa PapoCredit! 🎉', {
+          description: 'Umepewa siku 7 bila riba (PapoFlex 0%).',
+          icon: '💳',
+        });
+      } else {
+        const orderRef = await addDoc(collection(db, 'orders'), orderData);
+        resolvedOrderId = orderRef.id;
+      }
+
       fetch('/api/meta/vendor-order-notify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
-          orderId: orderRef.id,
-          orderData: { ...orderData, id: orderRef.id, orderSource: 'app' }
+          orderId: resolvedOrderId,
+          orderData: { ...orderData, id: resolvedOrderId, orderSource: 'app' }
         })
       }).catch(() => {});
       
@@ -370,7 +401,7 @@ export default function Checkout() {
               productId: cartItems[0]?.id || '',
               seatNum: String(seat),
               customerId: user.uid,
-              orderId: orderRef.id,
+              orderId: resolvedOrderId,
               status: 'booked',
               expiresAt: Date.now() + 365 * 24 * 60 * 60 * 1000 // 1 year expiry
             });
@@ -386,25 +417,12 @@ export default function Checkout() {
           : phoneNumber.replace('+', '');
 
         await initiatePayment({
-          order_id: orderRef.id,
-          amount: Math.round(totalAmount + deliveryFee),
+          order_id: resolvedOrderId,
+          amount: Math.round(finalTotalAmount),
           buyer_phone: formattedPhone,
           fee_payer: 'CUSTOMER'
         });
         toast.info('Ombi la malipo limetumwa kwenye simu yako!');
-      } else if (paymentMethod === 'papo_credit') {
-        try {
-          const currentUsed = parseInt(localStorage.getItem('papo_credit_used') || '55000', 10);
-          const orderTotal = Math.round(totalAmount + deliveryFee);
-          localStorage.setItem('papo_credit_used', String(currentUsed + orderTotal));
-          window.dispatchEvent(new Event('papo_credit_updated'));
-        } catch (e) {
-          console.warn("Could not persist credit update locally:", e);
-        }
-        toast.success('Imelipwa kwa PapoCredit! 🎉', {
-          description: 'Umepewa siku 7 bila riba (PapoFlex 0%).',
-          icon: '💳'
-        });
       }
 
       toast.success('Agizo lako limepokelewa! 🚀', {
@@ -413,7 +431,7 @@ export default function Checkout() {
       });
       
       setConfirmedOrder({
-        id: orderRef.id,
+        id: resolvedOrderId,
         ...orderData,
         createdAt: new Date()
       });

@@ -1,5 +1,6 @@
 import { db } from '../firebase';
 import { collection, doc, setDoc, updateDoc, onSnapshot, query, where, getDoc, getDocs, addDoc, serverTimestamp, orderBy } from 'firebase/firestore';
+import { getAuthHeaders } from '../lib/authHeaders';
 
 export interface RideLocation {
   lat: number;
@@ -98,7 +99,7 @@ export const taxiService = {
     const updatedData = { id: updatedSnap.id, ...updatedSnap.data() };
     fetch('/api/meta/ride-status-notify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({
         rideId,
         status: 'accepted',
@@ -124,7 +125,7 @@ export const taxiService = {
     const updatedData = { id: updatedSnap.id, ...updatedSnap.data() };
     fetch('/api/meta/ride-status-notify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await getAuthHeaders(),
       body: JSON.stringify({
         rideId,
         status,

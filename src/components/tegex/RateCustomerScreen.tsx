@@ -39,22 +39,24 @@ export default function RateCustomerScreen({ ride, onDone }: RateCustomerScreenP
       
       // Update customer aggregate rating in users collection
       if (ride.customerId) {
-        const userRef = doc(db, 'users', ride.customerId);
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists()) {
-          const userData = userSnap.data();
-          const currentRating = userData.rating !== undefined ? Number(userData.rating) : 5.0;
-          const currentCount = userData.ratingCount !== undefined ? Number(userData.ratingCount) : 0;
-          
-          const newCount = currentCount + 1;
-          const newRating = ((currentRating * currentCount) + rating) / newCount;
-          
-          await updateDoc(userRef, {
-            rating: parseFloat(newRating.toFixed(1)),
-            ratingCount: newCount,
-            updatedAt: serverTimestamp()
-          });
-        }
+        try {
+          const userRef = doc(db, 'users', ride.customerId);
+          const userSnap = await getDoc(userRef);
+          if (userSnap.exists()) {
+            const userData = userSnap.data();
+            const currentRating = userData.rating !== undefined ? Number(userData.rating) : 5.0;
+            const currentCount = userData.ratingCount !== undefined ? Number(userData.ratingCount) : 0;
+            
+            const newCount = currentCount + 1;
+            const newRating = ((currentRating * currentCount) + rating) / newCount;
+            
+            await updateDoc(userRef, {
+              rating: parseFloat(newRating.toFixed(1)),
+              ratingCount: newCount,
+              updatedAt: serverTimestamp()
+            });
+          }
+        } catch {}
       }
       
       onDone();

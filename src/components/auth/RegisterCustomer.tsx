@@ -202,7 +202,6 @@ export default function RegisterCustomer() {
           faceDescriptor: capturedDescriptor,
           dailyLimit: 500000,
           pin: cleanPin,
-          walletBalance: 0,
           setAsCurrentDeviceProfile: true
         });
 

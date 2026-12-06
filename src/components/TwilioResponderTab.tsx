@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { 
   Phone,
   Smartphone, 
@@ -789,7 +790,8 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
   // Fetch Meta Chat History
   const fetchMetaHistory = async () => {
     try {
-      const response = await fetch('/api/meta/history');
+      const headers = await getAuthHeaders({}, false);
+      const response = await fetch('/api/meta/history', { headers });
       if (response.ok) {
         const data = await response.json();
         if (data.chats) {
@@ -803,7 +805,8 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
 
   const handleClearLiveLogs = async () => {
     try {
-      const response = await fetch('/api/meta/clear-logs', { method: 'POST' });
+      const headers = await getAuthHeaders({}, false);
+      const response = await fetch('/api/meta/clear-logs', { method: 'POST', headers });
       if (response.ok) {
         toast.success("Logs za soga zimefutwa vizuri! ");
         fetchMetaHistory();
@@ -875,18 +878,20 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
 
           // Synchronize loaded Firestore configuration to local backend API
           try {
-            fetch('/api/meta/save-config', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                welcomeMessage: data.welcomeMessage || '',
-                triggers: data.triggers || [],
-                useWorkflow: data.useWorkflow !== undefined ? !!data.useWorkflow : false,
-                nodes: data.nodes || [],
-                edges: data.edges || [],
-                knowledgeBase: data.knowledgeBase || ''
+            getAuthHeaders().then((headers) =>
+              fetch('/api/meta/save-config', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  welcomeMessage: data.welcomeMessage || '',
+                  triggers: data.triggers || [],
+                  useWorkflow: data.useWorkflow !== undefined ? !!data.useWorkflow : false,
+                  nodes: data.nodes || [],
+                  edges: data.edges || [],
+                  knowledgeBase: data.knowledgeBase || ''
+                })
               })
-            }).catch(() => {});
+            ).catch(() => {});
           } catch (e) {}
         } else {
           // Default fallbacks for simulator showcase
@@ -1052,11 +1057,10 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
     try {
       let replyText = "";
       try {
+        const headers = await getAuthHeaders();
         const response = await fetch('/api/twilio/simulate', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
+          headers,
           body: JSON.stringify({
             phone: testPhoneNumber,
             message: text
@@ -1197,9 +1201,10 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
     }
 
     try {
+      const headers = await getAuthHeaders();
       await fetch('/api/meta/save-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload)
       });
     } catch (apiErr) {
@@ -1247,9 +1252,10 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
     }
 
     try {
+      const headers = await getAuthHeaders();
       await fetch('/api/meta/save-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(payload)
       });
     } catch (apiErr) {
@@ -1390,11 +1396,10 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
       let replyMedia: any[] | undefined;
       let replyInteractive: any;
       try {
+        const headers = await getAuthHeaders();
         const response = await fetch('/api/meta/simulate', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
+          headers,
           body: JSON.stringify({
             senderId: metaSenderId,
             message: text,
@@ -2009,9 +2014,10 @@ export const TwilioResponderTab: React.FC<TwilioResponderTabProps> = ({ vendorId
                             }
                             setGeneratingFlow(true);
                             try {
+                              const headers = await getAuthHeaders();
                               const res = await fetch('/api/meta/generate-flow', {
                                 method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
+                                headers,
                                 body: JSON.stringify({ 
                                   prompt: copilotPrompt,
                                   currentNodes: metaNodes && metaNodes.length > 0 ? metaNodes : undefined

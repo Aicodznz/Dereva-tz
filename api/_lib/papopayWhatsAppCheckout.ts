@@ -6,8 +6,8 @@ import {
   findOrEnsureWalletUser,
   resolvePayeeTarget,
 } from '../_lib/papoWalletSettlement.js';
-import { verifyTransactionPinRecord } from '../_lib/userAuth.js';
 import { markEnhancedPaymentLinkPaid } from '../_lib/whatsappFlows.js';
+import { verifyAndConsumePinAttempt } from '../_lib/walletEngine.js';
 
 export interface PapoPayWhatsAppCheckoutInput {
   amount?: number | string;
@@ -178,26 +178,31 @@ export async function processPapoPayWhatsAppCheckout(
       };
     }
 
-    if (rawMethod === 'card' && payerUser.data?.virtualCardFrozen) {
+    if (payerUser.data?.walletFrozen || payerUser.data?.isCardFrozen || payerUser.data?.status === 'blocked') {
       return {
         statusCode: 403,
         payload: {
           ok: false,
-          error: 'Virtual Mastercard yako imegandishwa. Ifungue kwenye PapoPay au tumia M-Pesa.',
+          error: 'Akaunti au kadi yako ya PapoPay imegandishwa kwa sasa.',
         },
       };
     }
 
-    const storedPin = payerUser.data?.walletPin ? String(payerUser.data.walletPin) : '';
-    const hasHashedPin = Boolean(payerUser.data?.walletPinHash || storedPin);
-    if (hasHashedPin) {
-      const pinCheck = verifyTransactionPinRecord(payerUser.data, cleanPin);
-      if (!pinCheck.ok) {
+    const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, payerUser.uid, cleanPin);
+    if (!pinCheck.ok) {
+      if (pinCheck.code === 'PIN_NOT_SET') {
         return {
-          statusCode: pinCheck.code === 'LOCKED' ? 429 : 401,
-          payload: { ok: false, error: pinCheck.reason || 'PIN ya PapoPay uliyoingiza si sahihi.' },
+          statusCode: 403,
+          payload: {
+            ok: false,
+            error: 'Tafadhali weka PIN yako kwanza kwenye PapoPay au WhatsApp kabla ya kufanya malipo.',
+          },
         };
       }
+      return {
+        statusCode: pinCheck.code === 'LOCKED' ? 429 : 401,
+        payload: { ok: false, error: pinCheck.error || 'PIN ya PapoPay uliyoingiza si sahihi.' },
+      };
     }
 
     const execRes = await executeDirectPapoWalletPayment(dbAdmin, {
@@ -217,7 +222,7 @@ export async function processPapoPayWhatsAppCheckout(
       };
     }
 
-    // Persist chosen PIN on first use & award cashback for bills
+    // Award cashback points (PINs remain hashed on server via walletEngine/userAuth)
     const isBill = normalizedPurpose === 'pay_bill' || /luku|dawasa|azam|dstv|startimes|vocha/i.test(title);
     const lukuToken = /luku/i.test(title) ? generateLukuToken() : null;
     const cashbackPoints = isBill ? Math.max(10, Math.round(amt * 0.05)) : Math.max(5, Math.floor(amt / 1000) * 2);
@@ -225,7 +230,6 @@ export async function processPapoPayWhatsAppCheckout(
     try {
       await dbAdmin.collection('users').doc(payerUser.uid).set(
         cleanUndefined({
-          ...(storedPin ? {} : { walletPin: cleanPin }),
           points: Number(payerUser.data?.points || 0) + cashbackPoints,
           updatedAt: new Date().toISOString(),
         }),

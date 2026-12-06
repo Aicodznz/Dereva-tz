@@ -6,6 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
+import { getAuthHeaders } from '../../lib/authHeaders';
 import {
   BadgeCheck,
   CheckCircle2,
@@ -87,7 +88,8 @@ export const WhatsAppWelcomeSettingsCard: React.FC<WhatsAppWelcomeSettingsCardPr
     const load = async () => {
       setIsLoading(true);
       try {
-        const res = await fetch('/api/meta/welcome-config');
+        const headers = await getAuthHeaders({}, false);
+        const res = await fetch('/api/meta/welcome-config', { headers });
         if (!res.ok) return;
         const data = await res.json();
         if (!active || !data?.settings) return;
@@ -163,9 +165,10 @@ export const WhatsAppWelcomeSettingsCard: React.FC<WhatsAppWelcomeSettingsCardPr
 
     setIsSaving(true);
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/meta/welcome-config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           enableWelcomeMessage: settings.enableWelcomeMessage,
           welcomeIntroSw: settings.welcomeIntroSw,

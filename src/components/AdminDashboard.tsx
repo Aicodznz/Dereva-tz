@@ -43,6 +43,7 @@ import { AppModulesStudio } from './admin/AppModulesStudio';
 import { CssAnimatedTextStudio } from './admin/CssAnimatedTextStudio';
 import AdminPapoShareStendi from './admin/AdminPapoShareStendi';
 import { PapoPayAdminCenter } from './admin/PapoPayAdminCenter';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { GeoLibreZoneEditor, GeoLibreSpatialAnalyticsPanel, GeoEditorMode } from './admin/GeoLibreAdminStudio';
 import { normalizeLatLngList, toFirestoreLatLngList } from '../lib/geoLibreEngine';
 import { Switch } from '@/components/ui/switch';
@@ -1077,7 +1078,7 @@ export default function AdminDashboard() {
       await updateDoc(doc(db, 'users', id), { approvalStatus: 'approved', updatedAt: serverTimestamp() });
       fetch('/api/meta/notify-partner-approved', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ partnerType: 'driver', partnerId: id }),
       }).catch(() => {});
       toast.success('Driver approved successfully!');
@@ -1104,7 +1105,7 @@ export default function AdminDashboard() {
       });
       fetch('/api/meta/notify-partner-approved', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ partnerType: 'vendor', partnerId: id }),
       }).catch(() => {});
       toast.success('Vendor approved successfully!');
@@ -1155,7 +1156,7 @@ export default function AdminDashboard() {
       if (metaSenderId && (metaChannel === 'whatsapp' || metaChannel === 'messenger' || metaChannel === 'instagram')) {
         fetch('/api/meta/customers', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
             action: newStatus === 'blocked' ? 'block' : 'unblock',
             channel: metaChannel,
@@ -1179,7 +1180,7 @@ export default function AdminDashboard() {
       if (metaSenderId && (metaChannel === 'whatsapp' || metaChannel === 'messenger' || metaChannel === 'instagram')) {
         fetch('/api/meta/customers', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
             action: 'delete',
             channel: metaChannel,
@@ -1931,11 +1932,9 @@ export default function AdminDashboard() {
                                        size="icon" 
                                        className="h-8 w-8 bg-orange-600 rounded-lg"
                                        onClick={async () => {
-                                          if (!newUserPassword) return setEditingUserId(null);
-                                          await updateDoc(doc(db, 'users', user.id), { password: newUserPassword, updatedAt: serverTimestamp() });
-                                          toast.success('Password updated & saved');
                                           setEditingUserId(null);
                                           setNewUserPassword('');
+                                          toast.info('Tumia Firebase Auth password reset kumtumia mtumiaji kiungo salama cha kubadilisha password.');
                                        }}
                                     >
                                        <Check className="w-4 h-4" />
@@ -1943,16 +1942,10 @@ export default function AdminDashboard() {
                                  </div>
                                ) : (
                                  <div className="flex items-center gap-2">
-                                    <span className="text-[10px] text-neutral-400 font-mono tracking-widest">{user.password || '••••••'}</span>
-                                    <button onClick={() => {
-                                       setEditingUserId(user.id);
-                                       setNewUserPassword(user.password || '');
-                                    }} className="text-orange-600 hover:text-orange-500 transition-colors">
-                                       <Key className="w-3 h-3" />
-                                    </button>
+                                    <span className="text-[10px] text-neutral-400 font-mono tracking-widest">••••••</span>
                                     {user.phone && (
                                       <a 
-                                        href={`https://wa.me/${user.phone.replace('+', '')}?text=Habari ${user.displayName}, Password yako mpya ya M-Duka platform ni: ${user.password}`}
+                                        href={`https://wa.me/${user.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Habari ${user.displayName || 'Mteja'}, karibu kwenye M-Duka / Papo Hapo! Ingia hapa: ${window.location.origin}/login`)}`}
                                         target="_blank"
                                         rel="noreferrer"
                                         className="inline-flex items-center justify-center p-1.5 h-7 w-7 rounded-lg bg-green-500/10 text-green-500 hover:bg-green-500 hover:text-white transition-all ml-1"
@@ -1982,7 +1975,7 @@ export default function AdminDashboard() {
                                    await updateDoc(doc(db, 'users', user.id), { approvalStatus: 'approved', updatedAt: serverTimestamp() });
                                    fetch('/api/meta/notify-partner-approved', {
                                      method: 'POST',
-                                     headers: { 'Content-Type': 'application/json' },
+                                     headers: await getAuthHeaders(),
                                      body: JSON.stringify({ partnerType: 'driver', partnerId: user.id }),
                                    }).catch(() => {});
                                    toast.success(`${user.displayName} approved successfully!`);
@@ -1994,8 +1987,8 @@ export default function AdminDashboard() {
                                </Button>
                              )}
                               {user.phone && (
-                                <a href={`https://wa.me/${user.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Habari ${user.displayName}, Password yako ya login sasa ni: ${user.password || 'Tafadhali muulize admin'}. Ingia hapa: ${window.location.origin}/login`)}`} target="_blank" rel="noreferrer">
-                                   <Button size="icon" variant="ghost" className="rounded-xl text-green-600 hover:bg-green-50" title="WhatsApp Password">
+                                <a href={`https://wa.me/${user.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Habari ${user.displayName || 'Mteja'}, akaunti yako ya Papo Hapo iko tayari! Ingia hapa: ${window.location.origin}/login`)}`} target="_blank" rel="noreferrer">
+                                   <Button size="icon" variant="ghost" className="rounded-xl text-green-600 hover:bg-green-50" title="WhatsApp Message">
                                      <MessageCircle className="w-5 h-5" />
                                    </Button>
                                 </a>

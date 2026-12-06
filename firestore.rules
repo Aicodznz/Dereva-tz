@@ -16,6 +16,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isNonAnon() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -32,16 +36,20 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Backend Express / WhatsApp Bot service account signed into Firebase client SDK.
-    // Do NOT require email_verified == true here because this password account
-    // is provisioned without verified email status in Firebase Auth.
+    // Backend Express / WhatsApp Bot service worker account or custom claim.
+    // Firebase Admin SDK bypasses rules automatically; fallback service worker
+    // accounts must be explicitly authorized via custom claim or server_workers doc.
     function isServerWorker() {
-      return isSignedIn() && request.auth.token.email == 'guest_staff@mabasi.com';
+      return isSignedIn() && (
+        request.auth.token.get('serverWorker', false) == true ||
+        exists(/databases/$(database)/documents/server_workers/$(request.auth.uid))
+      );
     }
 
     function isAdmin() {
       return isSignedIn() && (
         (request.auth.token.email == 'aicodtznation@gmail.com' && request.auth.token.email_verified == true) ||
+        request.auth.token.get('admin', false) == true ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -50,22 +58,60 @@ service cloud.firestore {
       return isServerWorker() || isAdmin();
     }
 
-    // Protected financial & security fields on /users/{userId} that client SDKs
-    // must NEVER modify directly. Only the atomic backend walletEngine / server
-    // service worker (or verified admin) may mutate these fields.
+    function isVendorOwner(vendorId) {
+      return isSignedIn() &&
+        vendorId is string &&
+        vendorId.size() >= 1 &&
+        exists(/databases/$(database)/documents/vendors/$(vendorId)) &&
+        get(/databases/$(database)/documents/vendors/$(vendorId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Protected financial, biometric, PIN, credit, subscription & approval fields
+    // on /users/{userId} that client SDKs must NEVER modify directly.
     function touchesProtectedWalletFields() {
       return incoming().diff(existing()).affectedKeys().hasAny([
         'walletBalance',
         'reservedBalance',
+        'points',
         'walletPinHash',
         'walletPinSalt',
         'pinFailedAttempts',
         'pinLockedUntilMs',
         'walletPin',
+        'pin',
         'pinUpdatedAt',
         'totalEarnings',
-        'role',
-        'kycVerified'
+        'totalTips',
+        'kycVerified',
+        'creditLimit',
+        'creditUsed',
+        'walletFrozen',
+        'isCardFrozen',
+        'faceDescriptor',
+        'palmDescriptor',
+        'hasFaceEnrolled',
+        'hasPalmEnrolled',
+        'faceDailyLimit',
+        'faceTemplates',
+        'palmTemplates',
+        'faceEmbeddingId',
+        'palmEmbeddingId',
+        'saccoBalance',
+        'saccoLoanLimit',
+        'saccoLoanUsed',
+        'aiOverdraftActive',
+        'papoPassActive',
+        'papoPassPlan',
+        'papoPassExpiry',
+        'subscription',
+        'saccoGroup',
+        'aiCreditScore',
+        'lastCoinClaimDate',
+        'claimedQuests',
+        'biometricId',
+        'biometricUpdatedAt',
+        'approvalStatus',
+        'isApproved'
       ]);
     }
 
@@ -74,31 +120,70 @@ service cloud.firestore {
         incoming().uid == userId &&
         incoming().get('walletBalance', 0) == 0 &&
         incoming().get('reservedBalance', 0) == 0 &&
+        incoming().get('points', 0) == 0 &&
+        incoming().get('totalEarnings', 0) == 0 &&
+        incoming().get('totalTips', 0) == 0 &&
+        incoming().get('creditLimit', 0) == 0 &&
+        incoming().get('creditUsed', 0) == 0 &&
+        incoming().get('saccoBalance', 0) == 0 &&
+        incoming().get('saccoLoanLimit', 0) == 0 &&
+        incoming().get('saccoLoanUsed', 0) == 0 &&
         !incoming().keys().hasAny([
           'walletPinHash',
           'walletPinSalt',
           'pinFailedAttempts',
           'pinLockedUntilMs',
           'walletPin',
-          'totalEarnings',
-          'kycVerified'
+          'pin',
+          'pinUpdatedAt',
+          'kycVerified',
+          'walletFrozen',
+          'isCardFrozen',
+          'faceDescriptor',
+          'palmDescriptor',
+          'hasFaceEnrolled',
+          'hasPalmEnrolled',
+          'faceDailyLimit',
+          'faceTemplates',
+          'palmTemplates',
+          'faceEmbeddingId',
+          'palmEmbeddingId',
+          'aiOverdraftActive',
+          'papoPassActive',
+          'papoPassPlan',
+          'papoPassExpiry',
+          'subscription',
+          'saccoGroup',
+          'aiCreditScore',
+          'lastCoinClaimDate',
+          'claimedQuests',
+          'biometricId',
+          'biometricUpdatedAt',
+          'isApproved'
         ]) &&
-        incoming().get('role', 'customer') in ['customer', 'vendor', 'driver', 'rider', 'partner'];
+        incoming().get('role', 'customer') in ['customer', 'vendor', 'rider', 'driver', 'partner'] &&
+        (
+          incoming().get('approvalStatus', 'pending') == 'pending' ||
+          exists(/databases/$(database)/documents/drivers/$(userId))
+        );
     }
 
     // -------------------------------------------------------------------------
-    // CORE WALLET, USER & LEDGER COLLECTIONS (STRICTLY HARDENED)
+    // CORE WALLET, USER & LEDGER COLLECTIONS (STRICTLY PRIVATE & SERVER-AUTHORITATIVE)
     // -------------------------------------------------------------------------
 
-    // 1. USERS COLLECTION
+    // 1. USERS COLLECTION (Strictly owner-only or privileged read; protected fields server-only)
     match /users/{userId} {
-      allow read: if isPrivileged() || isOwner(userId) || isSignedIn();
+      allow read: if isPrivileged() || isOwner(userId);
       allow create: if isValidId(userId) && (isPrivileged() || isSafeUserCreate(userId));
       allow update: if isValidId(userId) && (
         isPrivileged() ||
-        (isOwner(userId) && !touchesProtectedWalletFields() &&
+        (isOwner(userId) &&
+          !touchesProtectedWalletFields() &&
+          incoming().get('role', existing().get('role', 'customer')) in ['customer', 'vendor', 'rider', 'driver', 'partner'] &&
           incoming().get('walletBalance', existing().get('walletBalance', 0)) == existing().get('walletBalance', 0) &&
-          incoming().get('reservedBalance', existing().get('reservedBalance', 0)) == existing().get('reservedBalance', 0))
+          incoming().get('reservedBalance', existing().get('reservedBalance', 0)) == existing().get('reservedBalance', 0) &&
+          incoming().get('points', existing().get('points', 0)) == existing().get('points', 0))
       );
       allow delete: if isValidId(userId) && isPrivileged();
     }
@@ -130,7 +215,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 4. UNIQUE USERNAME & WALLET ID INDEXES (Atomic uniqueness enforced by server)
+    // 4. UNIQUE USERNAME, WALLET ID & SERVER-ONLY REGISTRY COLLECTIONS
     match /usernames/{usernameLower} {
       allow read: if isSignedIn() || isServerWorker();
       allow create, update, delete: if isValidId(usernameLower) && isServerWorker();
@@ -141,9 +226,28 @@ service cloud.firestore {
       allow create, update, delete: if isValidId(walletId) && isServerWorker();
     }
 
-    // 5. SERVER-SIDE IDEMPOTENCY LOCKS & AUDIT LOGS
+    match /payment_links/{refCode} {
+      allow read: if isPrivileged() || isSignedIn();
+      allow create, update, delete: if isValidId(refCode) && isServerWorker();
+    }
+
+    match /wakalas/{wakalaId} {
+      allow read: if isPrivileged() || isOwner(wakalaId);
+      allow write: if isValidId(wakalaId) && isPrivileged();
+    }
+
+    match /incentive_claims/{claimId} {
+      allow read: if isPrivileged() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow write: if isServerWorker();
+    }
+
+    // 5. SERVER-SIDE IDEMPOTENCY LOCKS, SERVICE WORKERS & AUDIT LOGS
     match /idempotency_keys/{keyId} {
       allow read, write: if isServerWorker();
+    }
+
+    match /server_workers/{uid} {
+      allow read, write: if isAdmin();
     }
 
     match /admin_audit_logs/{logId} {
@@ -159,72 +263,163 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // EXISTING PLATFORM COLLECTIONS (SECURED AGAINST UNAUTHENTICATED WRITES)
+    // EXISTING PLATFORM COLLECTIONS (OWNERSHIP-ENFORCED)
     // -------------------------------------------------------------------------
 
     match /admins/{adminId} {
       allow read: if isPrivileged() || isOwner(adminId);
-      allow write: if isPrivileged();
+      allow write: if isAdmin();
     }
 
     match /vendors/{vendorId} {
       allow read: if true;
-      allow create: if isValidId(vendorId) && (isPrivileged() || (isSignedIn() && incoming().ownerUid == request.auth.uid));
-      allow update: if isValidId(vendorId) && (isPrivileged() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+      allow create: if isValidId(vendorId) && (isPrivileged() || (isNonAnon() && incoming().ownerUid == request.auth.uid));
+      allow update: if isValidId(vendorId) && (isPrivileged() || (isNonAnon() && existing().ownerUid == request.auth.uid));
       allow delete: if isValidId(vendorId) && isPrivileged();
 
       match /sections/{sectionId} {
         allow read: if true;
-        allow write: if isPrivileged() || isSignedIn();
+        allow write: if isPrivileged() || (isNonAnon() && isVendorOwner(vendorId));
       }
 
       match /loyalty_cards/{cardId} {
         allow read: if isPrivileged() || isSignedIn();
         allow write: if isPrivileged() || isSignedIn();
       }
+
+      match /staff_payments/{payId} {
+        allow read, write: if isPrivileged() || (isNonAnon() && isVendorOwner(vendorId));
+      }
+
+      match /restaurant_expenses/{expId} {
+        allow read, write: if isPrivileged() || (isNonAnon() && isVendorOwner(vendorId));
+      }
     }
 
     match /staff/{staffId} {
-      allow read: if isSignedIn() || isServerWorker();
-      allow write: if isPrivileged() || isSignedIn();
+      allow read: if isPrivileged() || (isNonAnon() && (
+        existing().uid == request.auth.uid ||
+        existing().vendorOwnerUid == request.auth.uid ||
+        existing().vendorId == request.auth.uid
+      ));
+      allow create: if isValidId(staffId) && isPrivileged();
+      allow update: if isValidId(staffId) && (
+        isPrivileged() ||
+        (isNonAnon() &&
+          existing().vendorOwnerUid == request.auth.uid &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['password', 'passwordHash', 'passwordSalt', 'uid', 'vendorOwnerUid', 'vendorId']))
+      );
+      allow delete: if isValidId(staffId) && (isPrivileged() || (isNonAnon() && existing().vendorOwnerUid == request.auth.uid));
     }
 
     match /rides/{rideId} {
-      allow read: if isSignedIn() || isServerWorker();
-      allow create, update: if isSignedIn() || isServerWorker();
+      allow read: if isPrivileged() || isSignedIn();
+      allow create: if isValidId(rideId) && (
+        isPrivileged() ||
+        (isSignedIn() &&
+          !incoming().keys().hasAny(['walletSettled', 'walletCredited']) &&
+          incoming().get('paymentStatus', 'unpaid') != 'paid')
+      );
+      allow update: if isValidId(rideId) && (
+        isPrivileged() ||
+        (isSignedIn() &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['walletSettled', 'walletCredited', 'paidAmount']) &&
+          (incoming().get('paymentStatus', existing().get('paymentStatus', 'unpaid')) != 'paid' ||
+            existing().get('paymentStatus', 'unpaid') == 'paid'))
+      );
       allow delete: if isPrivileged() || (isSignedIn() && existing().customerId == request.auth.uid);
     }
 
     match /orders/{orderId} {
       allow read: if isPrivileged() || isSignedIn();
-      allow create: if isSignedIn() || isServerWorker();
-      allow update: if isPrivileged() || isSignedIn();
+      allow create: if isValidId(orderId) && (
+        isPrivileged() ||
+        (isSignedIn() &&
+          !incoming().keys().hasAny(['walletSettled', 'walletCredited']) &&
+          incoming().get('paymentStatus', 'unpaid') != 'paid')
+      );
+      allow update: if isValidId(orderId) && (
+        isPrivileged() ||
+        (isSignedIn() &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['walletSettled', 'walletCredited', 'paidAmount']) &&
+          (incoming().get('paymentStatus', existing().get('paymentStatus', 'unpaid')) != 'paid' ||
+            existing().get('paymentStatus', 'unpaid') == 'paid' ||
+            existing().get('vendorOwnerUid', '') == request.auth.uid ||
+            isVendorOwner(existing().get('vendorId', ''))))
+      );
       allow delete: if isPrivileged();
     }
 
     match /products/{productId} {
       allow read: if true;
-      allow write: if isPrivileged() || isSignedIn();
+      allow create: if isValidId(productId) && (isPrivileged() || (isNonAnon() && isVendorOwner(incoming().get('vendorId', ''))));
+      allow update: if isValidId(productId) && (
+        isPrivileged() ||
+        (isNonAnon() && (
+          isVendorOwner(existing().get('vendorId', '')) ||
+          existing().get('vendorOwnerUid', '') == request.auth.uid
+        ))
+      );
+      allow delete: if isValidId(productId) && (
+        isPrivileged() ||
+        (isNonAnon() && (
+          isVendorOwner(existing().get('vendorId', '')) ||
+          existing().get('vendorOwnerUid', '') == request.auth.uid
+        ))
+      );
     }
 
     match /drivers/{driverId} {
       allow read: if true;
-      allow create, update: if isValidId(driverId) && (isPrivileged() || isOwner(driverId) || isSignedIn());
+      allow create: if isValidId(driverId) && (
+        isPrivileged() ||
+        (isOwner(driverId) &&
+          !incoming().keys().hasAny(['walletBalance', 'totalEarnings', 'totalTips', 'isApproved']) &&
+          incoming().get('approvalStatus', 'pending') == 'pending')
+      );
+      allow update: if isValidId(driverId) && (
+        isPrivileged() ||
+        (isOwner(driverId) &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['walletBalance', 'totalEarnings', 'totalTips', 'approvalStatus', 'isApproved'])) ||
+        (isSignedIn() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'ratingCount', 'updatedAt']))
+      );
       allow delete: if isValidId(driverId) && isPrivileged();
     }
 
     match /notifications/{notifId} {
-      allow read: if isPrivileged() || (isSignedIn() && existing().uid == request.auth.uid);
-      allow write: if isPrivileged() || isSignedIn();
+      allow read: if isPrivileged() || (isSignedIn() && (
+        existing().uid == request.auth.uid ||
+        existing().recipientUid == request.auth.uid ||
+        existing().userId == request.auth.uid
+      ));
+      allow create: if isPrivileged() || isSignedIn();
+      allow update: if isPrivileged() || (isSignedIn() && (
+        existing().uid == request.auth.uid ||
+        existing().recipientUid == request.auth.uid ||
+        existing().userId == request.auth.uid
+      ));
+      allow delete: if isPrivileged() || (isSignedIn() && (
+        existing().uid == request.auth.uid ||
+        existing().recipientUid == request.auth.uid
+      ));
     }
 
     match /messages/{msgId} {
-      allow read, write: if isPrivileged() || isSignedIn();
+      allow read: if isPrivileged() || (isSignedIn() && (
+        existing().senderId == request.auth.uid ||
+        existing().recipientId == request.auth.uid ||
+        request.auth.uid in existing().get('participants', [])
+      ));
+      allow create: if isPrivileged() || (isSignedIn() && incoming().senderId == request.auth.uid);
+      allow update, delete: if isPrivileged() || (isSignedIn() && existing().senderId == request.auth.uid);
     }
 
     match /pois/{poiId} {
       allow read: if true;
-      allow write: if isPrivileged() || isSignedIn();
+      allow create: if isPrivileged() || (isSignedIn() && incoming().get('ownerUid', request.auth.uid) == request.auth.uid);
+      allow update: if isPrivileged() || (isSignedIn() && (existing().get('ownerUid', '') == request.auth.uid || existing().get('riderUid', '') == request.auth.uid));
+      allow delete: if isPrivileged() || (isSignedIn() && existing().get('ownerUid', '') == request.auth.uid);
     }
 
     match /places/{placeId} {
@@ -234,22 +429,28 @@ service cloud.firestore {
 
     match /tables/{tableId} {
       allow read: if true;
-      allow write: if isPrivileged() || isSignedIn();
+      allow write: if isPrivileged() || (isNonAnon() && (
+        isVendorOwner(incoming().get('vendorId', existing().get('vendorId', ''))) ||
+        existing().get('vendorOwnerUid', '') == request.auth.uid
+      )) || (isSignedIn() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeOrderId', 'occupiedAt', 'updatedAt']));
     }
 
     match /branches/{branchId} {
       allow read: if true;
-      allow write: if isPrivileged() || isSignedIn();
+      allow create: if isValidId(branchId) && (isPrivileged() || (isNonAnon() && isVendorOwner(incoming().get('vendorId', ''))));
+      allow update, delete: if isValidId(branchId) && (isPrivileged() || (isNonAnon() && isVendorOwner(existing().get('vendorId', ''))));
     }
 
     match /reviews/{reviewId} {
       allow read: if true;
-      allow write: if isPrivileged() || isSignedIn();
+      allow create: if isSignedIn();
+      allow update, delete: if isPrivileged() || (isSignedIn() && existing().get('userId', '') == request.auth.uid);
     }
 
     match /review_replies/{replyId} {
       allow read: if true;
-      allow write: if isPrivileged() || isSignedIn();
+      allow create: if isSignedIn();
+      allow update, delete: if isPrivileged() || (isSignedIn() && existing().get('userId', '') == request.auth.uid);
     }
 
     match /banners/{bannerId} {
@@ -259,32 +460,60 @@ service cloud.firestore {
 
     match /coupons/{couponId} {
       allow read: if isSignedIn() || isServerWorker();
-      allow write: if isPrivileged() || isSignedIn();
+      allow create: if isPrivileged() || (isNonAnon() && isVendorOwner(incoming().get('vendorId', '')));
+      allow update: if isPrivileged() ||
+        (isNonAnon() && isVendorOwner(existing().get('vendorId', ''))) ||
+        (isSignedIn() && incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'usedCount', 'updatedAt']));
+      allow delete: if isPrivileged() || (isNonAnon() && isVendorOwner(existing().get('vendorId', '')));
     }
 
     match /payouts/{payoutId} {
-      allow read: if isPrivileged() || isSignedIn();
-      allow write: if isPrivileged() || isSignedIn();
+      allow read: if isPrivileged() || (isNonAnon() && (existing().uid == request.auth.uid || existing().driverId == request.auth.uid));
+      allow write: if isPrivileged();
     }
 
     match /payments/{paymentId} {
-      allow read: if isPrivileged() || (isSignedIn() && (existing().uid == request.auth.uid || existing().customerId == request.auth.uid));
-      allow create, update: if isPrivileged() || isSignedIn();
-      allow delete: if isPrivileged();
+      allow read: if isPrivileged() || (isSignedIn() && (
+        existing().uid == request.auth.uid ||
+        existing().customerId == request.auth.uid ||
+        existing().driverId == request.auth.uid
+      ));
+      allow create: if isPrivileged() || (
+        isSignedIn() &&
+        incoming().get('customerId', request.auth.uid) == request.auth.uid &&
+        incoming().get('status', 'pending') != 'paid'
+      );
+      allow update, delete: if isPrivileged();
     }
 
     match /parcels/{parcelId} {
-      allow read, write: if isPrivileged() || isSignedIn();
+      allow read: if isPrivileged() || isSignedIn();
+      allow create: if isSignedIn() && incoming().get('paymentStatus', 'unpaid') != 'paid';
+      allow update: if isPrivileged() || (isSignedIn() && (
+        incoming().get('paymentStatus', existing().get('paymentStatus', 'unpaid')) != 'paid' ||
+        existing().get('paymentStatus', 'unpaid') == 'paid' ||
+        existing().get('partnerId', '') == request.auth.uid
+      ));
+      allow delete: if isPrivileged();
     }
 
     match /partners/{partnerId} {
       allow read: if isSignedIn() || isServerWorker();
-      allow write: if isPrivileged() || isSignedIn();
+      allow create, update: if isValidId(partnerId) && (isPrivileged() || isOwner(partnerId));
+      allow delete: if isPrivileged();
     }
 
     match /bus_seat_bookings/{bookingId} {
       allow read: if isSignedIn() || isServerWorker();
       allow write: if isPrivileged() || isSignedIn();
+    }
+
+    match /ar_routes/{routeId} {
+      allow read: if true;
+      allow write: if isPrivileged() || (isNonAnon() && (
+        isVendorOwner(incoming().get('vendorId', existing().get('vendorId', ''))) ||
+        existing().get('vendorId', '') == request.auth.uid
+      ));
     }
 
     match /meta_chats/{chatId} {
@@ -303,19 +532,24 @@ service cloud.firestore {
       allow read, write: if isPrivileged();
     }
 
+    match /sms_logs/{logId} {
+      allow read, write: if isPrivileged();
+    }
+
     match /payment_callbacks/{id} {
       allow read, write: if isPrivileged();
     }
 
     match /test/{docId} {
-      allow read: if isSignedIn() || isServerWorker();
+      allow read: if isPrivileged();
       allow write: if isPrivileged();
     }
 
     match /stand_pooling_routes/{routeId} {
       allow read: if true;
-      allow create, update: if isSignedIn() || isServerWorker();
-      allow delete: if isPrivileged() || isOwner(routeId);
+      allow create: if isSignedIn() || isServerWorker();
+      allow update: if isPrivileged() || (isSignedIn() && !incoming().diff(existing()).affectedKeys().hasAny(['walletSettled', 'walletCredited']));
+      allow delete: if isPrivileged() || isOwner(routeId) || (isSignedIn() && existing().get('driverId', '') == request.auth.uid);
     }
 
     match /calls/{callId} {
@@ -331,7 +565,7 @@ service cloud.firestore {
     }
 
     match /user_activity_logs/{logId} {
-      allow read: if isPrivileged() || isOwner(logId);
+      allow read: if isPrivileged() || (isSignedIn() && existing().get('uid', '') == request.auth.uid);
       allow create: if isSignedIn() || isServerWorker();
       allow update, delete: if isPrivileged();
     }

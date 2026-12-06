@@ -258,11 +258,24 @@ export default function Chat({ onBack }: ChatProps) {
         return;
       }
 
-      // 2. Check if recipientId is a User
-      const uSnap = await getDoc(doc(db, 'users', recipientId));
-      if (uSnap.exists()) {
-        const uData = uSnap.data();
-        setRecipientProfile({ name: uData.displayName, photo: uData.photoURL, role: uData.role, blockedUsers });
+      // 2. Check if recipientId is a Driver or User
+      try {
+        const dSnap = await getDoc(doc(db, 'drivers', recipientId));
+        if (dSnap.exists()) {
+          const dData = dSnap.data();
+          setRecipientProfile({ name: dData.displayName || dData.fullName || 'Dereva', photo: dData.photoURL || '', role: 'rider', blockedUsers });
+          return;
+        }
+      } catch {}
+
+      try {
+        const uSnap = await getDoc(doc(db, 'users', recipientId));
+        if (uSnap.exists()) {
+          const uData = uSnap.data();
+          setRecipientProfile({ name: uData.displayName, photo: uData.photoURL, role: uData.role, blockedUsers });
+        }
+      } catch {
+        setRecipientProfile(prev => prev || { name: 'Mtumiaji wa Papo Hapo', photo: '', role: 'customer', blockedUsers });
       }
     };
     fetchRecipient();

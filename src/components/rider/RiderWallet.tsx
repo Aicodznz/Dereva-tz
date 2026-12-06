@@ -9,6 +9,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '../../AuthContext';
 import { toast } from 'sonner';
+import { getAuthHeaders } from '../../lib/authHeaders';
+import { initiatePayment } from '../../services/paymentService';
 
 type WalletTab = 'wallet' | 'subscription' | 'sacco' | 'aicredit';
 
@@ -92,12 +94,12 @@ export default function RiderWallet({ onBack, initialTab = 'wallet' }: RiderWall
     { id: 't4', type: 'send', title: 'Mchango wa Mfuko wa SACCO', subtitle: 'Umoja wa Boda Posta (Akiba)', amount: '5,000', date: 'Juzi, 10:15 AM', category: 'sacco' },
   ]);
 
-  // Handle Wallet Top-up / Withdraw
+  // Handle Wallet Top-up / Withdraw via authoritative backend APIs
   const handleTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
     const numAmount = parseInt(amount, 10);
-    if (isNaN(numAmount) || numAmount <= 0) {
-      toast.error('Weka kiasi sahihi cha fedha');
+    if (isNaN(numAmount) || numAmount < 100) {
+      toast.error('Weka kiasi sahihi cha fedha (kuanzia TZS 100)');
       return;
     }
 
@@ -111,109 +113,155 @@ export default function RiderWallet({ onBack, initialTab = 'wallet' }: RiderWall
                      : provider === 'tigopesa' ? 'Tigo Pesa' 
                      : provider === 'airtel' ? 'Airtel Money' 
                      : 'HaloPesa';
+    const carrierCode = provider === 'tigopesa' ? 'TIGO' : provider === 'airtel' ? 'AIRTEL' : provider === 'halopesa' ? 'HALOPESA' : 'MPESA';
 
-    toast.info(actionType === 'topup' 
-      ? `Tafadhali thibitisha ombi la ${carrierName} kwenye simu yako (${phoneNumber})...` 
-      : `Muamala wa kutoa fedha unatumwa kwenda ${phoneNumber}...`
-    );
-
-    setTimeout(async () => {
-      try {
-        const newBalance = actionType === 'topup' ? balance + numAmount : balance - numAmount;
-        await updateProfileData({ walletBalance: newBalance });
-
-        const txType = actionType === 'topup' ? 'receive' : 'send';
-        const txTitle = actionType === 'topup' ? 'Weka Salio (Top Up)' : 'Kutoa Fedha (Withdraw)';
-        const txSubtitle = `${carrierName} (${phoneNumber})`;
-
-        const newTx = {
-          id: `new-${Date.now()}`,
-          type: txType,
-          title: txTitle,
-          subtitle: txSubtitle,
+    try {
+      if (actionType === 'topup') {
+        const cleanDigits = phoneNumber.replace(/\D/g, '');
+        const normalized = cleanDigits.startsWith('0') ? `255${cleanDigits.slice(1)}` : cleanDigits.startsWith('255') ? cleanDigits : `255${cleanDigits}`;
+        const orderRefId = `RDR-TOP-${Date.now()}`;
+        await initiatePayment({
+          order_id: orderRefId,
+          amount: numAmount,
+          buyer_phone: normalized,
+          fee_payer: 'CUSTOMER',
+        });
+        toast.info(`Tafadhali thibitisha ombi la ${carrierName} (USSD Push) kwenye simu yako (${phoneNumber}). Salio litaongezeka baada ya uthibitisho!`);
+        setTransactions(prev => [{
+          id: orderRefId,
+          type: 'receive',
+          title: 'Weka Salio (Inasubiri Uthibitisho)',
+          subtitle: `${carrierName} (${phoneNumber})`,
+          amount: numAmount.toLocaleString(),
+          date: 'Inasubiri',
+          category: 'topup'
+        }, ...prev]);
+        setActionType(null);
+      } else {
+        const enteredPin = window.prompt('Weka Transaction PIN yako ya PapoPay (tarakimu 4-6) kuthibitisha kutoa pesa:') || '';
+        if (!/^\d{4,6}$/.test(enteredPin.trim())) {
+          toast.error('Transaction PIN ya tarakimu 4 hadi 6 inahitajika.');
+          setIsLoading(false);
+          return;
+        }
+        const headers = await getAuthHeaders();
+        const resp = await fetch('/api/wallet/withdraw', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            network: carrierCode,
+            recipientPhone: phoneNumber.trim(),
+            amount: numAmount,
+            pin: enteredPin.trim(),
+            idempotencyKey: `rwth-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || !json?.ok) {
+          toast.error(json?.reason || json?.error || 'Muamala wa kutoa pesa umeshindwa.');
+          setIsLoading(false);
+          return;
+        }
+        setTransactions(prev => [{
+          id: json.transactionId || `wth-${Date.now()}`,
+          type: 'send',
+          title: 'Kutoa Fedha (Withdraw)',
+          subtitle: `${carrierName} (${phoneNumber})`,
           amount: numAmount.toLocaleString(),
           date: 'Sasa Hivi',
-          category: actionType === 'topup' ? 'topup' : 'withdraw'
-        };
-
-        setTransactions(prev => [newTx, ...prev]);
-
-        toast.success(actionType === 'topup' 
-          ? `Imefanikiwa! TZS ${numAmount.toLocaleString()} zimeongezwa kwenye mkoba wako.` 
-          : `Imefanikiwa! TZS ${numAmount.toLocaleString()} zimetumwa kwenye simu yako.`
-        );
-
+          category: 'withdraw'
+        }, ...prev]);
+        toast.success(`Ombi limepokelewa! TZS ${numAmount.toLocaleString()} zinatumwa kwenda ${phoneNumber}.`);
         setActionType(null);
-      } catch (err) {
-        console.error(err);
-        toast.error('Muamala umeshindwa. Tafadhali jaribu tena.');
-      } finally {
-        setIsLoading(false);
       }
-    }, 2000);
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || 'Muamala umeshindwa. Tafadhali jaribu tena.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
-  // Handle Subscription Purchase (PapoPass)
+  // Handle Subscription Purchase (PapoPass) on server
   const handleBuySubscription = async (planKey: 'daily' | 'weekly' | 'monthly', price: number, days: number, planName: string) => {
     if (subPaymentSource === 'wallet' && balance < price) {
       toast.error('Salio la Wallet halitoshi. Weka salio kwanza au chagua malipo kwa Simu (M-Pesa).');
       return;
     }
 
+    let pin = '';
+    if (subPaymentSource === 'wallet' && (profile as any)?.hasPinSet) {
+      pin = window.prompt('Ingiza Transaction PIN yako ya PapoPay kuthibitisha malipo ya PapoPass:') || '';
+      if (!/^\d{4,6}$/.test(pin.trim())) {
+        toast.error('PIN ya tarakimu 4 hadi 6 inahitajika.');
+        return;
+      }
+    }
+
     setIsSubscribing(true);
     toast.info(`Inaandaa Kifurushi cha ${planName}...`);
 
-    setTimeout(async () => {
-      try {
-        const expiryDate = new Date();
-        expiryDate.setDate(expiryDate.getDate() + days);
-
-        const newBalance = subPaymentSource === 'wallet' ? balance - price : balance;
-
-        await updateProfileData({
-          walletBalance: newBalance,
-          subscription: {
-            planId: planKey,
-            planName: planName,
-            expiresAt: expiryDate.toISOString(),
-            status: 'active'
-          }
-        });
-
-        // Add transaction
-        setTransactions(prev => [
-          {
-            id: `sub-${Date.now()}`,
-            type: 'deduct',
-            title: `Kifurushi cha ${planName}`,
-            subtitle: `0% Kamisheni kwa siku ${days} (${subPaymentSource === 'wallet' ? 'Kutoka Mkobani' : 'Kupitia Simu'})`,
-            amount: price.toLocaleString(),
-            date: 'Sasa Hivi',
-            category: 'subscription'
-          },
-          ...prev
-        ]);
-
-        toast.success(`Hongera! Kifurushi cha ${planName} kimewashwa kikamilifu. Sasa unafanya safari zote bila kukatwa kamisheni ya 10%!`, {
-          duration: 4500
-        });
-
-        setSelectedSubPlan(null);
-      } catch (err) {
-        console.error(err);
-        toast.error('Kushindwa kuwasha kifurushi.');
-      } finally {
-        setIsSubscribing(false);
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/papopass', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          planType: planKey,
+          paymentMethod: subPaymentSource === 'mobile' ? 'mobile_money' : 'wallet',
+          phoneNumber,
+          pin: pin.trim() || undefined,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Kushindwa kuwasha kifurushi.');
+        return;
       }
-    }, 2000);
+
+      if (json.requiresPush && json.orderId) {
+        await initiatePayment({
+          order_id: json.orderId,
+          amount: Number(json.amount || price),
+          buyer_phone: phoneNumber,
+          fee_payer: 'CUSTOMER',
+        });
+        toast.info('Tafadhali thibitisha ombi la malipo kwenye simu yako ili kuwasha PapoPass.');
+        setSelectedSubPlan(null);
+        return;
+      }
+
+      setTransactions(prev => [
+        {
+          id: `sub-${Date.now()}`,
+          type: 'deduct',
+          title: `Kifurushi cha ${planName}`,
+          subtitle: `0% Kamisheni kwa siku ${days} (Kutoka Mkobani)`,
+          amount: Number(json.amount || price).toLocaleString(),
+          date: 'Sasa Hivi',
+          category: 'subscription'
+        },
+        ...prev
+      ]);
+
+      toast.success(`Hongera! Kifurushi cha ${planName} kimewashwa kikamilifu. Sasa unafanya safari zote bila kukatwa kamisheni ya 10%!`, {
+        duration: 4500
+      });
+      setSelectedSubPlan(null);
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || 'Kushindwa kuwasha kifurushi.');
+    } finally {
+      setIsSubscribing(false);
+    }
   };
 
-  // Handle SACCO Contribution
+  // Handle SACCO Contribution on server
   const handleSaccoContribute = async (e: React.FormEvent) => {
     e.preventDefault();
     const numAmt = parseInt(saccoContributeAmount, 10);
-    if (isNaN(numAmt) || numAmt <= 0) {
-      toast.error('Weka kiasi sahihi cha mchango');
+    if (isNaN(numAmt) || numAmt < 1000) {
+      toast.error('Weka kiasi sahihi cha mchango (kuanzia TZS 1,000)');
       return;
     }
     if (balance < numAmt) {
@@ -221,89 +269,103 @@ export default function RiderWallet({ onBack, initialTab = 'wallet' }: RiderWall
       return;
     }
 
-    setIsSaccoLoading(true);
-    setTimeout(async () => {
-      try {
-        const updatedPool = (sacco?.poolBalance || 0) + numAmt;
-        const newBal = balance - numAmt;
-
-        await updateProfileData({
-          walletBalance: newBal,
-          saccoGroup: {
-            ...sacco,
-            poolBalance: updatedPool
-          }
-        });
-
-        setTransactions(prev => [
-          {
-            id: `sacco-${Date.now()}`,
-            type: 'send',
-            title: 'Mchango wa Akiba ya SACCO',
-            subtitle: `${sacco.groupName} Pool`,
-            amount: numAmt.toLocaleString(),
-            date: 'Sasa Hivi',
-            category: 'sacco'
-          },
-          ...prev
-        ]);
-
-        toast.success(`Mchango wa TZS ${numAmt.toLocaleString()} umewekwa kwenye Mfuko wa Dhamana wa Chama chako!`);
-        setShowContributeModal(false);
-      } catch (err) {
-        console.error(err);
-        toast.error('Kushindwa kuweka mchango');
-      } finally {
-        setIsSaccoLoading(false);
+    let pin = '';
+    if ((profile as any)?.hasPinSet) {
+      pin = window.prompt('Ingiza Transaction PIN yako kuthibitisha mchango wa SACCO:') || '';
+      if (!/^\d{4,6}$/.test(pin.trim())) {
+        toast.error('PIN ya tarakimu 4 hadi 6 inahitajika.');
+        return;
       }
-    }, 1500);
+    }
+
+    setIsSaccoLoading(true);
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/sacco/contribute', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ amount: numAmt, pin: pin.trim() || undefined }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Kushindwa kuweka mchango');
+        return;
+      }
+
+      setTransactions(prev => [
+        {
+          id: `sacco-${Date.now()}`,
+          type: 'send',
+          title: 'Mchango wa Akiba ya SACCO',
+          subtitle: `${sacco.groupName} Pool`,
+          amount: numAmt.toLocaleString(),
+          date: 'Sasa Hivi',
+          category: 'sacco'
+        },
+        ...prev
+      ]);
+
+      toast.success(`Mchango wa TZS ${numAmt.toLocaleString()} umewekwa kwenye Mfuko wa Dhamana wa Chama chako!`);
+      setShowContributeModal(false);
+    } catch (err) {
+      console.error(err);
+      toast.error('Kushindwa kuweka mchango');
+    } finally {
+      setIsSaccoLoading(false);
+    }
   };
 
-  // Handle Joining SACCO
-  const handleJoinSaccoByCode = (e: React.FormEvent) => {
+  // Handle Joining SACCO on server
+  const handleJoinSaccoByCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!saccoCodeInput.trim()) {
       toast.error('Weka nambari ya msimbo wa SACCO (SACCO Code)');
       return;
     }
     setIsSaccoLoading(true);
-    setTimeout(async () => {
-      const groupName = saccoCodeInput.toUpperCase().includes('SINZA') ? 'Sinza & Mwenge Bajaji Chama' 
-                      : saccoCodeInput.toUpperCase().includes('ILALA') ? 'Ilala Boda Boda Solidarity' 
-                      : 'Umoja wa Madereva wa Kijiwe';
-
-      await updateProfileData({
-        saccoGroup: {
-          groupId: `sacco-${Date.now()}`,
-          groupName: groupName,
-          branchName: 'Tawi Kuu',
-          role: 'member',
-          membersCount: 7,
-          poolBalance: 65000,
-          guaranteeLimit: 25000,
-          joinedAt: new Date().toISOString().split('T')[0],
-          code: saccoCodeInput.toUpperCase()
-        }
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/sacco/join', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ code: saccoCodeInput.trim().toUpperCase() }),
       });
-      setIsSaccoLoading(false);
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Imeshindikana kujiunga na SACCO.');
+        return;
+      }
       setShowJoinSaccoModal(false);
-      toast.success(`Umejiunga kikamilifu na ${groupName}! Sasa unalindwa na mfuko wa dhamana ya pamoja.`);
-    }, 1500);
+      toast.success(`Umejiunga kikamilifu na ${json.saccoGroup?.groupName || 'Chama'}! Sasa unalindwa na mfuko wa dhamana ya pamoja.`);
+    } catch {
+      toast.error('Hitilafu ya mtandao.');
+    } finally {
+      setIsSaccoLoading(false);
+    }
   };
 
-  // Toggle AI Overdraft
+  // Toggle AI Overdraft on server
   const handleToggleAiOverdraft = async () => {
-    const nextVal = !aiOverdraftActive;
-    setAiOverdraftActive(nextVal);
-    await updateProfileData({
-      aiCreditScore: {
-        ...aiScore,
-        enabled: nextVal
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/overdraft/toggle', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Imeshindikana kubadilisha hali ya Overdraft.');
+        return;
       }
-    });
-    toast.success(nextVal 
-      ? `AI Dynamic Overdraft imewashwa! Unaweza kuingia barabarani hata salio likiwa chini hadi -TZS ${aiScore.overdraftLimit.toLocaleString()}.` 
-      : 'AI Dynamic Overdraft imezimwa.');
+      const nextVal = Boolean(json.aiOverdraftActive);
+      setAiOverdraftActive(nextVal);
+      toast.success(nextVal 
+        ? `AI Dynamic Overdraft imewashwa! Unaweza kuingia barabarani hata salio likiwa chini hadi -TZS ${(json.overdraftLimit || aiScore.overdraftLimit).toLocaleString()}.` 
+        : 'AI Dynamic Overdraft imezimwa.');
+    } catch {
+      toast.error('Hitilafu ya mtandao.');
+    }
   };
 
   return (

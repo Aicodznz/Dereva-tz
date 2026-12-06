@@ -6,6 +6,8 @@ import {
   resolvePayeeTarget,
 } from '../_lib/papoWalletSettlement.js';
 import { markEnhancedPaymentLinkPaid } from '../_lib/whatsappFlows.js';
+import { verifyBiometricAssertionToken } from '../_lib/wakalaFaceSync.js';
+import { verifyAndConsumePinAttempt } from '../_lib/walletEngine.js';
 
 export type FaceChallengeKind = 'smile' | 'two_fingers' | 'thumbs_up' | 'frontal_clear';
 
@@ -668,6 +670,9 @@ export async function processWhatsAppFaceCheckoutFromWeb(
     referenceId?: string;
     faceScore?: number;
     whatsappPhone?: string;
+    biometricAssertionToken?: string;
+    pin?: string;
+    authenticatedCallerUid?: string;
   },
   notifyWhatsApp?: (recipientDigits: string, text: string) => Promise<any>
 ): Promise<{ statusCode: number; payload: Record<string, any> }> {
@@ -701,6 +706,57 @@ export async function processWhatsAppFaceCheckoutFromWeb(
       statusCode: 404,
       payload: { ok: false, error: 'Akaunti ya mmiliki wa uso haikupatikana kwenye kanzidata.' },
     };
+  }
+
+  const assertionCheck = verifyBiometricAssertionToken(body?.biometricAssertionToken);
+  const assertionMatchesPayer =
+    assertionCheck.valid &&
+    (assertionCheck.customerId === payerProfile.uid || assertionCheck.customerId === body?.payerUid);
+  const isOwnerCaller = Boolean(
+    body?.authenticatedCallerUid && body.authenticatedCallerUid === payerProfile.uid
+  );
+
+  if (!assertionMatchesPayer && !isOwnerCaller) {
+    return {
+      statusCode: 403,
+      payload: {
+        ok: false,
+        error: assertionCheck.reason || 'Uthibitisho halisi wa uso kutoka seva unahitajika kukamilisha malipo haya.',
+      },
+    };
+  }
+
+  if (payerProfile.data?.walletFrozen || payerProfile.data?.isCardFrozen || payerProfile.data?.status === 'blocked') {
+    return {
+      statusCode: 403,
+      payload: { ok: false, error: 'Akaunti ya PapoPay imegandishwa kwa sasa.' },
+    };
+  }
+
+  const dailyLimit = Number(payerProfile.data?.faceDailyLimit || 500000);
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const prevSpent =
+    payerProfile.data?.bioDailySpentDate === todayKey ? Number(payerProfile.data?.bioDailySpentTzs || 0) : 0;
+  if (prevSpent + amt > dailyLimit) {
+    return {
+      statusCode: 403,
+      payload: {
+        ok: false,
+        error: `Kikomo cha matumizi ya Face Pay kwa siku (TZS ${dailyLimit.toLocaleString()}) kimefikiwa.`,
+      },
+    };
+  }
+
+  // Enforce PIN if provided or if caller is not holding a verified biometric assertion token
+  const hasPin = Boolean(payerProfile.data?.walletPinHash || payerProfile.data?.walletPin || payerProfile.data?.pin);
+  if ((!assertionMatchesPayer || Boolean(body?.pin)) && hasPin) {
+    const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, payerProfile.uid, String(body?.pin || ''));
+    if (!pinCheck.ok && pinCheck.code !== 'PIN_NOT_SET') {
+      return {
+        statusCode: pinCheck.code === 'LOCKED' ? 429 : 403,
+        payload: { ok: false, error: pinCheck.error || 'PIN ya muamala si sahihi.' },
+      };
+    }
   }
 
   const recipientName = String(body?.recipientName || 'PapoPay Merchant').trim().slice(0, 80);

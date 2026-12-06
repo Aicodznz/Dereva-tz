@@ -30,15 +30,18 @@ import {
 } from '../../lib/faceBiometrics';
 import {
   ensurePalmModelsLoaded,
+  PALM_DESCRIPTOR_LENGTH,
   PalmTemplateEntry
 } from '../../lib/palmBiometrics';
 import {
+  BiometricEnrollmentMeta,
   getCachedRegisteredCustomers,
   loadRegisteredFaceCustomers,
   subscribeEnrolledFaceCustomers,
   saveEnrolledFaceCustomer,
   identifyCustomerFromCamera,
   identifyCustomerByPalm,
+  isInvalidPlaceholderName,
   recordWakalaFaceTransaction,
   sendCustomerBalanceToWhatsApp,
   RegisteredFaceCustomer
@@ -61,6 +64,7 @@ export interface SimulatedCustomer {
   palmTemplates?: PalmTemplateEntry[];
   palmPhotoUrl?: string;
   palmHandedness?: 'Left' | 'Right' | 'Any';
+  biometricProfile?: BiometricEnrollmentMeta;
   avatar: string;
   isRegistered: boolean;
   hasAccountButNoFace?: boolean;
@@ -194,6 +198,7 @@ export default function WakalaDashboard() {
           palmTemplates: r.palmTemplates,
           palmPhotoUrl: r.palmPhotoUrl,
           palmHandedness: r.palmHandedness,
+          biometricProfile: r.biometricProfile,
           avatar: r.photoUrl,
           isRegistered: r.isRegistered,
           hasAccountButNoFace: r.hasAccountButNoFace,
@@ -339,8 +344,34 @@ export default function WakalaDashboard() {
   useEffect(() => {
     biometricModeRef.current = biometricMode;
     setLiveFaceDetected(false);
-    setLiveQualityHint(biometricMode === 'palm' ? 'Weka kiganja wazi ndani ya fremu' : 'Weka uso katikati ya kamera');
+    setLiveQualityHint(biometricMode === 'palm' ? 'Weka ndani ya kiganja wazi ndani ya fremu' : 'Weka uso katikati ya kamera');
   }, [biometricMode]);
+
+  const switchBiometricMode = (nextMode: 'face' | 'palm') => {
+    searchRunIdRef.current++;
+    isSearchingRef.current = false;
+    facePresenceCountRef.current = 0;
+    if (faceAbsentTimeoutRef.current) {
+      clearTimeout(faceAbsentTimeoutRef.current);
+      faceAbsentTimeoutRef.current = null;
+    }
+    if (unregisteredRetryTimerRef.current) {
+      clearTimeout(unregisteredRetryTimerRef.current);
+      unregisteredRetryTimerRef.current = null;
+    }
+    biometricModeRef.current = nextMode;
+    setBiometricMode(nextMode);
+    setSearchState('idle_no_face');
+    setMatchedCustomer(null);
+    setActiveSubject(null);
+    setIsCustomerConfirmed(false);
+    setCashInIdentityConfirmed(false);
+    setIsCashInConfirmModalOpen(false);
+    setCapturedScanPreview(null);
+    setLiveFaceDetected(false);
+    setLiveConfidence(0);
+    triggerHapticTap();
+  };
 
   // Float modal & Receipt modal
   const [isFloatModalOpen, setIsFloatModalOpen] = useState(false);
@@ -620,7 +651,8 @@ export default function WakalaDashboard() {
         clearTimeout(faceAbsentTimeoutRef.current);
         faceAbsentTimeoutRef.current = null;
       }
-      const readyToVerify = data.isPalmOpen && (data.qualityOk || data.confidence >= 68);
+      // Strictly require inner palm surface facing the camera + open fingers + good quality
+      const readyToVerify = data.isPalmFacing && data.isPalmOpen && data.qualityOk;
       if (readyToVerify && searchState === 'idle_no_face' && !isSearchingRef.current) {
         facePresenceCountRef.current++;
         if (facePresenceCountRef.current >= 3) {
@@ -718,6 +750,7 @@ export default function WakalaDashboard() {
     } catch {}
 
     const runId = ++searchRunIdRef.current;
+    const activeBiometricMode = biometricModeRef.current;
     const blinkSnap = liveBlinks;
     const smileSnap = liveSmiling;
 
@@ -728,20 +761,37 @@ export default function WakalaDashboard() {
     setIsCustomerConfirmed(false);
     setSearchProgress(25);
 
-    speak("Picha imechukuliwa. Inatafuta kwenye mfumo wa PapoPay...");
+    speak(
+      activeBiometricMode === 'palm'
+        ? "Picha ya kiganja imechukuliwa. Inatafuta kwenye Palm Pay..."
+        : "Picha imechukuliwa. Inatafuta kwenye mfumo wa PapoPay..."
+    );
 
     try {
       // Load freshest registered customers (with fast 2.2s timeout + instant local cache fallback)
       const freshReal = await loadRegisteredFaceCustomers().catch(() => getCachedRegisteredCustomers());
-      if (searchRunIdRef.current !== runId) return;
+      if (searchRunIdRef.current !== runId || biometricModeRef.current !== activeBiometricMode) {
+        isSearchingRef.current = false;
+        return;
+      }
 
       const mergedList = mergeCustomersWithDemo(freshReal);
       setCustomers(mergedList);
       setSearchProgress(62);
 
-      // Prepare biometric candidates (real enrolled customers; exclude mock demo faces unless explicitly tested)
+      // Prepare biometric candidates strictly isolated by activeBiometricMode
       const candidates: RegisteredFaceCustomer[] = mergedList
-        .filter((c) => (biometricMode === 'palm' ? c.hasPalmEnrolled : c.isRegistered) && c.source !== 'demo')
+        .filter((c) => {
+          if (c.source === 'demo') return false;
+          if (activeBiometricMode === 'palm') {
+            return (
+              c.hasPalmEnrolled === true &&
+              Array.isArray(c.palmDescriptor) &&
+              c.palmDescriptor.length === PALM_DESCRIPTOR_LENGTH
+            );
+          }
+          return c.isRegistered;
+        })
         .map((c) => ({
           id: c.id,
           uid: c.uid,
@@ -758,6 +808,7 @@ export default function WakalaDashboard() {
           palmTemplates: c.palmTemplates,
           palmPhotoUrl: c.palmPhotoUrl,
           palmHandedness: c.palmHandedness,
+          biometricProfile: c.biometricProfile,
           photoUrl: c.avatar,
           isRegistered: c.isRegistered,
           hasPinSet: c.hasPinSet,
@@ -766,11 +817,12 @@ export default function WakalaDashboard() {
           source: c.source
         }));
 
-      if (biometricMode === 'palm') {
+      if (activeBiometricMode === 'palm') {
         const palmRes = await identifyCustomerByPalm(frozenCanvas, candidates, {
           mirrored: false,
-          maxDistance: 0.44,
-          enforceQuality: false,
+          sourceAlreadyMirrored: isMirrored,
+          maxDistance: 0.70,
+          enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {
             pinchCount: livePalmPinchCount,
@@ -778,7 +830,10 @@ export default function WakalaDashboard() {
           }
         });
 
-        if (searchRunIdRef.current !== runId) return;
+        if (searchRunIdRef.current !== runId || biometricModeRef.current !== 'palm') {
+          isSearchingRef.current = false;
+          return;
+        }
         setSearchProgress(100);
         isSearchingRef.current = false;
 
@@ -786,7 +841,7 @@ export default function WakalaDashboard() {
           setSearchState('idle_no_face');
           setMatchedCustomer(null);
           setActiveSubject(null);
-          toast.warning(palmRes.message || 'Weka kiganja wazi mbele ya kamera kwenye mwanga mzuri.', { icon: '✋' });
+          toast.warning(palmRes.message || 'Onyesha upande wa ndani wa kiganja wazi mbele ya kamera.', { icon: '✋' });
           return;
         }
 
@@ -818,7 +873,9 @@ export default function WakalaDashboard() {
             palmTemplates: matched.palmTemplates,
             palmPhotoUrl: matched.palmPhotoUrl,
             palmHandedness: matched.palmHandedness,
-            avatar: matched.photoUrl || palmRes.probePhotoUrl || '',
+            biometricProfile: matched.biometricProfile,
+            // Display Palm photo in Palm mode rather than showing face avatar
+            avatar: matched.palmPhotoUrl || palmRes.probePhotoUrl || matched.photoUrl || '',
             isRegistered: true,
             hasPinSet: matched.hasPinSet,
             nidaNumber: matched.nidaNumber,
@@ -1230,7 +1287,11 @@ export default function WakalaDashboard() {
     if (typeof window !== 'undefined' && window.innerWidth < 1024 && portalMode !== 'wakala_kawaida') {
       setMobileTab('camera');
     }
-    speak(`Kiasi cha shilingi ${depositAmount.toLocaleString()} kimewekwa. Mteja aweke sura yake mbele ya kamera sasa.`);
+    speak(
+      biometricModeRef.current === 'palm'
+        ? `Kiasi cha shilingi ${depositAmount.toLocaleString()} kimewekwa. Mteja aweke ndani ya kiganja chake mbele ya kamera sasa.`
+        : `Kiasi cha shilingi ${depositAmount.toLocaleString()} kimewekwa. Mteja aweke sura yake mbele ya kamera sasa.`
+    );
     executeLiveCameraSearch();
   };
 
@@ -1255,8 +1316,15 @@ export default function WakalaDashboard() {
     setSearchState('idle_no_face');
     setPendingCashInFromStandby(true);
     triggerHapticTap();
-    speak('Sawa, tunaanza upya. Mteja sahihi aweke sura yake mbele ya kamera.');
-    toast.info('Skani upya sura ya mteja sahihi.', { icon: '📷' });
+    const isPalm = biometricModeRef.current === 'palm';
+    speak(
+      isPalm
+        ? 'Sawa, tunaanza upya. Mteja sahihi aweke ndani ya kiganja chake mbele ya kamera.'
+        : 'Sawa, tunaanza upya. Mteja sahihi aweke sura yake mbele ya kamera.'
+    );
+    toast.info(isPalm ? 'Skani upya kiganja cha mteja sahihi.' : 'Skani upya sura ya mteja sahihi.', {
+      icon: isPalm ? '✋' : '📷'
+    });
   };
 
   const handleExecuteDeposit = () => {
@@ -2293,13 +2361,7 @@ export default function WakalaDashboard() {
             <div className="flex items-center bg-black/50 p-1 rounded-2xl border border-teal-500/30 text-xs shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setBiometricMode('face');
-                  setSearchState('idle_no_face');
-                  setMatchedCustomer(null);
-                  setIsCustomerConfirmed(false);
-                  triggerHapticTap();
-                }}
+                onClick={() => switchBiometricMode('face')}
                 className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
                   biometricMode === 'face'
                     ? 'bg-cyan-500 text-neutral-950 shadow-md'
@@ -2312,11 +2374,7 @@ export default function WakalaDashboard() {
               <button
                 type="button"
                 onClick={() => {
-                  setBiometricMode('palm');
-                  setSearchState('idle_no_face');
-                  setMatchedCustomer(null);
-                  setIsCustomerConfirmed(false);
-                  triggerHapticTap();
+                  switchBiometricMode('palm');
                   speak('Modi ya Kiganja Palm Pay imewashwa.');
                 }}
                 className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
@@ -2492,10 +2550,10 @@ export default function WakalaDashboard() {
                           : searchState === 'customer_found'
                           ? 'Mteja Ametambuliwa ✓'
                           : searchState === 'unregistered'
-                          ? 'Sura Haipo'
+                          ? biometricMode === 'palm' ? 'Kiganja Hakipo' : 'Sura Haipo'
                           : liveFaceDetected
                           ? `${liveQualityHint} · ${Math.round(liveConfidence)}%`
-                          : 'Standby: Inasubiri Mteja'}
+                          : biometricMode === 'palm' ? 'Standby: Weka Kiganja' : 'Standby: Inasubiri Mteja'}
                       </span>
                     </span>
                   </div>
@@ -2539,7 +2597,9 @@ export default function WakalaDashboard() {
                       Inatafuta kwenye mfumo wa PapoPay...
                     </h3>
                     <p className="text-[11px] sm:text-xs text-neutral-300 mt-1 max-w-xs">
-                      Inalinganisha sura iliyonaswa na akaunti zilizosajiliwa
+                      {biometricMode === 'palm'
+                        ? 'Inalinganisha alama za kiganja na akaunti zilizosajili Palm Pay'
+                        : 'Inalinganisha sura iliyonaswa na akaunti zilizosajiliwa'}
                     </p>
 
                     <div className="w-56 bg-white/10 rounded-full h-2 mt-3.5 overflow-hidden border border-white/20">
@@ -4123,11 +4183,7 @@ export default function WakalaDashboard() {
                     <div className="pointer-events-auto flex items-center bg-black/75 p-0.5 rounded-full border border-white/15 text-[10px]">
                       <button
                         type="button"
-                        onClick={() => {
-                          setBiometricMode('face');
-                          setSearchState('idle_no_face');
-                          setMatchedCustomer(null);
-                        }}
+                        onClick={() => switchBiometricMode('face')}
                         className={`px-2.5 py-1 rounded-full font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                           biometricMode === 'face' ? 'bg-cyan-500 text-neutral-950' : 'text-neutral-300'
                         }`}
@@ -4137,11 +4193,7 @@ export default function WakalaDashboard() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          setBiometricMode('palm');
-                          setSearchState('idle_no_face');
-                          setMatchedCustomer(null);
-                        }}
+                        onClick={() => switchBiometricMode('palm')}
                         className={`px-2.5 py-1 rounded-full font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
                           biometricMode === 'palm' ? 'bg-teal-400 text-neutral-950' : 'text-neutral-300'
                         }`}
@@ -4165,21 +4217,38 @@ export default function WakalaDashboard() {
                   <div className="absolute bottom-3 inset-x-3 z-20 pointer-events-none">
                     <div className="p-2.5 rounded-2xl bg-black/80 backdrop-blur-md border border-white/10 flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <ScanFace className="w-4 h-4 text-cyan-400" />
+                        {biometricMode === 'palm' ? (
+                          <Hand className="w-4 h-4 text-teal-400" />
+                        ) : (
+                          <ScanFace className="w-4 h-4 text-cyan-400" />
+                        )}
                         <span className="text-[11px] font-mono text-white">
                           {searchState === 'customer_found' ? (
                             <span className="text-emerald-400 font-bold">
-                              Uso Umetambuliwa: {(matchedCustomer?.matchConfidence ?? liveConfidence).toFixed(1)}% Match
+                              {biometricMode === 'palm' ? 'Kiganja Kimetambuliwa:' : 'Uso Umetambuliwa:'}{' '}
+                              {(matchedCustomer?.matchConfidence ?? liveConfidence).toFixed(1)}% Match
                             </span>
                           ) : searchState === 'searching_db' ? (
-                            <span className="text-cyan-300 animate-pulse">Inachakata uso kwenye kanzidata...</span>
+                            <span className="text-cyan-300 animate-pulse">
+                              {biometricMode === 'palm'
+                                ? 'Inachakata kiganja kwenye Palm Pay...'
+                                : 'Inachakata uso kwenye kanzidata...'}
+                            </span>
                           ) : (
-                            <span className="text-neutral-300">Elekeza kamera kwenye uso wa mteja</span>
+                            <span className="text-neutral-300">
+                              {biometricMode === 'palm'
+                                ? 'Onyesha upande wa ndani wa kiganja'
+                                : 'Elekeza kamera kwenye uso wa mteja'}
+                            </span>
                           )}
                         </span>
                       </div>
                       <span className="text-[10px] font-mono text-neutral-300">
-                        {liveFaceDetected ? `Uso Upo (${Math.round(liveConfidence)}%) ✓` : 'Subiri Uso...'}
+                        {liveFaceDetected
+                          ? `${biometricMode === 'palm' ? 'Kiganja Kipo' : 'Uso Upo'} (${Math.round(liveConfidence)}%) ✓`
+                          : biometricMode === 'palm'
+                          ? 'Subiri Kiganja...'
+                          : 'Subiri Uso...'}
                       </span>
                     </div>
                   </div>
@@ -4861,7 +4930,7 @@ export default function WakalaDashboard() {
                   onClick={handleRejectCashInIdentity}
                   className="w-full py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 text-neutral-200 font-bold text-xs cursor-pointer"
                 >
-                  Siye / Skani Sura Tena
+                  {biometricMode === 'palm' ? 'Siye / Skani Kiganja Tena' : 'Siye / Skani Sura Tena'}
                 </button>
               </div>
             </motion.div>
@@ -5373,9 +5442,28 @@ export default function WakalaDashboard() {
       <PalmRegistrationModal
         isOpen={isPalmEnrollOpen}
         onClose={() => setIsPalmEnrollOpen(false)}
-        initialName={activeSubject?.name && activeSubject.source !== 'demo' ? activeSubject.name : ''}
-        initialPhone={activeSubject?.phone && activeSubject.source !== 'demo' ? activeSubject.phone : ''}
-        uid={activeSubject?.uid}
+        initialName={
+          activeSubject &&
+          activeSubject.source === 'firestore' &&
+          !activeSubject.id.startsWith('cust_unreg_') &&
+          !isInvalidPlaceholderName(activeSubject.name)
+            ? activeSubject.name
+            : ''
+        }
+        initialPhone={
+          activeSubject &&
+          activeSubject.source === 'firestore' &&
+          !activeSubject.id.startsWith('cust_unreg_')
+            ? activeSubject.phone
+            : ''
+        }
+        uid={
+          activeSubject &&
+          activeSubject.source === 'firestore' &&
+          !activeSubject.id.startsWith('cust_unreg_')
+            ? activeSubject.uid
+            : undefined
+        }
         setAsCurrentDeviceProfile={false}
         onSuccess={(regData) => {
           setIsPalmEnrollOpen(false);
@@ -5397,7 +5485,8 @@ export default function WakalaDashboard() {
               palmTemplates: savedCust.palmTemplates,
               palmPhotoUrl: savedCust.palmPhotoUrl,
               palmHandedness: savedCust.palmHandedness,
-              avatar: savedCust.photoUrl || regData.palmPhotoUrl || '',
+              biometricProfile: savedCust.biometricProfile,
+              avatar: savedCust.palmPhotoUrl || regData.palmPhotoUrl || savedCust.photoUrl || '',
               isRegistered: Boolean(savedCust.isRegistered),
               hasPinSet: Boolean(savedCust.hasPinSet),
               nidaNumber: savedCust.nidaNumber,

@@ -37,6 +37,7 @@ import { PalmRegistrationModal } from './PalmRegistrationModal';
 import { PapoPayWakalaPOS } from './PapoPayWakalaPOS';
 import WhatsAppAIAssistantModal from '../common/WhatsAppAIAssistantModal';
 import { PAPO_LIPA_NAMBA, PAPO_LIPA_NAMBA_NAME } from '../../constants/lipaNamba';
+import { getAuthHeaders } from '../../lib/authHeaders';
 
 export type PapoPayNavSection = 
   | 'overview' 
@@ -736,10 +737,11 @@ export default function PapoPayHome() {
 
     setPayLinkCreating(true);
     try {
+      const authHeaders = await getAuthHeaders();
       if (sendToWhatsApp) {
         const res = await fetch('/api/payments/create-payment-link', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             title: cleanTitle,
             amount: cleanAmt,
@@ -769,7 +771,7 @@ export default function PapoPayHome() {
       } else {
         const res = await fetch('/api/payments/create-payment-link', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             title: cleanTitle,
             amount: cleanAmt,
@@ -817,7 +819,7 @@ export default function PapoPayHome() {
     try {
       const resp = await fetch('/api/payments/papopay-whatsapp-checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           amount: expressAmount,
           method: expressMethod,
@@ -1235,7 +1237,7 @@ export default function PapoPayHome() {
       } else {
         const resp = await fetch('/api/payments/initiate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await getAuthHeaders(),
           body: JSON.stringify({
             order_id: orderRef.id,
             amount: val,
@@ -1349,7 +1351,15 @@ export default function PapoPayHome() {
     setIsLookingUpRecipient(true);
     const timer = setTimeout(async () => {
       try {
-        const resp = await fetch(`/api/wallet/recipient-lookup?q=${encodeURIComponent(q)}`);
+        const lookupParams = new URLSearchParams({ q });
+        const senderPhone = profile?.phoneNumber || profile?.phone || linkedPhone || linkedWalletInfo?.phone || '';
+        if (waToken && senderPhone) {
+          lookupParams.set('wt', waToken);
+          lookupParams.set('senderPhone', senderPhone);
+        }
+        const resp = await fetch(`/api/wallet/recipient-lookup?${lookupParams.toString()}`, {
+          headers: await getAuthHeaders({}, false),
+        });
         const json = await resp.json().catch(() => null);
         if (json && json.found) {
           setLookupResult(json as VerifiedRecipientCard);
@@ -1373,23 +1383,20 @@ export default function PapoPayHome() {
       }
     }, 320);
     return () => clearTimeout(timer);
-  }, [transferRecipient]);
+  }, [transferRecipient, waToken, profile?.phoneNumber, profile?.phone, linkedPhone, linkedWalletInfo?.phone]);
 
   // Save @username & Transaction PIN securely on backend
   const handleSaveSecurityProfile = async () => {
     setIsSavingSecurity(true);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      if (idToken) headers.Authorization = `Bearer ${idToken}`;
-
+      const headers = await getAuthHeaders();
       const phoneForReq = profile?.phoneNumber || profile?.phone || linkedPhone || linkedWalletInfo?.phone || '';
       const resp = await fetch('/api/wallet/profile', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          uid: user?.uid || linkedWalletInfo?.uid || undefined,
           phone: phoneForReq || undefined,
+          waToken: waToken || undefined,
           username: securityUsernameInput.trim() || undefined,
           newPin: securityNewPin.trim() || undefined,
           currentPin: securityCurrentPin.trim() || undefined,
@@ -1520,17 +1527,14 @@ export default function PapoPayHome() {
           ? crypto.randomUUID()
           : `wth-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      if (idToken) headers.Authorization = `Bearer ${idToken}`;
-
+      const headers = await getAuthHeaders();
       const senderPhone = profile?.phoneNumber || profile?.phone || linkedPhone || linkedWalletInfo?.phone || '';
       const resp = await fetch('/api/wallet/withdraw', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          senderUid: user?.uid || linkedWalletInfo?.uid || undefined,
           senderPhone: senderPhone || undefined,
+          waToken: waToken || undefined,
           network: withdrawNetwork,
           recipientPhone: withdrawPhone.trim(),
           amount: amt,
@@ -1636,17 +1640,14 @@ export default function PapoPayHome() {
           ? crypto.randomUUID()
           : `trf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      if (idToken) headers.Authorization = `Bearer ${idToken}`;
-
+      const headers = await getAuthHeaders();
       const senderPhone = profile?.phoneNumber || profile?.phone || linkedPhone || linkedWalletInfo?.phone || '';
       const resp = await fetch('/api/wallet/transfer', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          senderUid: user?.uid || linkedWalletInfo?.uid || undefined,
           senderPhone: senderPhone || undefined,
+          waToken: waToken || undefined,
           recipientQuery: transferRecipient.trim(),
           amount: amt,
           pin: transferPin.trim(),
@@ -6259,7 +6260,7 @@ export default function PapoPayHome() {
             try {
               const resp = await fetch('/api/payments/papopay-face-checkout', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: await getAuthHeaders(),
                 body: JSON.stringify({
                   amount: val,
                   payerPhone:
@@ -6270,6 +6271,7 @@ export default function PapoPayHome() {
                     '',
                   payerUid: receipt.matchedCustomer?.id || profile?.uid || '',
                   payerName: receipt.matchedCustomer?.name || profile?.displayName || '',
+                  biometricAssertionToken: receipt.matchedCustomer?.biometricAssertionToken || '',
                   recipientName: facePayTarget.recipient,
                   recipientPhone: whatsappFaceMeta.recipientPhone,
                   title: facePayTarget.service,

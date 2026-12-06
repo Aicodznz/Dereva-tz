@@ -9,6 +9,7 @@ import { useCart } from '../CartContext';
 import { useBusinessConfig } from '../BusinessConfigContext';
 import { initiatePayment } from '../services/paymentService';
 import { Product, VendorProfile, FAQ } from '../types';
+import { getAuthHeaders } from '../lib/authHeaders';
 import ReviewSection from './reviews/ReviewSection';
 import MabasiMaarufuFlow from './MabasiMaarufuFlow';
 import { motion, AnimatePresence } from 'motion/react';
@@ -681,7 +682,7 @@ export default function ProductDetail() {
       const orderId = orderRef.id;
       fetch('/api/meta/vendor-order-notify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ orderId, orderData: { ...orderData, id: orderId } })
       }).catch(() => {});
       

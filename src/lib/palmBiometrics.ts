@@ -1,12 +1,18 @@
 /**
- * PapoPay Palm Biometrics Engine
+ * PapoPay Palm Biometrics Engine (v2 - Affine Crease + Rigid Bone Proportions + Dorsal Reject)
  * Powered by @mediapipe/tasks-vision (HandLandmarker 21-point 3D skeletal landmarks +
- * perspective-aligned palmar crease & texture grid extraction).
- * Produces compact 96-D L2-normalized palm descriptors for cross-device 1:N matching,
- * plus live liveness (open-palm to pinch/flex wave) and lighting/stability checks.
+ * 3-point affine-warped inner-palm 24x24 ROI directional crease & bone-ratio descriptor).
+ *
+ * Security invariants:
+ * - Strictly rejects dorsal / back-of-hand poses using 2D chirality cross-product + 3D world normal + Z-curl checks.
+ * - Produces 96-D zero-mean L2-normalized descriptor:
+ *     [0..23]  Rigid anatomical hand proportions (invariant to finger spread & 2D/3D scale)
+ *     [24..59] 6x6 local-illumination-normalized inner palmar crease intensity map
+ *     [60..95] 3x3x4 directional palmar crease gradient energy (0°, 45°, 90°, 135°)
+ * - Verifies full 96-D cosine/Euclidean + separate anatomical & crease sub-space cosines + ambiguity margin.
  */
 
-export const PALM_MODEL_VERSION = 'mediapipe-hand-96d-v1';
+export const PALM_MODEL_VERSION = 'mediapipe-hand-96d-v2';
 export const PALM_DESCRIPTOR_LENGTH = 96;
 
 export interface PalmTemplateEntry {
@@ -27,6 +33,8 @@ export interface PalmQualityMetrics {
   opennessScore: number; // 0..100
   palmSpanPx: number;
   tiltDeg: number;
+  isPalmFacing: boolean;
+  palmFacingScore: number; // -100..100 (positive = inner palm facing camera, negative = back of hand)
   qualityScore: number; // 0..100
   qualityOk: boolean;
   hint: string;
@@ -45,6 +53,8 @@ export interface PalmTrackResult {
   distanceCm: number;
   opennessScore: number;
   isPalmOpen: boolean;
+  isPalmFacing: boolean;
+  palmFacingScore: number;
   isPinching: boolean;
   pinchCount: number;
   livenessObserved: boolean;
@@ -60,9 +70,16 @@ export interface PalmMatchResult<T> {
   candidate: T | null;
   distance: number;
   cosineSimilarity: number;
+  anatomicalCosine?: number;
+  creaseCosine?: number;
   confidencePct: number;
   secondBestDistance: number;
-  reason?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors';
+  reason?:
+    | 'matched'
+    | 'below_threshold'
+    | 'ambiguous_match'
+    | 'no_enrolled_vectors'
+    | 'legacy_template';
 }
 
 export type ExtractPalmResult =
@@ -74,11 +91,18 @@ export type ExtractPalmResult =
       quality: PalmQualityMetrics;
       opennessScore: number;
       isPalmOpen: boolean;
+      isPalmFacing: boolean;
       landmarks: PalmLandmarkPoint[];
     }
   | {
       ok: false;
-      reason: 'no_hand' | 'multiple_hands' | 'low_quality' | 'not_open_palm' | 'models_failed';
+      reason:
+        | 'no_hand'
+        | 'multiple_hands'
+        | 'back_of_hand'
+        | 'low_quality'
+        | 'not_open_palm'
+        | 'models_failed';
       message: string;
       quality?: PalmQualityMetrics;
     };
@@ -100,10 +124,10 @@ async function createHandLandmarker(runningMode: 'VIDEO' | 'IMAGE'): Promise<any
         delegate: 'GPU',
       },
       runningMode,
-      numHands: 1,
-      minHandDetectionConfidence: 0.55,
-      minHandPresenceConfidence: 0.55,
-      minTrackingConfidence: 0.55,
+      numHands: 2,
+      minHandDetectionConfidence: 0.58,
+      minHandPresenceConfidence: 0.58,
+      minTrackingConfidence: 0.58,
     });
   } catch {
     return await vision.HandLandmarker.createFromOptions(fileset, {
@@ -112,10 +136,10 @@ async function createHandLandmarker(runningMode: 'VIDEO' | 'IMAGE'): Promise<any
         delegate: 'CPU',
       },
       runningMode,
-      numHands: 1,
-      minHandDetectionConfidence: 0.55,
-      minHandPresenceConfidence: 0.55,
-      minTrackingConfidence: 0.55,
+      numHands: 2,
+      minHandDetectionConfidence: 0.58,
+      minHandPresenceConfidence: 0.58,
+      minTrackingConfidence: 0.58,
     });
   }
 }
@@ -192,18 +216,108 @@ export function palmEuclideanDistance(a: number[], b: number[]): number {
   return Math.sqrt(sum);
 }
 
-export function palmCosineSimilarity(a: number[], b: number[]): number {
+export function palmCosineSimilarity(a: number[], b: number[], start = 0, end?: number): number {
   if (!a || !b || a.length !== b.length || a.length === 0) return 0;
+  const limit = Math.min(end ?? a.length, a.length);
   let dot = 0;
   let ma = 0;
   let mb = 0;
-  for (let i = 0; i < a.length; i++) {
+  for (let i = start; i < limit; i++) {
     dot += a[i] * b[i];
     ma += a[i] * a[i];
     mb += b[i] * b[i];
   }
   if (ma < 1e-8 || mb < 1e-8) return 0;
   return dot / (Math.sqrt(ma) * Math.sqrt(mb));
+}
+
+/**
+ * Determine whether the inner palmar surface (NOT the dorsal / back of hand) is facing the camera.
+ * MediaPipe HandLandmarker handedness corresponds to the subject's hand in the exact input image space:
+ * - On an un-mirrored input image, Right hand inner palm has crossZ = (m5-w0)x(m17-w0) > 0, Left hand < 0.
+ * - On a horizontally mirrored image, MediaPipe flips handedness AND crossZ flips sign simultaneously,
+ *   so `(imageHandedness === 'Right' ? +1 : -1) * crossZ > 0` holds in BOTH mirrored and non-mirrored frames
+ *   as long as `landmarks` and `imageHandedness` come from the same input image!
+ * Also inspects 3D worldLandmarks surface normal and dorsal finger curl to catch tricky edge poses.
+ */
+export function checkPalmOrientation(
+  imageLandmarks: PalmLandmarkPoint[],
+  worldLandmarks: PalmLandmarkPoint[] | null | undefined,
+  imageHandedness: 'Left' | 'Right',
+  handednessScore = 0.92
+): { isPalmFacing: boolean; palmFacingScore: number; reason?: string } {
+  const w = imageLandmarks[0];
+  const m5 = imageLandmarks[5];
+  const m9 = imageLandmarks[9];
+  const m17 = imageLandmarks[17];
+
+  const v1x = m5.x - w.x;
+  const v1y = m5.y - w.y;
+  const v2x = m17.x - w.x;
+  const v2y = m17.y - w.y;
+
+  const crossZ = v1x * v2y - v1y * v2x;
+  const areaNorm = Math.max(1e-6, Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y));
+  const sinAngle = crossZ / areaNorm; // -1..+1
+  const expectedSign = imageHandedness === 'Right' ? 1 : -1;
+  const oriented2D = sinAngle * expectedSign;
+
+  let facing3D = oriented2D;
+  let dorsalCurlPenalty = 0;
+
+  if (Array.isArray(worldLandmarks) && worldLandmarks.length >= 21) {
+    const ww = worldLandmarks[0];
+    const w5 = worldLandmarks[5];
+    const w17 = worldLandmarks[17];
+    const ax = w5.x - ww.x;
+    const ay = w5.y - ww.y;
+    const az = w5.z - ww.z;
+    const bx = w17.x - ww.x;
+    const by = w17.y - ww.y;
+    const bz = w17.z - ww.z;
+
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    const nMag = Math.max(1e-7, Math.hypot(nx, ny, nz));
+    // On Right hand, (w5-w0)x(w17-w0) points out of dorsal back (+z when palm faces camera)
+    facing3D = (nz / nMag) * expectedSign;
+
+    // Check 3D finger curl Z-direction: fingers naturally bend TOWARD the inner palm (toward -z when palm faces camera).
+    // If tips sit noticeably behind MCPs (+z away from camera) while curled, hand is turned dorsal-side out.
+    const tipZ = (worldLandmarks[8].z + worldLandmarks[12].z + worldLandmarks[16].z + worldLandmarks[20].z) / 4;
+    const mcpZ = (worldLandmarks[5].z + worldLandmarks[9].z + worldLandmarks[13].z + worldLandmarks[17].z) / 4;
+    const palmScale3D = Math.max(0.03, Math.hypot(worldLandmarks[9].x - ww.x, worldLandmarks[9].y - ww.y, worldLandmarks[9].z - ww.z));
+    const relTipZ = (tipZ - mcpZ) / palmScale3D;
+    if (relTipZ > 0.24) {
+      dorsalCurlPenalty = clamp((relTipZ - 0.24) * 120, 0, 45);
+    }
+  }
+
+  // Also check thumb base separation & span relative to wrist->m9 so severely side-angled palms fail cleanly
+  const palmH = Math.max(1e-4, dist2D(w, m9));
+  const knuckleSpan = dist2D(m5, m17) / palmH;
+
+  const combined = oriented2D * 0.55 + facing3D * 0.45;
+  const rawScore = Math.round(clamp(combined * 115 - dorsalCurlPenalty, -100, 100));
+
+  const orientationOk =
+    oriented2D >= 0.14 &&
+    facing3D >= 0.20 &&
+    knuckleSpan >= 0.28 &&
+    handednessScore >= 0.65 &&
+    dorsalCurlPenalty < 30 &&
+    rawScore >= 24;
+
+  return {
+    isPalmFacing: orientationOk,
+    palmFacingScore: rawScore,
+    reason: orientationOk
+      ? undefined
+      : rawScore < 0 || oriented2D < 0.05
+      ? 'Umegeuza mkono! Onyesha upande wa ndani wa kiganja (sio nyuma ya mkono).'
+      : 'Weka kiganja kikiangalia moja kwa moja kamera (sio upande).',
+  };
 }
 
 function measureCanvasRegionQuality(
@@ -281,7 +395,6 @@ function measureCanvasRegionQuality(
     }
     extRatioSum += clamp(dWristTip / Math.max(0.001, dWristPip), 0.7, 1.8);
   }
-  // Thumb check
   const thumbExt = dist2D(landmarks[17], landmarks[4]) > dist2D(landmarks[17], landmarks[2]) * 1.08;
   if (thumbExt) extendedCount += 0.8;
 
@@ -294,15 +407,22 @@ function measureCanvasRegionQuality(
 function evaluatePalmQuality(
   canvas: HTMLCanvasElement,
   landmarks: PalmLandmarkPoint[],
+  worldLandmarks: PalmLandmarkPoint[] | null | undefined,
+  imageHandedness: 'Left' | 'Right',
+  handednessScore: number,
   strictOpen = true
 ): PalmQualityMetrics {
   const { brightness, sharpness, opennessScore, palmSpanPx, tiltDeg } = measureCanvasRegionQuality(canvas, landmarks);
+  const orientation = checkPalmOrientation(landmarks, worldLandmarks, imageHandedness, handednessScore);
   const ratio = palmSpanPx / Math.max(1, Math.min(canvas.width, canvas.height));
 
   let hint = 'Kiganja kiko tayari ✓';
   let qualityOk = true;
 
-  if (brightness < 24) {
+  if (!orientation.isPalmFacing) {
+    qualityOk = false;
+    hint = orientation.reason || 'Geuza mkono — onyesha upande wa ndani wa kiganja';
+  } else if (brightness < 24) {
     qualityOk = false;
     hint = 'Mwanga mdogo sana — ongeza mwanga kidogo';
   } else if (brightness > 246) {
@@ -311,24 +431,25 @@ function evaluatePalmQuality(
   } else if (ratio < 0.14) {
     qualityOk = false;
     hint = 'Sogea karibu zaidi na kamera';
-  } else if (ratio > 0.78) {
+  } else if (ratio > 0.80) {
     qualityOk = false;
     hint = 'Kiganja kiko karibu mno — rudi nyuma kidogo';
-  } else if (strictOpen && opennessScore < 58) {
+  } else if (strictOpen && opennessScore < 60) {
     qualityOk = false;
     hint = 'Fumbua kiganja chako wazi na unyooshe vidole';
-  } else if (Math.abs(tiltDeg) > 42) {
+  } else if (Math.abs(tiltDeg) > 45) {
     qualityOk = false;
     hint = 'Weka kiganja wima ndani ya fremu';
-  } else if (sharpness < 20) {
+  } else if (sharpness < 18) {
     qualityOk = false;
     hint = 'Shikilia mkono imara bila kutikisa';
   }
 
   const lightingScore = brightness >= 40 && brightness <= 220 ? 100 : clamp(100 - Math.abs(brightness - 125) * 0.6, 25, 95);
   const sizeScore = ratio >= 0.2 && ratio <= 0.6 ? 100 : clamp(100 - Math.abs(ratio - 0.36) * 180, 30, 95);
+  const faceBonus = orientation.isPalmFacing ? 1 : 0.35;
   const qualityScore = Math.round(
-    clamp(opennessScore * 0.4 + lightingScore * 0.25 + sizeScore * 0.2 + sharpness * 0.15, 0, 99)
+    clamp((opennessScore * 0.38 + lightingScore * 0.25 + sizeScore * 0.22 + sharpness * 0.15) * faceBonus, 0, 99)
   );
 
   return {
@@ -337,6 +458,8 @@ function evaluatePalmQuality(
     opennessScore,
     palmSpanPx,
     tiltDeg,
+    isPalmFacing: orientation.isPalmFacing,
+    palmFacingScore: orientation.palmFacingScore,
     qualityScore,
     qualityOk,
     hint,
@@ -344,137 +467,253 @@ function evaluatePalmQuality(
 }
 
 /**
- * Compute 96-D scale/rotation/translation invariant geometric + central palm ROI texture descriptor.
+ * Sample a 24x24 bilinear grayscale patch across the rigid inner-palm triangle (w0, m5, m17)
+ * using intrinsic barycentric-affine coordinates:
+ *   Point(alpha, beta) = w0 + alpha * (m5 - w0) + beta * (m17 - w0)
+ * Because alpha follows the thumb-side metacarpal axis and beta follows the pinky-side metacarpal axis,
+ * this ROI warp is 100% invariant to camera mirroring, 2D rotation, scale, perspective shear, and handedness!
+ * Returns 72 zero-mean features:
+ *   - 36 floats: 6x6 illumination-normalized palmar crease intensity map
+ *   - 36 floats: 3x3 spatial zones x 4 directional crease gradients (0°, 45°, 90°, 135°)
  */
-function buildPalmDescriptor96(
+function extractPalmarCreaseFeatures72(
   canvas: HTMLCanvasElement,
-  landmarks: PalmLandmarkPoint[],
-  handedness: 'Left' | 'Right'
+  landmarks: PalmLandmarkPoint[]
 ): number[] {
-  const wrist = landmarks[0];
-  const m5 = landmarks[5];
-  const m9 = landmarks[9];
-  const m13 = landmarks[13];
-  const m17 = landmarks[17];
-
-  const palmScale = Math.max(
-    1e-4,
-    (dist2D(wrist, m5) + dist2D(wrist, m9) + dist2D(wrist, m13) + dist2D(wrist, m17) + dist2D(m5, m17)) / 5
-  );
-
-  // Align rotation so vector (wrist -> middle MCP) points straight up (0, -1)
-  const vx = m9.x - wrist.x;
-  const vy = m9.y - wrist.y;
-  const rotAngle = Math.atan2(vy, vx) + Math.PI / 2;
-  const cosR = Math.cos(-rotAngle);
-  const sinR = Math.sin(-rotAngle);
-  const handSign = handedness === 'Left' ? -1 : 1;
-
-  const aligned = landmarks.map((pt) => {
-    const dx = (pt.x - wrist.x) / palmScale;
-    const dy = (pt.y - wrist.y) / palmScale;
-    const rx = (dx * cosR - dy * sinR) * handSign;
-    const ry = dx * sinR + dy * cosR;
-    const rz = (pt.z - wrist.z) / palmScale;
-    return { x: rx, y: ry, z: rz };
-  });
-
-  // 1) 16 key skeletal coordinates * 2 = 32 floats
-  const coordIndices = [1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20];
-  const geomCoords: number[] = [];
-  for (const idx of coordIndices) {
-    geomCoords.push(aligned[idx].x * 0.45, aligned[idx].y * 0.45);
-  }
-
-  // 2) 24 anatomical scale-invariant structural ratios
-  const ratioPairs: Array<[number, number]> = [
-    [0, 1], [0, 5], [0, 9], [0, 13], [0, 17], [5, 9],
-    [9, 13], [13, 17], [5, 17], [2, 5], [2, 17], [1, 17],
-    [1, 4], [5, 8], [9, 12], [13, 16], [17, 20], [4, 8],
-    [8, 12], [12, 16], [16, 20], [4, 20], [0, 4], [0, 20],
-  ];
-  const boneRatios = ratioPairs.map(([a, b]) => dist2D(aligned[a], aligned[b]) * 0.5);
-
-  // 3) 8 depth contour floats
-  const zIndices = [4, 5, 8, 9, 12, 13, 17, 20];
-  const depthContour = zIndices.map((idx) => clamp(aligned[idx].z, -1.2, 1.2) * 0.35);
-
-  // 4) 32 Central Palm ROI texture / crease gradient floats (4x8 normalized grid)
-  const palmGrid = samplePalmCreaseGrid32(canvas, landmarks, rotAngle, handedness);
-
-  const rawVec = [
-    ...geomCoords.map((v) => v * 0.85),
-    ...boneRatios.map((v) => v * 0.9),
-    ...depthContour.map((v) => v * 0.45),
-    ...palmGrid.map((v) => v * 0.42),
-  ];
-
-  return l2NormalizeVector(rawVec);
-}
-
-function samplePalmCreaseGrid32(
-  canvas: HTMLCanvasElement,
-  landmarks: PalmLandmarkPoint[],
-  rotAngle: number,
-  handedness: 'Left' | 'Right'
-): number[] {
-  const out = new Array(32).fill(0);
+  const out = new Array(72).fill(0);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return out;
 
   const w = canvas.width;
   const h = canvas.height;
-  // Palmar centroid inside landmarks 0, 5, 9, 13, 17
-  const cx = ((landmarks[0].x * 1.1 + landmarks[5].x + landmarks[9].x + landmarks[13].x + landmarks[17].x) / 5.1) * w;
-  const cy = ((landmarks[0].y * 1.1 + landmarks[5].y + landmarks[9].y + landmarks[13].y + landmarks[17].y) / 5.1) * h;
+  const p0 = { x: landmarks[0].x * w, y: landmarks[0].y * h };
+  const p5 = { x: landmarks[5].x * w, y: landmarks[5].y * h };
+  const p17 = { x: landmarks[17].x * w, y: landmarks[17].y * h };
 
-  const palmWidthPx = Math.hypot((landmarks[5].x - landmarks[17].x) * w, (landmarks[5].y - landmarks[17].y) * h);
-  const palmHeightPx = Math.hypot((landmarks[0].x - landmarks[9].x) * w, (landmarks[0].y - landmarks[9].y) * h);
-  if (palmWidthPx < 10 || palmHeightPx < 10) return out;
+  const palmWidthPx = Math.hypot(p5.x - p17.x, p5.y - p17.y);
+  const palmHeightPx = Math.hypot((p5.x + p17.x) * 0.5 - p0.x, (p5.y + p17.y) * 0.5 - p0.y);
+  if (palmWidthPx < 14 || palmHeightPx < 14) return out;
 
   const imgData = ctx.getImageData(0, 0, w, h).data;
-  const cosR = Math.cos(rotAngle);
-  const sinR = Math.sin(rotAngle);
-  const cols = 4;
-  const rows = 8;
-  const rawSamples: number[] = [];
+  const bilinearLum = (fx: number, fy: number): number => {
+    const cx = clamp(fx, 0, w - 1.001);
+    const cy = clamp(fy, 0, h - 1.001);
+    const x0 = Math.floor(cx);
+    const y0 = Math.floor(cy);
+    const x1 = Math.min(w - 1, x0 + 1);
+    const y1 = Math.min(h - 1, y0 + 1);
+    const dx = cx - x0;
+    const dy = cy - y0;
 
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      // Sample inner 62% of palm rectangle to ignore background edges
-      const uRaw = ((c + 0.5) / cols - 0.5) * palmWidthPx * 0.62;
-      const u = handedness === 'Left' ? -uRaw : uRaw;
-      const v = ((r + 0.5) / rows - 0.48) * palmHeightPx * 0.58;
-      const px = clamp(Math.round(cx + u * cosR - v * sinR), 1, w - 2);
-      const py = clamp(Math.round(cy + u * sinR + v * cosR), 1, h - 2);
-
+    const lumAt = (px: number, py: number) => {
       const idx = (py * w + px) * 4;
-      const idxN = ((py - 1) * w + px) * 4;
-      const idxS = ((py + 1) * w + px) * 4;
-      const lum = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
-      const lumN = 0.299 * imgData[idxN] + 0.587 * imgData[idxN + 1] + 0.114 * imgData[idxN + 2];
-      const lumS = 0.299 * imgData[idxS] + 0.587 * imgData[idxS + 1] + 0.114 * imgData[idxS + 2];
-      // Combine skin luminance with vertical crease contrast
-      rawSamples.push(lum * 0.65 + (lumN - lumS) * 1.4);
+      return 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+    };
+    const v00 = lumAt(x0, y0);
+    const v10 = lumAt(x1, y0);
+    const v01 = lumAt(x0, y1);
+    const v11 = lumAt(x1, y1);
+    return (v00 * (1 - dx) + v10 * dx) * (1 - dy) + (v01 * (1 - dx) + v11 * dx) * dy;
+  };
+
+  // Sample 24x24 patch strictly INSIDE the clean central palm surface (avoiding edge background & shadow)
+  // Coordinates u (wrist->knuckles 0.22..0.82) and v (pinky->thumb -0.34..+0.34 across axis)
+  const N = 24;
+  const patch = new Float32Array(N * N);
+  const midX = (p5.x + p17.x) * 0.5;
+  const midY = (p5.y + p17.y) * 0.5;
+  const axisX = midX - p0.x;
+  const axisY = midY - p0.y;
+  const spanX = p5.x - p17.x;
+  const spanY = p5.y - p17.y;
+
+  let patchSum = 0;
+  for (let r = 0; r < N; r++) {
+    // r=0 near knuckles (u=0.82) down to r=23 near lower palm (u=0.20)
+    const u = 0.82 - (r / (N - 1)) * 0.62;
+    for (let c = 0; c < N; c++) {
+      // c=0 near pinky side (-0.34) to c=23 near index/thenar side (+0.34)
+      const v = ((c / (N - 1)) - 0.5) * 0.68;
+      const px = p0.x + u * axisX + v * spanX;
+      const py = p0.y + u * axisY + v * spanY;
+      const lum = bilinearLum(px, py);
+      patch[r * N + c] = lum;
+      patchSum += lum;
     }
   }
 
-  const mean = rawSamples.reduce((a, b) => a + b, 0) / rawSamples.length;
-  const variance = rawSamples.reduce((a, b) => a + (b - mean) * (b - mean), 0) / rawSamples.length;
-  const std = Math.max(4, Math.sqrt(variance));
-
-  for (let i = 0; i < 32; i++) {
-    out[i] = clamp((rawSamples[i] - mean) / std, -2.5, 2.5) / 2.5;
+  // Illumination & local shading removal via smoothed 5x5 local mean subtraction (Difference of Boxes -> palmar creases pop!)
+  const normPatch = new Float32Array(N * N);
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      let localSum = 0;
+      let localCount = 0;
+      for (let dr = -2; dr <= 2; dr++) {
+        const rr = r + dr;
+        if (rr < 0 || rr >= N) continue;
+        for (let dc = -2; dc <= 2; dc++) {
+          const cc = c + dc;
+          if (cc < 0 || cc >= N) continue;
+          localSum += patch[rr * N + cc];
+          localCount++;
+        }
+      }
+      normPatch[r * N + c] = patch[r * N + c] - localSum / Math.max(1, localCount);
+    }
   }
+
+  // 1) 6x6 block-averaged normalized palmar crease intensity (36 floats)
+  const cells36: number[] = [];
+  for (let br = 0; br < 6; br++) {
+    for (let bc = 0; bc < 6; bc++) {
+      let bSum = 0;
+      for (let r = br * 4; r < br * 4 + 4; r++) {
+        for (let c = bc * 4; c < bc * 4 + 4; c++) {
+          bSum += normPatch[r * N + c];
+        }
+      }
+      cells36.push(bSum / 16);
+    }
+  }
+  const cMean = cells36.reduce((a, b) => a + b, 0) / 36;
+  const cStd = Math.max(1.2, Math.sqrt(cells36.reduce((a, b) => a + (b - cMean) * (b - cMean), 0) / 36));
+  for (let i = 0; i < 36; i++) {
+    out[i] = clamp((cells36[i] - cMean) / cStd, -2.8, 2.8) / 2.8;
+  }
+
+  // 2) 3x3 spatial zones x 4 directional gradient/crease orientations (0°, 45°, 90°, 135°) = 36 floats
+  const dirs36: number[] = [];
+  for (let zr = 0; zr < 3; zr++) {
+    for (let zc = 0; zc < 3; zc++) {
+      let g0 = 0;
+      let g45 = 0;
+      let g90 = 0;
+      let g135 = 0;
+      let cnt = 0;
+      const rStart = Math.max(1, zr * 8);
+      const rEnd = Math.min(N - 2, zr * 8 + 7);
+      const cStart = Math.max(1, zc * 8);
+      const cEnd = Math.min(N - 2, zc * 8 + 7);
+      for (let r = rStart; r <= rEnd; r++) {
+        for (let c = cStart; c <= cEnd; c++) {
+          const v = normPatch[r * N + c];
+          const gx = normPatch[r * N + (c + 1)] - normPatch[r * N + (c - 1)];
+          const gy = normPatch[(r + 1) * N + c] - normPatch[(r - 1) * N + c];
+          const gd1 = normPatch[(r + 1) * N + (c + 1)] - normPatch[(r - 1) * N + (c - 1)];
+          const gd2 = normPatch[(r + 1) * N + (c - 1)] - normPatch[(r - 1) * N + (c + 1)];
+          g0 += Math.abs(gy) + (v < 0 ? 0.35 * Math.abs(v) : 0);
+          g90 += Math.abs(gx);
+          g45 += Math.abs(gd1);
+          g135 += Math.abs(gd2);
+          cnt++;
+        }
+      }
+      const inv = 1 / Math.max(1, cnt);
+      dirs36.push(g0 * inv, g45 * inv, g90 * inv, g135 * inv);
+    }
+  }
+  const dMean = dirs36.reduce((a, b) => a + b, 0) / 36;
+  const dStd = Math.max(0.8, Math.sqrt(dirs36.reduce((a, b) => a + (b - dMean) * (b - dMean), 0) / 36));
+  for (let i = 0; i < 36; i++) {
+    out[36 + i] = clamp((dirs36[i] - dMean) / dStd, -2.8, 2.8) / 2.8;
+  }
+
   return out;
 }
 
-function resolveHandedness(res: any, idx: number, mirrored: boolean): 'Left' | 'Right' {
-  const rawCat = res?.handedness?.[idx]?.[0]?.categoryName || res?.handednesses?.[idx]?.[0]?.categoryName || 'Right';
-  const base: 'Left' | 'Right' = rawCat === 'Left' ? 'Left' : 'Right';
-  // On un-flipped raw video canvas passed when mirrored=true, selfie camera reverses Left/Right label
-  if (mirrored) return base === 'Left' ? 'Right' : 'Left';
-  return base;
+/**
+ * Compute 24 rigid anatomical hand bone proportions, mean-centered against population baselines
+ * so individual finger-length, 2D:4D ratio, phalanx segmentation, and palm aspect ratio
+ * create a unique person-specific signature that is invariant to finger spreading or hand tilt.
+ */
+function buildAnatomicalSignature24(
+  landmarks: PalmLandmarkPoint[],
+  worldLandmarks?: PalmLandmarkPoint[] | null
+): number[] {
+  const pts =
+    Array.isArray(worldLandmarks) && worldLandmarks.length >= 21
+      ? worldLandmarks
+      : landmarks;
+
+  const d3 = (a: number, b: number) =>
+    Math.hypot(pts[a].x - pts[b].x, pts[a].y - pts[b].y, (pts[a].z - pts[b].z) * 0.75);
+
+  const palmLen = Math.max(1e-4, d3(0, 9));
+  const palmSpan = Math.max(1e-4, d3(5, 17));
+
+  const thumbLen = d3(1, 2) + d3(2, 3) + d3(3, 4);
+  const indexLen = d3(5, 6) + d3(6, 7) + d3(7, 8);
+  const middleLen = d3(9, 10) + d3(10, 11) + d3(11, 12);
+  const ringLen = d3(13, 14) + d3(14, 15) + d3(15, 16);
+  const pinkyLen = d3(17, 18) + d3(18, 19) + d3(19, 20);
+
+  // [ratio, empiricalHumanMean, featureScale]
+  const rawSpec: Array<[number, number, number]> = [
+    [palmSpan / palmLen, 0.58, 7.5],                 // 0: palm width-to-height aspect ratio
+    [d3(0, 5) / palmLen, 0.99, 9.0],                 // 1: index metacarpal ratio
+    [d3(0, 13) / palmLen, 0.95, 9.0],                // 2: ring metacarpal ratio
+    [d3(0, 17) / palmLen, 0.86, 8.5],                // 3: pinky metacarpal drop ratio
+    [d3(0, 1) / palmLen, 0.34, 8.5],                 // 4: thumb CMC distance
+    [d3(1, 5) / palmSpan, 1.15, 6.0],                // 5: thenar web span
+    [d3(5, 9) / palmSpan, 0.36, 9.0],                // 6: index-middle knuckle spacing
+    [d3(9, 13) / palmSpan, 0.33, 9.0],               // 7: middle-ring knuckle spacing
+    [d3(13, 17) / palmSpan, 0.34, 9.0],              // 8: ring-pinky knuckle spacing
+    [indexLen / Math.max(1e-4, ringLen), 0.96, 11.0], // 9: 2D:4D digit biometric ratio
+    [pinkyLen / Math.max(1e-4, middleLen), 0.72, 10.0], // 10: pinky/middle ratio
+    [thumbLen / palmLen, 0.95, 6.5],                 // 11: thumb/palm ratio
+    [indexLen / palmLen, 0.85, 7.5],                 // 12: index/palm ratio
+    [middleLen / palmLen, 0.96, 7.5],                // 13: middle/palm ratio
+    [ringLen / palmLen, 0.89, 7.5],                  // 14: ring/palm ratio
+    [pinkyLen / palmLen, 0.69, 7.5],                 // 15: pinky/palm ratio
+    [d3(5, 6) / Math.max(1e-4, indexLen), 0.44, 11.0], // 16: index proximal share
+    [d3(6, 7) / Math.max(1e-4, indexLen), 0.30, 11.0], // 17: index middle share
+    [d3(9, 10) / Math.max(1e-4, middleLen), 0.45, 11.0], // 18: middle proximal share
+    [d3(10, 11) / Math.max(1e-4, middleLen), 0.31, 11.0], // 19: middle middle share
+    [d3(13, 14) / Math.max(1e-4, ringLen), 0.44, 11.0], // 20: ring proximal share
+    [d3(17, 18) / Math.max(1e-4, pinkyLen), 0.43, 11.0], // 21: pinky proximal share
+    [d3(2, 3) / Math.max(1e-4, thumbLen), 0.36, 10.0], // 22: thumb proximal/mid share
+    [d3(3, 4) / Math.max(1e-4, thumbLen), 0.28, 10.0], // 23: thumb distal share
+  ];
+
+  return rawSpec.map(([val, mean, scale]) => clamp((val - mean) * scale, -1.5, 1.5));
+}
+
+/**
+ * Compute 96-D zero-mean person-specific palm biometric descriptor (v2):
+ * - [0..23]  24 rigid anatomical hand bone proportions (normalized)
+ * - [24..95] 72 affine-warped palmar crease intensity & directional gradient features (normalized)
+ */
+export function buildPalmDescriptor96(
+  canvas: HTMLCanvasElement,
+  landmarks: PalmLandmarkPoint[],
+  worldLandmarks?: PalmLandmarkPoint[] | null
+): number[] {
+  const anat24 = l2NormalizeVector(buildAnatomicalSignature24(landmarks, worldLandmarks));
+  const crease72 = l2NormalizeVector(extractPalmarCreaseFeatures72(canvas, landmarks));
+
+  // Balance subspace weights cleanly so both palmar skin/creases (70% energy) and bone geometry (30% energy) govern matching
+  const anatWeighted = anat24.map((v) => v * 0.55);
+  const creaseWeighted = crease72.map((v) => v * 0.84);
+
+  return l2NormalizeVector([...anatWeighted, ...creaseWeighted]);
+}
+
+function resolveHandedness(res: any, idx: number, mirrored: boolean): {
+  imageHandedness: 'Left' | 'Right';
+  anatomicalHandedness: 'Left' | 'Right';
+  score: number;
+} {
+  const cat = res?.handedness?.[idx]?.[0] || res?.handednesses?.[idx]?.[0];
+  const rawName = String(cat?.categoryName || 'Right');
+  const imageHandedness: 'Left' | 'Right' = rawName === 'Left' ? 'Left' : 'Right';
+  // If canvas/frame was mirrored horizontally relative to real world, invert to recover real anatomical hand
+  const anatomicalHandedness: 'Left' | 'Right' = mirrored
+    ? imageHandedness === 'Left'
+      ? 'Right'
+      : 'Left'
+    : imageHandedness;
+  const score = Number(cat?.score ?? 0.9);
+  return { imageHandedness, anatomicalHandedness, score };
 }
 
 /**
@@ -501,12 +740,14 @@ export async function detectPalmInFrame(
     distanceCm: 45,
     opennessScore: 0,
     isPalmOpen: false,
+    isPalmFacing: false,
+    palmFacingScore: 0,
     isPinching: false,
     pinchCount: prevState.pinchCount,
     livenessObserved: prevState.livenessObserved,
     qualityOk: false,
     qualityScore: 0,
-    qualityHint: 'Weka kiganja wazi ndani ya fremu ya kamera',
+    qualityHint: 'Weka ndani ya kiganja wazi mbele ya kamera',
     landmarks: null,
     usingRealLandmarks: false,
   };
@@ -536,31 +777,42 @@ export async function detectPalmInFrame(
   }
 
   const mirrored = options?.mirrored ?? true;
-  const handedness = resolveHandedness(res, 0, mirrored);
-  const rawScore = Number(res?.handedness?.[0]?.[0]?.score ?? res?.handednesses?.[0]?.[0]?.score ?? 0.92);
+  // detectForVideo runs directly on the raw un-flipped video element -> imageHandedness corresponds to raw landmarks
+  const { imageHandedness, anatomicalHandedness, score: rawScore } = resolveHandedness(res, 0, false);
 
-  // Convert normalized landmarks into visual canvas space (mirror X if mirrored === true)
-  const visualLandmarks: PalmLandmarkPoint[] = hand.map((lm: any) => ({
-    x: mirrored ? 1 - Number(lm.x) : Number(lm.x),
+  const rawLandmarks: PalmLandmarkPoint[] = hand.map((lm: any) => ({
+    x: Number(lm.x),
     y: Number(lm.y),
     z: Number(lm.z || 0),
   }));
+  const rawWorld: PalmLandmarkPoint[] | null = Array.isArray(res?.worldLandmarks?.[0])
+    ? res.worldLandmarks[0].map((lm: any) => ({
+        x: Number(lm.x),
+        y: Number(lm.y),
+        z: Number(lm.z || 0),
+      }))
+    : null;
 
-  // Offscreen quality sample from video frame
+  // Visual landmarks rendered onto mirrored overlay canvas if mirrored=true
+  const visualLandmarks: PalmLandmarkPoint[] = rawLandmarks.map((lm) => ({
+    x: mirrored ? 1 - lm.x : lm.x,
+    y: lm.y,
+    z: lm.z,
+  }));
+
+  // Sample region brightness/sharpness from un-flipped offscreen canvas matching rawLandmarks
   const tmpCanvas = document.createElement('canvas');
   const scale = Math.min(1, 320 / Math.max(1, video.videoWidth));
   tmpCanvas.width = Math.max(120, Math.round(video.videoWidth * scale));
   tmpCanvas.height = Math.max(90, Math.round(video.videoHeight * scale));
   const tCtx = tmpCanvas.getContext('2d', { willReadFrequently: true });
   if (tCtx) {
-    if (mirrored) {
-      tCtx.translate(tmpCanvas.width, 0);
-      tCtx.scale(-1, 1);
-    }
     tCtx.drawImage(video, 0, 0, tmpCanvas.width, tmpCanvas.height);
   }
 
-  const qual = evaluatePalmQuality(tmpCanvas, visualLandmarks, true);
+  // Always check palm orientation in the exact coordinate space of detectForVideo (rawLandmarks + imageHandedness)
+  const qual = evaluatePalmQuality(tmpCanvas, rawLandmarks, rawWorld, imageHandedness, rawScore, true);
+
   const xs = visualLandmarks.map((l) => l.x);
   const ys = visualLandmarks.map((l) => l.y);
   const minX = Math.min(...xs);
@@ -575,18 +827,19 @@ export async function detectPalmInFrame(
   const isPinching = pinchDistRatio < 0.36 || qual.opennessScore < 42;
 
   let nextPinchCount = prevState.pinchCount;
-  if (!prevState.closed && isPinching) {
+  if (qual.isPalmFacing && !prevState.closed && isPinching) {
     nextPinchCount++;
   }
-  const livenessObserved = prevState.livenessObserved || nextPinchCount > 0 || qual.opennessScore >= 72;
+  const livenessObserved =
+    prevState.livenessObserved || (qual.isPalmFacing && (nextPinchCount > 0 || qual.opennessScore >= 72));
 
   const ratioSpan = qual.palmSpanPx / Math.max(1, Math.min(tmpCanvas.width, tmpCanvas.height));
   const distanceCm = Math.round(clamp(16 / Math.max(0.08, ratioSpan), 14, 85));
-  const confidence = Math.round(clamp(rawScore * 65 + qual.qualityScore * 0.34, 45, 99.4) * 10) / 10;
+  const confidence = Math.round(clamp(rawScore * 60 + qual.qualityScore * 0.39, 30, 99.4) * 10) / 10;
 
   return {
     detected: true,
-    handedness,
+    handedness: anatomicalHandedness,
     confidence,
     palmX: (minX + maxX) / 2,
     palmY: (minY + maxY) / 2,
@@ -596,11 +849,13 @@ export async function detectPalmInFrame(
     sharpness: qual.sharpness,
     distanceCm,
     opennessScore: qual.opennessScore,
-    isPalmOpen: qual.opennessScore >= 58,
+    isPalmOpen: qual.isPalmFacing && qual.opennessScore >= 60,
+    isPalmFacing: qual.isPalmFacing,
+    palmFacingScore: qual.palmFacingScore,
     isPinching,
     pinchCount: nextPinchCount,
     livenessObserved,
-    qualityOk: qual.qualityOk,
+    qualityOk: qual.qualityOk && qual.isPalmFacing,
     qualityScore: qual.qualityScore,
     qualityHint: qual.hint,
     landmarks: visualLandmarks,
@@ -654,11 +909,13 @@ async function sourceToPalmCanvas(
 
 /**
  * Extract full 96-D Palm Biometric descriptor from a snapshot, frozen canvas, or image URL.
+ * Strictly rejects back-of-hand (dorsal) poses regardless of `enforceQuality`.
  */
 export async function extractPalmBiometrics(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement | string,
   options?: {
     mirrored?: boolean;
+    sourceAlreadyMirrored?: boolean;
     enforceQuality?: boolean;
     strictOpen?: boolean;
   }
@@ -698,6 +955,15 @@ export async function extractPalmBiometrics(
     };
   }
 
+  const handCount = Array.isArray(res?.landmarks) ? res.landmarks.length : 0;
+  if (handCount > 1) {
+    return {
+      ok: false,
+      reason: 'multiple_hands',
+      message: 'Onyesha kiganja kimoja tu mbele ya kamera kwa wakati mmoja.',
+    };
+  }
+
   const hand = res?.landmarks?.[0];
   if (!Array.isArray(hand) || hand.length < 21) {
     return {
@@ -712,22 +978,51 @@ export async function extractPalmBiometrics(
     y: Number(lm.y),
     z: Number(lm.z || 0),
   }));
+  const worldLandmarks: PalmLandmarkPoint[] | null = Array.isArray(res?.worldLandmarks?.[0])
+    ? res.worldLandmarks[0].map((lm: any) => ({
+        x: Number(lm.x),
+        y: Number(lm.y),
+        z: Number(lm.z || 0),
+      }))
+    : null;
 
-  const handedness = resolveHandedness(res, 0, false);
-  const quality = evaluatePalmQuality(canvas, landmarks, options?.strictOpen ?? true);
+  const effectivelyMirrored = Boolean(mirrored || options?.sourceAlreadyMirrored);
+  const { imageHandedness, anatomicalHandedness, score: handedScore } = resolveHandedness(
+    res,
+    0,
+    effectivelyMirrored
+  );
 
-  if (options?.enforceQuality && !quality.qualityOk) {
+  const quality = evaluatePalmQuality(
+    canvas,
+    landmarks,
+    worldLandmarks,
+    imageHandedness,
+    handedScore,
+    options?.strictOpen ?? true
+  );
+
+  // ALWAYS block back-of-hand (dorsal) poses even if enforceQuality=false
+  if (!quality.isPalmFacing) {
     return {
       ok: false,
-      reason: quality.opennessScore < 58 ? 'not_open_palm' : 'low_quality',
+      reason: 'back_of_hand',
       message: quality.hint,
       quality,
     };
   }
 
-  const descriptor = buildPalmDescriptor96(canvas, landmarks, handedness);
+  if (options?.enforceQuality && !quality.qualityOk) {
+    return {
+      ok: false,
+      reason: quality.opennessScore < 60 ? 'not_open_palm' : 'low_quality',
+      message: quality.hint,
+      quality,
+    };
+  }
 
-  // Create clean palm crop preview (max 240px)
+  const descriptor = buildPalmDescriptor96(canvas, landmarks, worldLandmarks);
+
   let photoUrl = '';
   try {
     const prevCanvas = document.createElement('canvas');
@@ -749,39 +1044,47 @@ export async function extractPalmBiometrics(
   return {
     ok: true,
     descriptor,
-    handedness,
+    handedness: anatomicalHandedness,
     photoUrl,
     quality,
     opennessScore: quality.opennessScore,
-    isPalmOpen: quality.opennessScore >= 58,
+    isPalmOpen: quality.opennessScore >= 60,
+    isPalmFacing: true,
     landmarks,
   };
 }
 
 export interface PalmMatchableCandidate {
   id: string;
+  hasPalmEnrolled?: boolean;
   palmDescriptor?: number[];
   palmTemplates?: PalmTemplateEntry[];
   palmHandedness?: 'Left' | 'Right' | 'Any';
+  biometricProfile?: {
+    modelVersion?: string;
+    [key: string]: any;
+  };
 }
 
 /**
- * 1:N Palm Matcher against all customers with registered Palm 96-D descriptors.
+ * High-precision 1:N Palm Matcher with dual-subspace verification (anatomical bones + palmar creases),
+ * ambiguity separation, and strict v2 descriptor compatibility guard.
  */
 export function matchPalmDescriptor<T extends PalmMatchableCandidate>(
   probeDescriptor: number[],
   candidates: T[],
-  maxDistance = 0.44,
-  probeHandedness?: 'Left' | 'Right'
+  maxDistance = 0.72,
+  _probeHandedness?: 'Left' | 'Right'
 ): PalmMatchResult<T> {
-  const withVectors = candidates.filter(
+  const enrolledOnly = candidates.filter(
     (c) =>
-      (Array.isArray(c.palmDescriptor) && c.palmDescriptor.length === PALM_DESCRIPTOR_LENGTH) ||
-      (Array.isArray(c.palmTemplates) &&
-        c.palmTemplates.some((t) => Array.isArray(t.descriptor) && t.descriptor.length === PALM_DESCRIPTOR_LENGTH))
+      c.hasPalmEnrolled === true &&
+      ((Array.isArray(c.palmDescriptor) && c.palmDescriptor.length === PALM_DESCRIPTOR_LENGTH) ||
+        (Array.isArray(c.palmTemplates) &&
+          c.palmTemplates.some((t) => Array.isArray(t.descriptor) && t.descriptor.length === PALM_DESCRIPTOR_LENGTH)))
   );
 
-  if (withVectors.length === 0) {
+  if (enrolledOnly.length === 0) {
     return {
       matched: false,
       candidate: null,
@@ -793,37 +1096,66 @@ export function matchPalmDescriptor<T extends PalmMatchableCandidate>(
     };
   }
 
-  const scored: Array<{ candidate: T; distance: number; cosine: number }> = [];
+  // Only evaluate v2 descriptors; if all candidates are legacy v1 vectors, signal upgrade cleanly
+  const v2Candidates = enrolledOnly.filter(
+    (c) => c.biometricProfile?.modelVersion === PALM_MODEL_VERSION
+  );
+  if (v2Candidates.length === 0) {
+    return {
+      matched: false,
+      candidate: null,
+      distance: 999,
+      cosineSimilarity: 0,
+      confidencePct: 0,
+      secondBestDistance: 999,
+      reason: 'legacy_template',
+    };
+  }
 
-  for (const cand of withVectors) {
+  const scored: Array<{
+    candidate: T;
+    distance: number;
+    cosine: number;
+    anatCosine: number;
+    creaseCosine: number;
+  }> = [];
+
+  for (const cand of v2Candidates) {
     let bestD = 999;
     let bestCos = -1;
+    let bestAnat = -1;
+    let bestCrease = -1;
 
-    const evalVec = (vec: number[] | undefined, tmplHand?: string) => {
+    const evalVec = (vec: number[] | undefined) => {
       if (!Array.isArray(vec) || vec.length !== PALM_DESCRIPTOR_LENGTH) return;
-      // If both handedness are known and differ, add small safety penalty unless strong match
-      const handMismatch =
-        probeHandedness &&
-        tmplHand &&
-        tmplHand !== 'Any' &&
-        probeHandedness !== tmplHand;
-      const d = palmEuclideanDistance(probeDescriptor, vec) + (handMismatch ? 0.08 : 0);
+      const d = palmEuclideanDistance(probeDescriptor, vec);
       const c = palmCosineSimilarity(probeDescriptor, vec);
+      const anatC = palmCosineSimilarity(probeDescriptor, vec, 0, 24);
+      const creaseC = palmCosineSimilarity(probeDescriptor, vec, 24, 96);
+
       if (d < bestD) {
         bestD = d;
         bestCos = c;
+        bestAnat = anatC;
+        bestCrease = creaseC;
       }
     };
 
-    evalVec(cand.palmDescriptor, cand.palmHandedness);
+    evalVec(cand.palmDescriptor);
     if (Array.isArray(cand.palmTemplates)) {
       for (const t of cand.palmTemplates) {
-        evalVec(t.descriptor, t.handedness || cand.palmHandedness);
+        evalVec(t.descriptor);
       }
     }
 
     if (bestD < 999) {
-      scored.push({ candidate: cand, distance: bestD, cosine: bestCos });
+      scored.push({
+        candidate: cand,
+        distance: bestD,
+        cosine: bestCos,
+        anatCosine: bestAnat,
+        creaseCosine: bestCrease,
+      });
     }
   }
 
@@ -843,37 +1175,50 @@ export function matchPalmDescriptor<T extends PalmMatchableCandidate>(
   const best = scored[0];
   const second = scored[1]?.distance ?? 999;
 
-  // Ambiguity check: reject if two distinct customers are both nearly tied near the threshold
-  if (scored.length > 1 && best.distance > 0.25 && second - best.distance < 0.032) {
+  // Ambiguity guard: when 2+ distinct palm owners exist, winner must beat runner-up cleanly
+  if (scored.length > 1 && best.distance > 0.42 && second - best.distance < 0.065) {
     return {
       matched: false,
       candidate: null,
       distance: best.distance,
       cosineSimilarity: best.cosine,
+      anatomicalCosine: best.anatCosine,
+      creaseCosine: best.creaseCosine,
       confidencePct: 0,
       secondBestDistance: second,
       reason: 'ambiguous_match',
     };
   }
 
-  if (best.distance > maxDistance) {
+  // Strict dual-subspace verification: both overall distance/cosine AND individual anatomy + palmar creases must align!
+  const passesThresholds =
+    best.distance <= maxDistance &&
+    best.cosine >= 0.72 &&
+    best.anatCosine >= 0.56 &&
+    best.creaseCosine >= 0.62;
+
+  if (!passesThresholds) {
     return {
       matched: false,
       candidate: null,
       distance: best.distance,
       cosineSimilarity: best.cosine,
-      confidencePct: Math.round(clamp((1 - best.distance / 1.2) * 100, 0, 74) * 10) / 10,
+      anatomicalCosine: best.anatCosine,
+      creaseCosine: best.creaseCosine,
+      confidencePct: Math.round(clamp(best.cosine * 72, 0, 74) * 10) / 10,
       secondBestDistance: second,
       reason: 'below_threshold',
     };
   }
 
-  const confidencePct = Math.round(clamp(99.5 - best.distance * 44, 78, 99.6) * 10) / 10;
+  const confidencePct = Math.round(clamp(76 + best.cosine * 23.6, 80, 99.6) * 10) / 10;
   return {
     matched: true,
     candidate: best.candidate,
     distance: best.distance,
     cosineSimilarity: best.cosine,
+    anatomicalCosine: best.anatCosine,
+    creaseCosine: best.creaseCosine,
     confidencePct,
     secondBestDistance: second,
     reason: 'matched',

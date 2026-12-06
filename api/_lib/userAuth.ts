@@ -1,11 +1,36 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { getFirebaseAdminAuth } from './getFirestoreDb.js';
 
 export interface VerifiedFirebaseUser {
   uid: string;
   email?: string;
   phoneNumber?: string;
+}
+
+export interface BearerAuthResult {
+  ok: boolean;
+  user?: VerifiedFirebaseUser;
+  status?: number;
+  error?: string;
+}
+
+export interface RoleAuthResult {
+  ok: boolean;
+  user?: VerifiedFirebaseUser;
+  role?: string;
+  userData?: Record<string, any>;
+  status?: number;
+  error?: string;
+}
+
+export interface WalletAuthResult {
+  ok: boolean;
+  via?: 'bearer' | 'admin' | 'wa_token';
+  callerUid?: string;
+  status?: number;
+  error?: string;
 }
 
 function readFirebaseApiKey(): string {
@@ -23,7 +48,7 @@ function readFirebaseApiKey(): string {
 
 export async function verifyUserBearerToken(
   authHeader: string | string[] | undefined
-): Promise<{ ok: true; user: VerifiedFirebaseUser } | { ok: false; status: number; error: string }> {
+): Promise<BearerAuthResult> {
   const rawHeader = Array.isArray(authHeader) ? authHeader[0] : String(authHeader || '');
   const match = rawHeader.match(/^Bearer\s+(.+)$/i);
   const idToken = match?.[1]?.trim() || '';
@@ -34,6 +59,30 @@ export async function verifyUserBearerToken(
       status: 401,
       error: 'Authentication token is missing.',
     };
+  }
+
+  // Prefer cryptographic JWT verification + revocation check via Firebase Admin Auth
+  const adminAuth = getFirebaseAdminAuth();
+  if (adminAuth) {
+    try {
+      const decoded = await adminAuth.verifyIdToken(idToken, true);
+      if (decoded?.uid) {
+        return {
+          ok: true,
+          user: {
+            uid: String(decoded.uid),
+            email: decoded.email ? String(decoded.email).toLowerCase() : undefined,
+            phoneNumber: decoded.phone_number ? String(decoded.phone_number) : undefined,
+          },
+        };
+      }
+    } catch {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Session expired. Please sign in again.',
+      };
+    }
   }
 
   const apiKey = readFirebaseApiKey();
@@ -99,6 +148,145 @@ export async function verifyUserBearerToken(
   }
 }
 
+export async function authorizePortalRole(
+  authHeader: string | string[] | undefined,
+  dbAdmin: any,
+  allowedRoles: string[]
+): Promise<RoleAuthResult> {
+  const authRes = await verifyUserBearerToken(authHeader);
+  if (!authRes.ok || !authRes.user) {
+    return {
+      ok: false,
+      status: authRes.status || 401,
+      error: authRes.error || 'Uthibitisho wa akaunti unahitajika.',
+    };
+  }
+
+  const caller = authRes.user;
+  const emailLower = String(caller.email || '').toLowerCase();
+  if (emailLower === DEFAULT_PRIMARY_ADMIN_EMAIL) {
+    return { ok: true, user: caller, role: 'admin', userData: { role: 'admin', email: emailLower } };
+  }
+
+  if (!dbAdmin) {
+    return { ok: false, status: 503, error: 'Huduma ya uthibitisho wa ruhusa haipatikani.' };
+  }
+
+  try {
+    const [adminSnap, userSnap] = await Promise.all([
+      dbAdmin.collection('admins').doc(caller.uid).get().catch(() => null),
+      dbAdmin.collection('users').doc(caller.uid).get().catch(() => null),
+    ]);
+
+    if (adminSnap?.exists) {
+      return { ok: true, user: caller, role: 'admin', userData: userSnap?.data?.() || { role: 'admin' } };
+    }
+
+    const userData = userSnap?.exists ? userSnap.data() || {} : {};
+    const userRole = String(userData.role || 'customer').toLowerCase();
+    const normalizedAllowed = new Set(allowedRoles.map((r) => String(r).toLowerCase()));
+
+    if (userRole === 'admin' || normalizedAllowed.has(userRole)) {
+      return { ok: true, user: caller, role: userRole, userData };
+    }
+
+    // Support vendor staff accounts linked in staff collection
+    if (normalizedAllowed.has('vendor')) {
+      const staffQuery = await dbAdmin
+        .collection('staff')
+        .where('uid', '==', caller.uid)
+        .limit(1)
+        .get()
+        .catch(() => null);
+      if (staffQuery && !staffQuery.empty) {
+        return { ok: true, user: caller, role: 'staff', userData };
+      }
+    }
+
+    // Support approved wakalas/agents/merchants
+    if (
+      normalizedAllowed.has('wakala') &&
+      (userRole === 'agent' ||
+        userRole === 'merchant' ||
+        userRole === 'vendor' ||
+        typeof userData.wakalaFloatBalance === 'number')
+    ) {
+      return { ok: true, user: caller, role: userRole, userData };
+    }
+
+    return {
+      ok: false,
+      status: 403,
+      error: 'Huna ruhusa ya kufanya kitendo hiki kwenye mfumo.',
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 500,
+      error: 'Imeshindikana kuhakiki ruhusa ya akaunti.',
+    };
+  }
+}
+
+export function applyCorsHeaders(req: any, res: any): boolean {
+  const origin = String(req?.headers?.origin || '').trim();
+  const host = String(req?.headers?.host || '').trim().toLowerCase();
+  const envOrigins = String(process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
+    .filter(Boolean);
+
+  for (const extra of [process.env.APP_URL, process.env.APP_PUBLIC_URL]) {
+    const clean = String(extra || '').trim().replace(/\/+$/, '').toLowerCase();
+    if (clean && /^https?:\/\//.test(clean)) {
+      envOrigins.push(clean);
+    }
+  }
+
+  let allowedOrigin = '';
+  if (origin) {
+    const cleanOrigin = origin.replace(/\/+$/, '').toLowerCase();
+    try {
+      const parsed = new URL(cleanOrigin);
+      const originHost = parsed.host.toLowerCase();
+      if (
+        (host && originHost === host) ||
+        envOrigins.includes(cleanOrigin) ||
+        originHost.startsWith('localhost:') ||
+        originHost === 'localhost' ||
+        originHost.startsWith('127.0.0.1:') ||
+        originHost.endsWith('.aistudio.google.com') ||
+        originHost.endsWith('.run.app')
+      ) {
+        allowedOrigin = origin;
+      }
+    } catch {}
+  }
+
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+  if (allowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Ops-Key');
+    res.setHeader('Access-Control-Max-Age', '600');
+  }
+
+  if (req?.method === 'OPTIONS') {
+    if (origin && !allowedOrigin) {
+      res.status(403).json({ ok: false, error: 'Origin not allowed by CORS policy' });
+      return true;
+    }
+    res.status(204).end();
+    return true;
+  }
+
+  return false;
+}
+
 export function validatePinFormat(rawPin: string): { valid: boolean; clean: string; reason?: string } {
   const clean = String(rawPin || '').trim();
   if (!/^\d{4,6}$/.test(clean)) {
@@ -115,6 +303,25 @@ export function hashTransactionPin(pin: string): { hash: string; salt: string } 
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(check.clean, salt, 64).toString('hex');
   return { hash: derived, salt };
+}
+
+export function hashSecretPassword(password: string): { hash: string; salt: string } {
+  const clean = String(password || '');
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(clean, salt, 64).toString('hex');
+  return { hash: derived, salt };
+}
+
+export function verifySecretPassword(password: string, hash: string, salt: string): boolean {
+  if (!password || !hash || !salt) return false;
+  try {
+    const derivedHex = crypto.scryptSync(password, salt, 64).toString('hex');
+    const a = Buffer.from(derivedHex, 'hex');
+    const b = Buffer.from(hash, 'hex');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 export function verifyTransactionPinRecord(
@@ -229,6 +436,7 @@ export function maskWalletId(walletId?: string | null): string {
 }
 
 const DEFAULT_PRIMARY_ADMIN_EMAIL = 'aicodtznation@gmail.com';
+const EPHEMERAL_FALLBACK_WA_SECRET = crypto.randomBytes(32).toString('hex');
 
 export function normalizeTz9Digits(raw?: string | null): string {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -241,16 +449,14 @@ function getWhatsAppWalletTokenSecret(): string {
     process.env.PAPOPAY_WA_TOKEN_SECRET ||
       process.env.SESSION_SECRET ||
       process.env.META_APP_SECRET ||
-      process.env.WHATSAPP_VERIFY_TOKEN ||
-      process.env.DALIPAY_WEBHOOK_SECRET ||
+      process.env.DALIPAY_CALLBACK_SECRET ||
+      process.env.GEMINI_API_KEY ||
       ''
   ).trim();
-  if (fromEnv) return fromEnv;
-  const apiKey = readFirebaseApiKey();
-  return crypto
-    .createHash('sha256')
-    .update(`papopay-wa-wallet-secret:${apiKey || 'local-dev'}`)
-    .digest('hex');
+  if (fromEnv) {
+    return crypto.createHash('sha256').update(`papopay-wa:${fromEnv}`).digest('hex');
+  }
+  return EPHEMERAL_FALLBACK_WA_SECRET;
 }
 
 export function signWhatsAppWalletToken(phone: string, ttlMs = 24 * 60 * 60 * 1000): string {
@@ -290,10 +496,7 @@ export async function authorizeWalletOwnerOrAdmin(
   authHeader: string | string[] | undefined,
   dbAdmin: any,
   target: { uid?: string; phone?: string; waToken?: string }
-): Promise<
-  | { ok: true; via: 'bearer' | 'admin' | 'wa_token'; callerUid?: string }
-  | { ok: false; status: number; error: string }
-> {
+): Promise<WalletAuthResult> {
   const targetUid = String(target.uid || '').trim();
   const targetPhone9 = normalizeTz9Digits(target.phone);
 
@@ -313,8 +516,8 @@ export async function authorizeWalletOwnerOrAdmin(
   }
 
   const authRes = await verifyUserBearerToken(rawHeader);
-  if ('error' in authRes) {
-    return { ok: false, status: authRes.status, error: authRes.error };
+  if (!authRes.ok || !authRes.user) {
+    return { ok: false, status: authRes.status || 401, error: authRes.error || 'Authentication failed.' };
   }
 
   const caller = authRes.user;
@@ -332,7 +535,6 @@ export async function authorizeWalletOwnerOrAdmin(
       const callerSnap = await dbAdmin.collection('users').doc(caller.uid).get().catch(() => null);
       const callerData = callerSnap?.exists ? callerSnap.data() || {} : null;
 
-      // Check ownership against caller's profile phones
       if (targetPhone9 && callerData) {
         const callerPhones = [
           callerData.phone,
@@ -346,7 +548,6 @@ export async function authorizeWalletOwnerOrAdmin(
         }
       }
 
-      // Check Admin privilege
       const isPrimaryAdmin = String(caller.email || '').toLowerCase() === DEFAULT_PRIMARY_ADMIN_EMAIL;
       if (isPrimaryAdmin || String(callerData?.role || '').toLowerCase() === 'admin') {
         return { ok: true, via: 'admin', callerUid: caller.uid };
@@ -366,4 +567,3 @@ export async function authorizeWalletOwnerOrAdmin(
     error: 'Huruhusiwi kuona salio au miamala ya mteja mwingine.',
   };
 }
-

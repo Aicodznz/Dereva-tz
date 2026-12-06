@@ -136,6 +136,9 @@ export function verifyDaliPaySignature(
 ): { valid: boolean; enforced: boolean; reason?: string } {
   const cfg = getDaliPayConfig();
   if (!cfg.hasCallbackSecret) {
+    if (process.env.NODE_ENV === 'production' || cfg.mode === 'live') {
+      return { valid: false, enforced: true, reason: 'DALIPAY_CALLBACK_SECRET haijasanidiwa kwenye seva.' };
+    }
     return { valid: true, enforced: false };
   }
 
@@ -796,39 +799,62 @@ export async function processDaliPayWebhook(
           payerUid: payerUid || undefined,
         };
       } else if (realOrderId) {
-        if (isPaid) {
-          await dbAdmin.collection(targetType).doc(realOrderId).set(
-            cleanUndefined({
-              paymentStatus: 'paid',
-              paymentPushStatus: 'paid',
-              paymentProvider: 'dalipay',
-              paymentError: null,
-              updatedAt: nowIso,
-              gatewayRef: gatewayRef || null,
-            }),
-            { merge: true }
-          );
+        const targetRef = dbAdmin.collection(targetType).doc(realOrderId);
+        const existingTargetSnap = await targetRef.get().catch(() => null);
+        if (!existingTargetSnap?.exists) {
+          console.warn(`[DaliPay Webhook] Ignored callback for unknown ${targetType}/${realOrderId}`);
+        } else {
+          const targetData = existingTargetSnap.data() || {};
+          const expectedAmount = Number(targetData.totalAmount || targetData.total || targetData.amount || 0);
+          const alreadySettled =
+            targetData.paymentStatus === 'paid' && targetData.walletSettled === true;
 
-          const collectionTarget: 'orders' | 'rides' =
-            targetType === 'rides' ? 'rides' : 'orders';
-          await settlePaidMongikeOrder(dbAdmin, {
-            targetId: realOrderId,
-            targetType: collectionTarget,
-            amount: numericAmount,
-            gatewayRef,
-          }).catch((sErr) => {
-            console.warn('[DaliPay Webhook] Wallet settlement warning:', sErr);
-          });
-        } else if (isFailed) {
-          await dbAdmin.collection(targetType).doc(realOrderId).set(
-            cleanUndefined({
-              paymentProvider: 'dalipay',
-              paymentPushStatus: 'failed',
-              paymentError: String(dataObj?.reason || dataObj?.message || 'Malipo hayakukamilika kupitia DaliPay.'),
-              updatedAt: nowIso,
-            }),
-            { merge: true }
-          );
+          if (isPaid) {
+            if (expectedAmount > 0 && numericAmount > 0 && numericAmount < expectedAmount * 0.99) {
+              await targetRef.set(
+                cleanUndefined({
+                  paymentProvider: 'dalipay',
+                  paymentPushStatus: 'amount_mismatch',
+                  paymentError: `Kiasi kilicholipwa (${numericAmount}) hakilingani na kinachodaiwa (${expectedAmount}).`,
+                  updatedAt: nowIso,
+                }),
+                { merge: true }
+              );
+            } else if (!alreadySettled) {
+              await targetRef.set(
+                cleanUndefined({
+                  paymentStatus: 'paid',
+                  paymentPushStatus: 'paid',
+                  paymentProvider: 'dalipay',
+                  paymentError: null,
+                  updatedAt: nowIso,
+                  gatewayRef: gatewayRef || null,
+                }),
+                { merge: true }
+              );
+
+              const collectionTarget: 'orders' | 'rides' =
+                targetType === 'rides' ? 'rides' : 'orders';
+              await settlePaidMongikeOrder(dbAdmin, {
+                targetId: realOrderId,
+                targetType: collectionTarget,
+                amount: expectedAmount > 0 ? expectedAmount : numericAmount,
+                gatewayRef,
+              }).catch((sErr) => {
+                console.warn('[DaliPay Webhook] Wallet settlement warning:', sErr);
+              });
+            }
+          } else if (isFailed && targetData.paymentStatus !== 'paid') {
+            await targetRef.set(
+              cleanUndefined({
+                paymentProvider: 'dalipay',
+                paymentPushStatus: 'failed',
+                paymentError: String(dataObj?.reason || dataObj?.message || 'Malipo hayakukamilika kupitia DaliPay.'),
+                updatedAt: nowIso,
+              }),
+              { merge: true }
+            );
+          }
         }
       }
 

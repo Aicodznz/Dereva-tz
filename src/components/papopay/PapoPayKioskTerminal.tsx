@@ -20,7 +20,8 @@ import {
   identifyCustomerFromCamera,
   identifyCustomerByPalm,
   recordWakalaFaceTransaction,
-  RegisteredFaceCustomer
+  RegisteredFaceCustomer,
+  BiometricEnrollmentMeta
 } from '../../lib/faceRegistry';
 import { toast } from 'sonner';
 
@@ -47,11 +48,13 @@ interface SimulatedCustomer {
   palmDescriptor?: number[];
   palmTemplates?: PalmTemplateEntry[];
   palmPhotoUrl?: string;
-  palmHandedness?: 'Left' | 'Right';
+  palmHandedness?: 'Left' | 'Right' | 'Any';
+  biometricProfile?: BiometricEnrollmentMeta;
   avatar: string;
   category: string;
   isRegistered?: boolean;
   matchConfidence?: number;
+  biometricAssertionToken?: string;
   source?: 'firestore' | 'local' | 'demo';
 }
 
@@ -157,14 +160,17 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
     brightness: 85,
     distanceCm: 38,
     sharpness: 70,
-    palmSpread: 0,
-    pinchDistance: 0,
-    isOpenPalm: false,
+    opennessScore: 0,
+    isPalmOpen: false,
+    isPalmFacing: false,
+    palmFacingScore: 0,
+    isPinching: false,
     pinchCount: 0,
     livenessObserved: false,
     qualityOk: false,
     qualityScore: 0,
-    qualityHint: 'Onyesha kiganja wazi mbele ya kamera',
+    qualityHint: 'Onyesha ndani ya kiganja wazi mbele ya kamera',
+    landmarks: null,
     usingRealLandmarks: false
   });
   const [recentTransactions, setRecentTransactions] = useState<Array<{
@@ -284,6 +290,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
           palmTemplates: c.palmTemplates,
           palmPhotoUrl: c.palmPhotoUrl,
           palmHandedness: c.palmHandedness,
+          biometricProfile: c.biometricProfile,
           avatar: c.photoUrl || c.palmPhotoUrl || CUSTOMERS_DB[0].avatar,
           category: 'Mteja wa PapoPay (Live)',
           isRegistered: c.isRegistered,
@@ -339,7 +346,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
 
         if (biometricMode === 'palm') {
           const palmPool: RegisteredFaceCustomer[] = customersList
-            .filter((c) => c.hasPalmEnrolled && c.source !== 'demo')
+            .filter((c) => c.hasPalmEnrolled === true && c.source !== 'demo')
             .map((c) => ({
               id: c.id,
               uid: c.uid,
@@ -353,6 +360,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               palmTemplates: c.palmTemplates,
               palmPhotoUrl: c.palmPhotoUrl,
               palmHandedness: c.palmHandedness,
+              biometricProfile: c.biometricProfile,
               photoUrl: c.palmPhotoUrl || c.avatar,
               isRegistered: Boolean(c.isRegistered),
               source: c.source
@@ -360,7 +368,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
 
           const res = await identifyCustomerByPalm(videoRef.current, palmPool, {
             mirrored: true,
-            maxDistance: 0.34,
+            maxDistance: 0.70,
             enforceQuality: true,
             requireLiveness: requireSmileOrBlink,
             livenessSignals: {
@@ -369,8 +377,8 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             }
           });
 
-          if (res.status === 'no_palm' || res.status === 'low_quality') {
-            toast.error(res.message || 'Hakuna kiganja kilichoonekana wazi mbele ya kamera.');
+          if (res.status === 'no_hand' || res.status === 'low_quality') {
+            toast.error(res.message || 'Onyesha ndani ya kiganja wazi mbele ya kamera.');
             setIsScanning(false);
             return;
           }
@@ -386,7 +394,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             setSelectedCustomer(null);
             setFaceRecognitionStatus('unregistered');
             speak('Samahani, kiganja chako hakijasajiliwa kwenye PapoPay. Tafadhali sajili kiganja kwanza.');
-            toast.error('Kiganja Hakijasajiliwa! Mtu huyu hana Palm Pay.', { icon: '⚠️' });
+            toast.error(res.message || 'Kiganja Hakijasajiliwa! Mtu huyu hana Palm Pay.', { icon: '⚠️' });
             setIsScanning(false);
             return;
           }
@@ -405,10 +413,12 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             palmTemplates: res.customer.palmTemplates,
             palmPhotoUrl: res.customer.palmPhotoUrl,
             palmHandedness: res.customer.palmHandedness,
-            avatar: res.customer.palmPhotoUrl || res.customer.photoUrl,
+            biometricProfile: res.customer.biometricProfile,
+            avatar: res.customer.palmPhotoUrl || res.probePhotoUrl || res.customer.photoUrl,
             category: 'Mteja wa PapoPay (Palm Live)',
             isRegistered: true,
             matchConfidence: res.match?.confidencePct || 96.5,
+            biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
             source: res.customer.source
           };
           setSelectedCustomer(target);
@@ -478,6 +488,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             category: 'Mteja wa PapoPay (Live)',
             isRegistered: true,
             matchConfidence: res.match?.confidencePct || 96.5,
+            biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
             source: res.customer.source
           };
           setSelectedCustomer(target);
@@ -523,6 +534,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               hasPalmEnrolled: target!.hasPalmEnrolled,
               photoUrl: target!.avatar,
               isRegistered: true,
+              biometricAssertionToken: target!.biometricAssertionToken,
               source: target!.source
             },
             txId: newTxId,
@@ -530,6 +542,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             typeLabel: getModeTitle(kioskMode),
             amount: fare,
             commission: 0,
+            biometricAssertionToken: target!.biometricAssertionToken,
             wakalaId: 'TZ-DAR-KIOSK-048',
             wakalaName: 'PapoPay Express Terminal',
             securityMethod: biometricMode === 'palm' ? 'Kiosk Palm Pay 1:N' : 'Kiosk Face ID 1:N',
@@ -1030,22 +1043,24 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                   </div>
                 </div>
 
-                {selectedCustomer && selectedCustomer.isRegistered === false ? (
+                {selectedCustomer && (biometricMode === 'palm' ? selectedCustomer.hasPalmEnrolled === false : selectedCustomer.isRegistered === false) ? (
                   <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/30 text-xs text-amber-200 space-y-2.5">
                     <div className="flex items-center gap-2 font-black text-amber-300">
                       <UserX className="w-4 h-4 shrink-0" />
                       <span>Mteja Huyu Hajasajiliwa Kwenye PapoPay!</span>
                     </div>
                     <p className="text-[11px] text-amber-200/90 leading-relaxed">
-                      Mfumo hauwezi kukata malipo wala kufungua geti kwa kuwa uso huu haujasajiliwa kwenye hifadhidata ya PapoPay.
+                      {biometricMode === 'palm'
+                        ? 'Mfumo hauwezi kukata malipo wala kufungua geti kwa kuwa kiganja hiki hakijasajiliwa kwenye hifadhidata ya PapoPay.'
+                        : 'Mfumo hauwezi kukata malipo wala kufungua geti kwa kuwa uso huu haujasajiliwa kwenye hifadhidata ya PapoPay.'}
                     </p>
                     <button
                       type="button"
-                      onClick={() => setIsKioskEnrollOpen(true)}
+                      onClick={() => (biometricMode === 'palm' ? setIsKioskPalmEnrollOpen(true) : setIsKioskEnrollOpen(true))}
                       className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all shadow-md active:scale-95"
                     >
                       <UserPlus className="w-3.5 h-3.5" />
-                      <span>Sajili Uso Wako Sasa Hapa Kiosk</span>
+                      <span>{biometricMode === 'palm' ? 'Sajili Kiganja Sasa Hapa Kiosk' : 'Sajili Uso Wako Sasa Hapa Kiosk'}</span>
                     </button>
                   </div>
                 ) : selectedCustomer ? (
@@ -1055,13 +1070,15 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                       <span className="font-bold text-white">{selectedCustomer.name}</span>
                     </div>
                     <div className="flex justify-between text-neutral-400">
-                      <span>Face ID Vector:</span>
-                      <span className="font-mono text-cyan-300">{selectedCustomer.faceEmbeddingId}</span>
+                      <span>{biometricMode === 'palm' ? 'Palm ID Vector:' : 'Face ID Vector:'}</span>
+                      <span className="font-mono text-cyan-300">
+                        {biometricMode === 'palm' ? (selectedCustomer.palmEmbeddingId || selectedCustomer.faceEmbeddingId) : selectedCustomer.faceEmbeddingId}
+                      </span>
                     </div>
                   </div>
                 ) : (
                   <div className="pt-3 border-t border-white/10 text-xs text-neutral-400">
-                    Bofya &ldquo;{kioskMode === 'transit_gate' ? 'Soma Uso & Fungua Geti' : 'Thibitisha Malipo'}&rdquo; kutambua uso kwenye kamera.
+                    Bofya &ldquo;{kioskMode === 'transit_gate' ? `Soma ${biometricMode === 'palm' ? 'Kiganja' : 'Uso'} & Fungua Geti` : 'Thibitisha Malipo'}&rdquo; kutambua {biometricMode === 'palm' ? 'kiganja' : 'uso'} kwenye kamera.
                   </div>
                 )}
 
@@ -1260,6 +1277,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               palmTemplates: c?.palmTemplates || newReg.palmTemplates,
               palmPhotoUrl: c?.palmPhotoUrl || newReg.palmPhotoUrl,
               palmHandedness: c?.palmHandedness || newReg.palmHandedness,
+              biometricProfile: c?.biometricProfile,
               avatar: c?.palmPhotoUrl || c?.photoUrl || newReg.palmPhotoUrl || CUSTOMERS_DB[0].avatar,
               category: 'Mteja wa Palm Pay (Kiosk)',
               isRegistered: true,
@@ -1302,6 +1320,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               category: 'Mteja Aliyesajiliwa Mpya',
               isRegistered: true,
               matchConfidence: 99.6,
+              biometricAssertionToken: c?.biometricAssertionToken,
               source: 'firestore'
             };
             setCustomersList(prev => [

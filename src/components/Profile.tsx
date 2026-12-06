@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../AuthContext';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -316,17 +317,27 @@ export default function Profile() {
     toast.info(language === 'sw' ? "Picha imeondolewa. Bonyeza Hifadhi." : "Photo removed. Remember to save.");
   };
 
-  // Daily coins claim handler
+  // Daily coins claim handler via authoritative server endpoint
   const handleClaimDailyCoins = async () => {
     if (claimingCoins) return;
     setClaimingCoins(true);
     try {
-      const newPoints = (profile.points || 0) + 15;
-      await updateProfileData({ points: newPoints });
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/coins-claim', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Tayari umepokea sarafu za leo au imeshindikana.');
+        return;
+      }
+      const awarded = Number(json.coinsAwarded || 25);
       toast.success(
         language === 'sw'
-          ? "🎉 Hongera! Umepata sarafu +15 za Papo Hapo bure leo!"
-          : "🎉 Congrats! You earned +15 free Papo Hapo Coins today!"
+          ? `🎉 Hongera! Umepata sarafu +${awarded} za Papo Hapo bure leo!`
+          : `🎉 Congrats! You earned +${awarded} free Papo Hapo Coins today!`
       );
       setActiveModal({ type: null });
     } catch {
@@ -2112,21 +2123,9 @@ export default function Profile() {
         uid={user?.uid}
         initialName={profile?.displayName || profile?.fullName || user?.displayName || 'Mteja'}
         initialPhone={profile?.phoneNumber || profile?.phone || ''}
-        onSuccess={async (data) => {
-          try {
-            await updateProfileData({
-              hasFaceEnrolled: true,
-              facePhotoUrl: data.photoUrl || '',
-              faceEmbeddingId: data.embeddingId,
-              faceDescriptor: data.faceDescriptor,
-              pin: data.pin,
-              faceRegisteredAt: new Date().toISOString()
-            });
-            setLocalFaceEnrolled(true);
-            toast.success("Hongera! Uso wako umesajiliwa kikamilifu kwenye akaunti yako.", { icon: '🎉' });
-          } catch (err) {
-            console.error('Failed to update face profile:', err);
-          }
+        onSuccess={() => {
+          setLocalFaceEnrolled(true);
+          toast.success("Hongera! Uso wako umesajiliwa kikamilifu kwenye akaunti yako.", { icon: '🎉' });
         }}
       />
 

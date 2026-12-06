@@ -52,6 +52,11 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
   const onPalmTrackedRef = useRef(onPalmTracked);
   onPalmTrackedRef.current = onPalmTracked;
 
+  // Reset pinch state if camera orientation changes
+  useEffect(() => {
+    pinchStateRef.current = { closed: false, pinchCount: 0, livenessObserved: false };
+  }, [mirrored]);
+
   // Periodic MediaPipe hand landmark detection (~10Hz)
   useEffect(() => {
     let mounted = true;
@@ -66,7 +71,7 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
           previousPinchState: pinchStateRef.current,
         });
         if (!mounted) return;
-        if (res.detected) {
+        if (res.detected && res.isPalmFacing) {
           pinchStateRef.current = {
             closed: res.isPinching,
             pinchCount: res.pinchCount,
@@ -109,22 +114,29 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
           ctx.clearRect(0, 0, cw, ch);
           const track = lastTrackRef.current;
           const elapsed = (now - startTs) / 1000;
+          const isBackOfHand = Boolean(track?.detected && !track.isPalmFacing);
 
-          const primaryColor = isUnregistered || phase === 'unregistered'
+          const primaryColor = isBackOfHand
+            ? '#ef4444'
+            : isUnregistered || phase === 'unregistered'
             ? '#f59e0b'
             : phase === 'success'
             ? '#10b981'
-            : track?.detected && track.qualityOk
+            : track?.detected && track.qualityOk && track.isPalmFacing
             ? '#2dd4bf'
             : '#22d3ee';
 
-          // Center Palm Placement Guide Oval/Box when no hand yet or aligning
+          // Center Palm Placement Guide Box
           const guideSize = Math.min(cw, ch) * 0.56;
           const gx = cw / 2;
           const gy = ch / 2;
           ctx.save();
-          ctx.strokeStyle = track?.detected ? `${primaryColor}88` : 'rgba(45, 212, 191, 0.42)';
-          ctx.lineWidth = 2;
+          ctx.strokeStyle = isBackOfHand
+            ? 'rgba(239, 68, 68, 0.92)'
+            : track?.detected
+            ? `${primaryColor}88`
+            : 'rgba(45, 212, 191, 0.42)';
+          ctx.lineWidth = isBackOfHand ? 2.6 : 2;
           ctx.setLineDash([8, 6]);
           ctx.beginPath();
           ctx.roundRect(gx - guideSize * 0.48, gy - guideSize * 0.54, guideSize * 0.96, guideSize * 1.08, 28);
@@ -150,10 +162,9 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
               y: lm.y * ch,
             }));
 
-            // Draw skeletal connections
             ctx.save();
             ctx.strokeStyle = `${primaryColor}dd`;
-            ctx.lineWidth = hudMode === 'thermal' ? 3 : 2.2;
+            ctx.lineWidth = hudMode === 'liveness_depth' ? 3 : 2.2;
             ctx.shadowColor = primaryColor;
             ctx.shadowBlur = 10;
 
@@ -164,8 +175,8 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
               ctx.stroke();
             }
 
-            // Palmar internal vein/crease triangulation mesh
-            if (hudMode !== 'minimal') {
+            // Only draw inner palmar crease ring when inner palm is facing camera
+            if (track.isPalmFacing) {
               ctx.strokeStyle = `${primaryColor}66`;
               ctx.lineWidth = 1.2;
               for (const [a, b] of PALMAR_MESH) {
@@ -175,7 +186,6 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
                 ctx.stroke();
               }
 
-              // Central Palmar Vein Scanner Ring
               const pcx = (pts[0].x + pts[5].x + pts[9].x + pts[13].x + pts[17].x) / 5;
               const pcy = (pts[0].y + pts[5].y + pts[9].y + pts[13].y + pts[17].y) / 5;
               const pRad = Math.max(18, Math.hypot(pts[5].x - pts[17].x, pts[5].y - pts[17].y) * 0.46);
@@ -197,32 +207,53 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
             // Draw 21 joints
             for (let i = 0; i < pts.length; i++) {
               const isTipOrWrist = i === 0 || i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
-              ctx.fillStyle = isTipOrWrist ? '#ffffff' : primaryColor;
+              ctx.fillStyle = isBackOfHand ? '#fca5a5' : isTipOrWrist ? '#ffffff' : primaryColor;
               ctx.beginPath();
               ctx.arc(pts[i].x, pts[i].y, isTipOrWrist ? 4.2 : 2.8, 0, Math.PI * 2);
               ctx.fill();
             }
             ctx.restore();
+
+            // Prominent warning banner on canvas when back of hand is detected
+            if (isBackOfHand) {
+              ctx.save();
+              ctx.fillStyle = 'rgba(127, 29, 29, 0.9)';
+              ctx.strokeStyle = 'rgba(248, 113, 113, 0.9)';
+              ctx.lineWidth = 1.5;
+              const bw = Math.min(cw - 24, 296);
+              const bx = (cw - bw) / 2;
+              const by = Math.max(44, gy - guideSize * 0.56);
+              ctx.beginPath();
+              ctx.roundRect(bx, by, bw, 28, 14);
+              ctx.fill();
+              ctx.stroke();
+              ctx.font = '700 11px ui-sans-serif, system-ui, sans-serif';
+              ctx.fillStyle = '#fecaca';
+              ctx.textAlign = 'center';
+              ctx.fillText('GEUZA MKONO · ONYESHA NDANI YA KIGANJA', cw / 2, by + 18);
+              ctx.restore();
+            }
           }
 
           if (showCornerStats) {
             const conf = track?.detected ? track.confidence : palmConfidence;
             const lux = track?.detected ? track.brightness : lightingQuality;
             const dist = track?.detected ? track.distanceCm : distanceCm;
-            const labelHand =
-              track?.detected && track.handedness !== 'Unknown'
-                ? track.handedness === 'Left'
-                  ? 'Mkono Kushoto'
-                  : 'Mkono Kulia'
-                : 'Palm Scanner';
+            const labelHand = isBackOfHand
+              ? 'Nyuma ya Mkono (Geuza)'
+              : track?.detected && track.handedness !== 'Unknown'
+              ? track.handedness === 'Left'
+                ? 'Mkono Kushoto'
+                : 'Mkono Kulia'
+              : 'Palm Scanner';
 
             ctx.save();
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+            ctx.fillStyle = isBackOfHand ? 'rgba(127, 29, 29, 0.85)' : 'rgba(0, 0, 0, 0.58)';
             ctx.beginPath();
-            ctx.roundRect(10, ch - 34, Math.min(cw - 20, 290), 24, 8);
+            ctx.roundRect(10, ch - 34, Math.min(cw - 20, 305), 24, 8);
             ctx.fill();
             ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-            ctx.fillStyle = '#5eead4';
+            ctx.fillStyle = isBackOfHand ? '#fecaca' : '#5eead4';
             ctx.fillText(
               `${labelHand} · ${Math.round(conf)}% · ${dist}cm · Lux ${lux}`,
               18,

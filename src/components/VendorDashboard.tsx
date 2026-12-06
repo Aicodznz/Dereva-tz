@@ -17,6 +17,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 import { Skeleton } from './ui/Skeleton';
 import { PapoFood3DStudioModal } from './PapoFood3DStudioModal';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { 
   Globe,
   LayoutDashboard, 
@@ -2070,7 +2071,6 @@ export default function VendorDashboard() {
       await updateDoc(staffRef, {
         name: selectedStaff.name || '',
         phone: selectedStaff.phone || '',
-        password: selectedStaff.password || '',
         role: selectedStaff.role || 'waiter',
         branchId: selectedStaff.branchId || '',
         salaryAmount: Number(staffSalaryAmount || 0),
@@ -2078,6 +2078,18 @@ export default function VendorDashboard() {
         hasCustomPermissions: selectedStaff.hasCustomPermissions || false,
         customPermissions: permissions
       });
+
+      if (selectedStaff.password && String(selectedStaff.password).trim().length >= 4) {
+        const pwResp = await fetch(`/api/vendor/staff/${encodeURIComponent(selectedStaff.id)}/password`, {
+          method: 'POST',
+          headers: await getAuthHeaders(),
+          body: JSON.stringify({ newPassword: String(selectedStaff.password).trim() }),
+        });
+        if (!pwResp.ok) {
+          const pwErr = await pwResp.json().catch(() => ({}));
+          toast.error(pwErr?.error || 'Imeshindwa kusasisha password ya mfanyakazi.');
+        }
+      }
       
       toast.success('Taarifa na majukumu ya ' + selectedStaff.name + ' zimesasishwa!');
       setIsDetailStaffOpen(false);
@@ -2230,17 +2242,29 @@ export default function VendorDashboard() {
     e.preventDefault();
     if (!vendorProfile?.id) return;
     try {
-      await addDoc(collection(db, 'staff'), {
-        ...newStaff,
-        vendorId: vendorProfile.id,
-        vendorOwnerUid: user?.uid,
-        createdAt: serverTimestamp()
+      const resp = await fetch('/api/vendor/staff', {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({
+          vendorId: vendorProfile.id,
+          name: newStaff.name,
+          role: newStaff.role,
+          phone: newStaff.phone,
+          branchId: newStaff.branchId,
+          password: newStaff.password,
+        }),
       });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Imeshindikana kuongeza mfanyakazi.');
+        return;
+      }
       setIsAddStaffOpen(false);
       setNewStaff({ name: '', role: 'waiter', phone: '', branchId: '', password: '' });
       toast.success('Staff member added successfully');
     } catch (error) {
       console.error(error);
+      toast.error('Hitilafu wakati wa kuongeza mfanyakazi.');
     }
   };
 
@@ -3617,7 +3641,7 @@ export default function VendorDashboard() {
       });
       fetch('/api/meta/order-status-notify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           orderId,
           status: newStatus,
@@ -3657,7 +3681,7 @@ export default function VendorDashboard() {
       await updateDoc(doc(db, 'orders', selectedOrder.id!), updateData);
       fetch('/api/meta/order-status-notify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           orderId: selectedOrder.id,
           status: 'preparing',
@@ -7590,7 +7614,16 @@ export default function VendorDashboard() {
                                         <button 
                                            onClick={async () => {
                                               if (!newStaffPassword) return setEditingStaffId(null);
-                                              await updateDoc(doc(db, 'staff', member.id), { password: newStaffPassword });
+                                              const resp = await fetch(`/api/vendor/staff/${encodeURIComponent(member.id)}/password`, {
+                                                method: 'POST',
+                                                headers: await getAuthHeaders(),
+                                                body: JSON.stringify({ newPassword: newStaffPassword.trim() }),
+                                              });
+                                              const json = await resp.json().catch(() => ({}));
+                                              if (!resp.ok || !json?.ok) {
+                                                toast.error(json?.error || 'Imeshindwa kubadilisha password.');
+                                                return;
+                                              }
                                               toast.success('Password updated');
                                               setEditingStaffId(null);
                                               setNewStaffPassword('');
@@ -7602,10 +7635,10 @@ export default function VendorDashboard() {
                                      </div>
                                   ) : (
                                      <div className="flex items-center gap-2">
-                                        <span className="text-neutral-400 font-mono tracking-wider">{member.password || '••••••'}</span>
+                                        <span className="text-neutral-400 font-mono tracking-wider">••••••</span>
                                         <button onClick={() => {
                                            setEditingStaffId(member.id);
-                                           setNewStaffPassword(member.password || '');
+                                           setNewStaffPassword('');
                                         }} className="text-orange-600 hover:text-orange-500 transition-colors">
                                            <Key className="w-3 h-3" />
                                         </button>
@@ -7617,7 +7650,7 @@ export default function VendorDashboard() {
                             <div className="flex justify-between items-center text-[10px] font-black uppercase tracking-widest pt-2 border-t border-white/5">
                                <span className="text-neutral-600">Share Login</span>
                                <a 
-                                  href={`https://wa.me/${member.phone?.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Habari ${member.name}, Password yako mpya ya login ni: ${member.password || 'Tafadhali muulize admin'}. Unaweza kulogin hapa: ${window.location.origin}/staff/login`)}`} 
+                                  href={`https://wa.me/${member.phone?.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Habari ${member.name}, Akaunti yako ya mfanyakazi iko tayari (Namba: ${member.phone || ''}). Tafadhali ingia hapa na password uliyopewa na msimamizi: ${window.location.origin}/staff/login`)}`} 
                                   target="_blank" 
                                   rel="noreferrer"
                                >

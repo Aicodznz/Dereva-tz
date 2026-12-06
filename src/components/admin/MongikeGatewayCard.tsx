@@ -3,6 +3,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
+import { getAuthHeaders } from '../../lib/authHeaders';
 import {
   CheckCircle2,
   Copy,
@@ -64,7 +65,9 @@ export const MongikeGatewayCard: React.FC = () => {
   const fetchStatus = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/payments/status');
+      const res = await fetch('/api/payments/status', {
+        headers: await getAuthHeaders({}, false),
+      });
       if (!res.ok) throw new Error('Imeshindwa kupakia hali ya mfumo wa malipo');
       const data = await res.json();
       setStatusData(data);

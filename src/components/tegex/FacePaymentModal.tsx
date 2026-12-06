@@ -44,6 +44,7 @@ interface FacePaymentModalProps {
       name: string;
       phone: string;
       faceEmbeddingId?: string;
+      biometricAssertionToken?: string;
     };
   }) => void;
   amount: number;
@@ -286,7 +287,8 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
             id: verifiedCustomer.id,
             name: verifiedCustomer.name,
             phone: verifiedCustomer.phone,
-            faceEmbeddingId: verifiedCustomer.faceEmbeddingId
+            faceEmbeddingId: verifiedCustomer.faceEmbeddingId,
+            biometricAssertionToken: verifiedCustomer.biometricAssertionToken,
           }
         });
         onClose();

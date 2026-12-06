@@ -168,8 +168,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 licensePlate: driverData.licensePlate || '',
                 approvalStatus: driverData.approvalStatus || 'approved',
                 status: driverData.status || 'offline',
-                walletBalance: 0,
-                points: 0,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               };
@@ -188,8 +186,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               fullName: currentUser.displayName || (isAdminEmail ? 'Super Admin' : ''),
               photoURL: currentUser.photoURL || '',
               role: isAdminEmail ? 'admin' : 'customer',
-              walletBalance: 0,
-              points: 0,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             };
@@ -366,7 +362,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         fullName: extraData?.fullName || '',
         photoURL: '',
         role: role,
-        walletBalance: typeof extraData?.walletBalance === 'number' ? extraData.walletBalance : 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -375,12 +370,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'phoneNumber', 'phone', 'normalizedPhone', 'gender', 'city', 'address', 'approvalStatus', 'status', 
         'driverType', 'vehicleType', 'vehicleBrand', 'vehicleModel', 'vehicleColor', 
         'licensePlate', 'vehicleYear', 'carryingCapacity', 'category', 'businessName', 
-        'tinNumber', 'hotelDescription', 'location', 'nidaNumber', 'licenseNumber', 'pin',
-        'hasFaceEnrolled', 'facePhotoUrl', 'faceEmbeddingId', 'faceDescriptor', 'faceRegisteredAt', 'faceDailyLimit'
+        'tinNumber', 'hotelDescription', 'location', 'nidaNumber', 'licenseNumber'
       ];
       if (extraData) {
         Object.keys(extraData).forEach(key => {
-          if (dbFields.includes(key) || key === 'gender' || key === 'hasFaceEnrolled') {
+          if (dbFields.includes(key) || key === 'gender') {
             newProfile[key] = extraData[key];
           }
         });
@@ -558,78 +552,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // 2. If login failed because Firebase Auth account doesn't exist, search Firestore and register them
+      // 2. If Firebase Auth account doesn't exist yet, verify via secure server precheck (zero shared guest account)
       if (!loginSuccess) {
-        // We need to query the database. Since Firestore rules require isSignedIn(), sign in with a safe shared guest account first
-        const guestEmail = 'guest_staff@mabasi.com';
-        const guestPass = 'GuestStaff123!';
-        
-        try {
-          await signInWithEmailAndPassword(auth, guestEmail, guestPass);
-        } catch (guestErr: any) {
-          if (guestErr.code === 'auth/user-not-found' || guestErr.code === 'auth/invalid-credential') {
-            try {
-              await createUserWithEmailAndPassword(auth, guestEmail, guestPass);
-            } catch (createGuestErr) {
-              console.error("Failed to create guest reader:", createGuestErr);
-            }
-          }
+        const precheckRes = await fetch('/api/staff/precheck', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone, password: pass }),
+        });
+        const precheckJson = await precheckRes.json().catch(() => ({}));
+        if (!precheckRes.ok || !precheckJson?.ok || !precheckJson?.precheckToken) {
+          throw new Error(precheckJson?.error || "Samahani, Namba ya simu au Password si sahihi.");
         }
 
-        // Search for staff member in Firestore
-        let staffSnap = null;
-        try {
-          const staffQ = query(
-            collection(db, 'staff'), 
-            where('phone', 'in', uniqueVariations), 
-            where('password', '==', pass),
-            limit(1)
-          );
-          staffSnap = await getDocs(staffQ);
-        } catch (err) {
-          console.warn('IN query failed, trying exact match query:', err);
-          const staffQ = query(
-            collection(db, 'staff'),
-            where('phone', '==', phone),
-            where('password', '==', pass),
-            limit(1)
-          );
-          staffSnap = await getDocs(staffQ);
-        }
-
-        if (!staffSnap || staffSnap.empty) {
-          await auth.signOut();
-          throw new Error("Samahani, Namba ya simu au Password si sahihi.");
-        }
-
-        const staffDoc = staffSnap.docs[0];
-        const staffData = staffDoc.data();
-
-        // Sign out guest before registering new user
-        await auth.signOut();
-
-        // Create the dedicated Auth user dynamically
+        // Create the dedicated Auth user dynamically and bind UID securely via server
         try {
           userCredential = await createUserWithEmailAndPassword(auth, staffEmail, pass);
-          
-          // Link this new UID to the staff record in Firestore
-          await updateDoc(doc(db, 'staff', staffDoc.id), {
-            uid: userCredential.user.uid
+          const idToken = await userCredential.user.getIdToken();
+          const linkRes = await fetch('/api/staff/link-uid', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              staffDocId: precheckJson.staffDocId,
+              precheckToken: precheckJson.precheckToken,
+              phone,
+            }),
           });
+          const linkJson = await linkRes.json().catch(() => ({}));
+          if (!linkRes.ok || !linkJson?.ok) {
+            await auth.signOut().catch(() => {});
+            throw new Error(linkJson?.error || "Imeshindikana kuunganisha akaunti ya mfanyakazi.");
+          }
+          const linkedStaff = linkJson.staff || precheckJson.staff || {};
 
-          setStaffProfile({ id: staffDoc.id, ...staffData, uid: userCredential.user.uid });
+          setStaffProfile(linkedStaff);
           setProfile({
             uid: userCredential.user.uid,
             role: 'vendor',
             email: '',
-            fullName: staffData.name,
-            displayName: staffData.name
+            fullName: linkedStaff.name,
+            displayName: linkedStaff.name
           } as any);
 
-          toast.success(`Karibu ${staffData.name}!`);
+          toast.success(`Karibu ${linkedStaff.name}!`);
           logUserActivity({
             uid: userCredential.user.uid,
-            userName: staffData.name || 'Staff',
+            userName: linkedStaff.name || 'Staff',
             userPhone: phone,
             role: 'vendor',
             action: 'LOGIN_STAFF',
@@ -640,7 +610,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         } catch (createErr: any) {
           if (createErr.code === 'auth/email-already-in-use') {
-            // Means credentials mismatch against existing user in Auth
             throw new Error("Samahani, Namba ya simu au Password si sahihi.");
           } else {
             throw createErr;

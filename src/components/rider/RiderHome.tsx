@@ -25,6 +25,7 @@ import { db, auth } from '../../firebase';
 import { doc, updateDoc, getDoc, setDoc, serverTimestamp, collection, query, where, limit, onSnapshot, addDoc, getDocs, deleteDoc } from 'firebase/firestore';
 import { useAuth } from '../../AuthContext';
 import { useDriverActions } from '../../hooks/useDriverActions';
+import { getAuthHeaders } from '../../lib/authHeaders';
 import { useRideStatus } from '../../hooks/useRideStatus';
 import { useDriverRideListener } from '../../hooks/useDriverRideListener';
 import { useIncomingRequests } from '../../hooks/useIncomingRequests';
@@ -2800,13 +2801,34 @@ const getEndPin = (etaText: string) => {
           return;
         }
 
-        // Deduct wallet balance
-        const userRef = doc(db, 'users', user!.uid);
-        await updateDoc(userRef, {
-          walletBalance: currentBalance - 10000
+        let pin = '';
+        if ((profile as any)?.hasPinSet) {
+          pin = window.prompt("Weka Transaction PIN yako kuthibitisha malipo ya TZS 10,000:") || '';
+          if (!/^\d{4,6}$/.test(pin.trim())) {
+            toast.error("PIN ya tarakimu 4 hadi 6 inahitajika.");
+            setIsSubmittingPoi(false);
+            return;
+          }
+        }
+
+        const headers = await getAuthHeaders();
+        const feeResp = await fetch('/api/wallet/poi-fee', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            poiName: newPoiName.trim(),
+            paymentMethod: 'wallet',
+            pin: pin.trim() || undefined,
+          }),
         });
-        
-        // Add POI
+        const feeJson = await feeResp.json().catch(() => ({}));
+        if (!feeResp.ok || !feeJson?.ok) {
+          toast.error(feeJson?.error || "Malipo ya TZS 10,000 yameshindikana.");
+          setIsSubmittingPoi(false);
+          return;
+        }
+
+        // Add POI after server-confirmed debit
         await addDoc(collection(db, 'pois'), {
           name: newPoiName,
           type: newPoiType,
@@ -2821,11 +2843,24 @@ const getEndPin = (etaText: string) => {
           createdAt: serverTimestamp()
         });
       } else {
-        // Mobile money simulation
-        toast.info("Tafadhali thibitisha ombi la malipo (USSD PUSH TZS 10,000) lililotumwa kwenye simu yako ya " + mobileNumber);
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        const headers = await getAuthHeaders();
+        const feeResp = await fetch('/api/wallet/poi-fee', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            poiName: newPoiName.trim(),
+            paymentMethod: 'mobile_money',
+            phone: mobileNumber,
+          }),
+        });
+        const feeJson = await feeResp.json().catch(() => ({}));
+        if (!feeResp.ok || !feeJson?.ok) {
+          toast.error(feeJson?.error || "Imeshindwa kuanzisha ombi la malipo.");
+          setIsSubmittingPoi(false);
+          return;
+        }
+        toast.info("Tafadhali thibitisha ombi la malipo (TZS 10,000) kwenye simu yako ya " + mobileNumber);
 
-        // Add POI
         await addDoc(collection(db, 'pois'), {
           name: newPoiName,
           type: newPoiType,
@@ -2835,7 +2870,7 @@ const getEndPin = (etaText: string) => {
           lng: Number(newPoiLng),
           submittedBy: user?.uid,
           paidAmount: 10000,
-          transactionId: 'MPESA-' + Math.random().toString(36).substr(2, 9).toUpperCase(),
+          paymentOrderId: feeJson.orderId || null,
           status: 'pending',
           createdAt: serverTimestamp()
         });

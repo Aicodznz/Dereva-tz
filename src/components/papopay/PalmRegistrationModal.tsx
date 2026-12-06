@@ -31,6 +31,7 @@ import {
   PalmTemplateEntry,
 } from '../../lib/palmBiometrics';
 import {
+  isInvalidPlaceholderName,
   loadRegisteredFaceCustomers,
   RegisteredFaceCustomer,
   saveEnrolledPalmCustomer,
@@ -92,7 +93,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   setAsCurrentDeviceProfile = true,
 }) => {
   const [step, setStep] = useState<Step>('info_form');
-  const [fullName, setFullName] = useState(initialName);
+  const [fullName, setFullName] = useState(isInvalidPlaceholderName(initialName) ? '' : initialName);
   const [phone, setPhone] = useState(initialPhone);
   const [pin, setPin] = useState('1234');
   const [dailyLimit, setDailyLimit] = useState<number>(250000);
@@ -111,11 +112,12 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   const [liveSharpness, setLiveSharpness] = useState(65);
   const [liveDistance, setLiveDistance] = useState(35);
   const [liveOpenness, setLiveOpenness] = useState(0);
+  const [livePalmFacing, setLivePalmFacing] = useState(true);
   const [liveHandedness, setLiveHandedness] = useState<'Left' | 'Right' | 'Unknown'>('Unknown');
   const [livePinchCount, setLivePinchCount] = useState(0);
   const [liveQualityOk, setLiveQualityOk] = useState(false);
   const [liveQualityScore, setLiveQualityScore] = useState(0);
-  const [liveQualityHint, setLiveQualityHint] = useState('Weka kiganja wazi katikati ya kamera');
+  const [liveQualityHint, setLiveQualityHint] = useState('Weka ndani ya kiganja wazi katikati ya kamera');
 
   // Guided 3-stage capture state
   const [stageIndex, setStageIndex] = useState(0);
@@ -142,7 +144,11 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      if (initialName) setFullName(initialName);
+      if (initialName && !isInvalidPlaceholderName(initialName)) {
+        setFullName(initialName);
+      } else if (isInvalidPlaceholderName(fullName)) {
+        setFullName('');
+      }
       if (initialPhone) setPhone(initialPhone);
       ensurePalmModelsLoaded().catch(() => {});
     }
@@ -204,6 +210,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
     setLiveSharpness(data.sharpness);
     setLiveDistance(data.distanceCm);
     setLiveOpenness(data.opennessScore);
+    setLivePalmFacing(data.isPalmFacing);
     setLiveHandedness(data.handedness);
     setLivePinchCount(data.pinchCount);
     setLiveQualityOk(data.qualityOk);
@@ -213,34 +220,41 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
 
     if (!autoCaptureEnabled || step !== 'camera_capture' || isStageBusy) return;
 
-    if (!data.detected || !data.qualityOk) {
+    if (!data.detected || !data.isPalmFacing || !data.qualityOk) {
       readyFramesRef.current = 0;
       return;
     }
 
     if (activeStage.id === 'open_center') {
-      if (data.opennessScore >= 62 && data.qualityScore >= 58) {
+      if (data.opennessScore >= 68 && data.qualityScore >= 60) {
         readyFramesRef.current += 1;
         if (readyFramesRef.current >= 4) {
           readyFramesRef.current = 0;
           captureCurrentStage(false);
         }
+      } else {
+        readyFramesRef.current = 0;
       }
     } else if (activeStage.id === 'liveness_flex') {
-      if (data.pinchCount >= 1 && data.opennessScore >= 60) {
+      // Wait for user to pinch/flex AND return to a flat open inner palm so template matches open verification frames
+      if (data.pinchCount >= 1 && data.opennessScore >= 68 && data.qualityScore >= 58) {
         readyFramesRef.current += 1;
         if (readyFramesRef.current >= 3) {
           readyFramesRef.current = 0;
           captureCurrentStage(false);
         }
+      } else {
+        readyFramesRef.current = 0;
       }
     } else if (activeStage.id === 'angled_verify') {
-      if (data.opennessScore >= 62 && data.qualityScore >= 58) {
+      if (data.opennessScore >= 68 && data.qualityScore >= 60) {
         readyFramesRef.current += 1;
         if (readyFramesRef.current >= 4) {
           readyFramesRef.current = 0;
           captureCurrentStage(false);
         }
+      } else {
+        readyFramesRef.current = 0;
       }
     }
   };
@@ -248,6 +262,10 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   const handleProceedToCamera = () => {
     if (!fullName.trim() || !phone.trim()) {
       toast.error('Tafadhali jaza Jina Kamili na Namba ya Simu kwanza.');
+      return;
+    }
+    if (isInvalidPlaceholderName(fullName)) {
+      toast.error('Tafadhali andika jina halisi la mteja (sio ujumbe wa mfumo).');
       return;
     }
     if (!/^\d{4,6}$/.test(pin.trim())) {
@@ -260,7 +278,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
     setCaptureError(null);
     readyFramesRef.current = 0;
     setStep('camera_capture');
-    speak('Weka kiganja chako wazi mbele ya kamera kwenye mwanga mzuri.');
+    speak('Weka upande wa ndani wa kiganja chako wazi mbele ya kamera kwenye mwanga mzuri.');
   };
 
   const finalizePalmEnrollment = async (templates: PalmTemplateEntry[], leadPhoto: string) => {
@@ -280,7 +298,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
     const existingMatch = matchPalmDescriptor(
       averagedDescriptor,
       existingCustomers.filter((c) => c.source !== 'demo' && c.hasPalmEnrolled),
-      0.34,
+      0.68,
       dominantHand === 'Any' ? undefined : dominantHand
     );
 
@@ -381,9 +399,10 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
       });
 
       if (!res.ok) {
+        const errMsg = 'message' in res ? res.message : 'Kiganja hakijasomeka wazi.';
         if (manualTrigger) {
-          setCaptureError(res.message);
-          toast.warning(res.message);
+          setCaptureError(errMsg);
+          toast.warning(errMsg);
         }
         return;
       }
@@ -617,12 +636,14 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
                   <div className="absolute bottom-2.5 inset-x-3 z-20 pointer-events-none flex justify-center">
                     <span
                       className={`text-[10px] font-mono px-3 py-1 rounded-full border ${
-                        isPalmReady && liveQualityOk
+                        isPalmReady && !livePalmFacing
+                          ? 'bg-rose-950/95 text-rose-200 border-rose-500/60'
+                          : isPalmReady && liveQualityOk
                           ? 'bg-emerald-950/90 text-emerald-300 border-emerald-400/40'
                           : 'bg-black/85 text-amber-300 border-amber-500/40'
                       }`}
                     >
-                      {isPalmReady ? liveQualityHint : 'Weka kiganja wazi ndani ya fremu'}
+                      {isPalmReady ? liveQualityHint : 'Weka ndani ya kiganja wazi ndani ya fremu'}
                     </span>
                   </div>
                 </div>

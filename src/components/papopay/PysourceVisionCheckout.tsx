@@ -189,14 +189,17 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
     brightness: 85,
     distanceCm: 38,
     sharpness: 70,
-    palmSpread: 0,
-    pinchDistance: 0,
-    isOpenPalm: false,
+    opennessScore: 0,
+    isPalmOpen: false,
+    isPalmFacing: false,
+    palmFacingScore: 0,
+    isPinching: false,
     pinchCount: 0,
     livenessObserved: false,
     qualityOk: false,
     qualityScore: 0,
-    qualityHint: 'Onyesha kiganja wazi mbele ya kamera',
+    qualityHint: 'Onyesha ndani ya kiganja wazi mbele ya kamera',
+    landmarks: null,
     usingRealLandmarks: false
   });
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
@@ -379,9 +382,10 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
     setPalmVerifyStatus('scanning');
 
     try {
-      const res = await identifyCustomerByPalm(palmVideoRef.current, palmCandidates, {
+      const strictPool = palmCandidates.filter((c) => c.hasPalmEnrolled === true && c.source !== 'demo');
+      const res = await identifyCustomerByPalm(palmVideoRef.current, strictPool, {
         mirrored: true,
-        maxDistance: 0.34,
+        maxDistance: 0.70,
         enforceQuality: true,
         requireLiveness: false,
         livenessSignals: {
@@ -390,8 +394,8 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
         }
       });
 
-      if (res.status === 'no_palm' || res.status === 'low_quality') {
-        toast.warning(res.message || 'Onyesha kiganja chako wazi mbele ya kamera.');
+      if (res.status === 'no_hand' || res.status === 'low_quality') {
+        toast.warning(res.message || 'Onyesha ndani ya kiganja chako wazi mbele ya kamera.');
         return;
       }
 
@@ -411,6 +415,7 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
           typeLabel: `Smart Kaunta: Vitu ${activeItems.length} (YOLO Checkout)`,
           amount: grandTotal,
           commission: 0,
+          biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
           wakalaId: 'TZ-DAR-SMART-CHECKOUT-09',
           wakalaName: 'PapoPay Smart Kaunta (YOLO)',
           securityMethod: 'YOLO Vision Palm Pay',

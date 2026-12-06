@@ -22,7 +22,8 @@ import {
   identifyCustomerFromCamera,
   identifyCustomerByPalm,
   recordWakalaFaceTransaction,
-  RegisteredFaceCustomer
+  RegisteredFaceCustomer,
+  BiometricEnrollmentMeta
 } from '../../lib/faceRegistry';
 import { toast } from 'sonner';
 
@@ -75,7 +76,8 @@ interface SimulatedCustomer {
   palmDescriptor?: number[];
   palmTemplates?: PalmTemplateEntry[];
   palmPhotoUrl?: string;
-  palmHandedness?: 'Left' | 'Right';
+  palmHandedness?: 'Left' | 'Right' | 'Any';
+  biometricProfile?: BiometricEnrollmentMeta;
   avatar: string;
   isRegistered: boolean;
   matchConfidence?: number;
@@ -216,14 +218,17 @@ export default function MerchantPOSDashboard() {
     brightness: 85,
     distanceCm: 38,
     sharpness: 70,
-    palmSpread: 0,
-    pinchDistance: 0,
-    isOpenPalm: false,
+    opennessScore: 0,
+    isPalmOpen: false,
+    isPalmFacing: false,
+    palmFacingScore: 0,
+    isPinching: false,
     pinchCount: 0,
     livenessObserved: false,
     qualityOk: false,
     qualityScore: 0,
-    qualityHint: 'Onyesha kiganja wazi mbele ya kamera',
+    qualityHint: 'Onyesha ndani ya kiganja wazi mbele ya kamera',
+    landmarks: null,
     usingRealLandmarks: false
   });
 
@@ -294,6 +299,7 @@ export default function MerchantPOSDashboard() {
           palmTemplates: c.palmTemplates,
           palmPhotoUrl: c.palmPhotoUrl,
           palmHandedness: c.palmHandedness,
+          biometricProfile: c.biometricProfile,
           avatar: c.photoUrl || c.palmPhotoUrl || POS_CLIENTS_DB[0].avatar,
           isRegistered: c.isRegistered,
           source: c.source || 'firestore'
@@ -404,7 +410,7 @@ export default function MerchantPOSDashboard() {
 
         if (biometricMode === 'palm') {
           const palmPool: RegisteredFaceCustomer[] = customers
-            .filter((c) => c.hasPalmEnrolled && c.source !== 'demo')
+            .filter((c) => c.hasPalmEnrolled === true && c.source !== 'demo')
             .map((c) => ({
               id: c.id,
               uid: c.uid,
@@ -418,6 +424,7 @@ export default function MerchantPOSDashboard() {
               palmTemplates: c.palmTemplates,
               palmPhotoUrl: c.palmPhotoUrl,
               palmHandedness: c.palmHandedness,
+              biometricProfile: c.biometricProfile,
               photoUrl: c.palmPhotoUrl || c.avatar,
               isRegistered: Boolean(c.isRegistered),
               source: c.source
@@ -425,7 +432,7 @@ export default function MerchantPOSDashboard() {
 
           const res = await identifyCustomerByPalm(videoRef.current, palmPool, {
             mirrored: true,
-            maxDistance: 0.34,
+            maxDistance: 0.70,
             enforceQuality: true,
             requireLiveness: requireSmileOrBlink,
             livenessSignals: {
@@ -434,8 +441,8 @@ export default function MerchantPOSDashboard() {
             }
           });
 
-          if (res.status === 'no_palm' || res.status === 'low_quality') {
-            toast.warning(res.message || 'Hakuna kiganja kilichoonekana wazi mbele ya kamera.');
+          if (res.status === 'no_hand' || res.status === 'low_quality') {
+            toast.warning(res.message || 'Onyesha ndani ya kiganja wazi mbele ya kamera.');
             setVerificationPhase('idle');
             setIsVerifying(false);
             return;
@@ -472,7 +479,8 @@ export default function MerchantPOSDashboard() {
             palmTemplates: res.customer.palmTemplates,
             palmPhotoUrl: res.customer.palmPhotoUrl,
             palmHandedness: res.customer.palmHandedness,
-            avatar: res.customer.palmPhotoUrl || res.customer.photoUrl,
+            biometricProfile: res.customer.biometricProfile,
+            avatar: res.customer.palmPhotoUrl || res.probePhotoUrl || res.customer.photoUrl,
             isRegistered: true,
             matchConfidence: res.match?.confidencePct || 96.5,
             source: res.customer.source
@@ -824,6 +832,7 @@ export default function MerchantPOSDashboard() {
                   type="button"
                   onClick={() => {
                     setBiometricMode('face');
+                    setSelectedCustomer(null);
                     setVerificationPhase('idle');
                     triggerHapticTap();
                   }}
@@ -840,6 +849,7 @@ export default function MerchantPOSDashboard() {
                   type="button"
                   onClick={() => {
                     setBiometricMode('palm');
+                    setSelectedCustomer(null);
                     setVerificationPhase('idle');
                     triggerHapticTap();
                   }}
@@ -1415,6 +1425,7 @@ export default function MerchantPOSDashboard() {
             palmTemplates: c?.palmTemplates || regData.palmTemplates,
             palmPhotoUrl: c?.palmPhotoUrl || regData.palmPhotoUrl,
             palmHandedness: c?.palmHandedness || regData.palmHandedness,
+            biometricProfile: c?.biometricProfile,
             avatar: c?.palmPhotoUrl || c?.photoUrl || regData.palmPhotoUrl || POS_CLIENTS_DB[0].avatar,
             isRegistered: true,
             matchConfidence: 99.4,

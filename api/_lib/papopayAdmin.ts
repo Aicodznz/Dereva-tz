@@ -95,7 +95,7 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
     dbAdmin.collection('payments').limit(150).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('orders').limit(120).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('admin_audit_logs').limit(100).get().catch(() => ({ docs: [] })),
-    listWakalaFaceCustomers(dbAdmin, { includeAdminBalance: true }).catch(() => []),
+    listWakalaFaceCustomers(dbAdmin).catch(() => []),
   ]);
 
   const wallets: any[] = [];
@@ -109,11 +109,11 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
       walletId: `PP${String(fc.normalizedPhone || key).slice(-7)}`,
       displayName: fc.name,
       phone: fc.phone || fc.normalizedPhone || '',
-      walletBalance: Number(fc.adminOnlyWalletBalance || 0),
+      walletBalance: 0,
       faceEmbeddingId: fc.faceEmbeddingId || 'NOT_ENROLLED',
       hasFaceEnrolled: Boolean(fc.isRegistered),
-      hasDescriptor: Array.isArray(fc.faceDescriptor) && fc.faceDescriptor.length === 128,
-      templateCount: Array.isArray(fc.faceTemplates) ? fc.faceTemplates.length : 0,
+      hasDescriptor: Boolean(fc.hasFaceEnrolled),
+      templateCount: Number(fc.faceTemplateCount || 0),
       dailyLimit: Number(fc.dailyLimit || settings.facePayDefaultDailyLimit || 500000),
       photoUrl: fc.photoUrl || null,
       enrolledAt: fc.enrolledAt || null,
@@ -974,10 +974,11 @@ export async function adminManagePaymentLink(
     }
     const record = await createEnhancedPaymentLink(dbAdmin, {
       title: title.slice(0, 80),
-      amountTZS: amount,
-      customerPhone: params.customerPhone ? String(params.customerPhone).trim() : undefined,
-      customerName: params.customerName ? String(params.customerName).trim().slice(0, 60) : undefined,
-      expiresHours: Number(params.expiresHours || 48),
+      amount,
+      merchantName: params.customerName ? String(params.customerName).trim().slice(0, 60) : 'PapoPay Admin',
+      merchantPhone: params.customerPhone ? String(params.customerPhone).trim() : undefined,
+      purpose: 'admin_payment_link',
+      expiresInHours: Number(params.expiresHours || 48),
     });
 
     await writeAuditLog(dbAdmin, {

@@ -30,6 +30,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { VendorProfile, Product, Order, AiSalesInsightReport } from '../types';
+import { getAuthHeaders } from '../lib/authHeaders';
 
 interface AiSalesInsightsModalProps {
   isOpen: boolean;
@@ -213,7 +214,7 @@ export const AiSalesInsightsModal: React.FC<AiSalesInsightsModalProps> = ({
     try {
       const res = await fetch('/api/ai/sales-insights', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           vendorName: vendor?.businessName,
           category: isBus ? 'bus_ticket' : isHotel ? 'hotel' : isPharmacy ? 'pharmacy' : isSalon ? 'salon' : isGrocery ? 'grocery' : (vendor?.category || 'restaurant'),

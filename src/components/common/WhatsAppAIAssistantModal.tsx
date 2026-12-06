@@ -14,6 +14,7 @@ import {
   formatPhoneForWhatsApp,
 } from '../../utils/whatsappHelper';
 import { WhatsAppInteractiveMessageView } from './WhatsAppInteractiveSheet';
+import { getAuthHeaders } from '../../lib/authHeaders';
 
 interface WhatsAppAIAssistantModalProps {
   isOpen: boolean;
@@ -115,7 +116,7 @@ Bonyeza vitufe hapo chini au andika unachohitaji!`,
     try {
       const res = await fetch('/api/meta/simulate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           senderId: 'user-demo-' + (customerPhone || 'guest').replace(/\D/g, ''),
           message: rawCmd,
@@ -196,7 +197,7 @@ Bonyeza vitufe hapo chini au andika unachohitaji!`,
 
       const res = await fetch('/api/meta/simulate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           senderId: 'user-demo-' + (customerPhone || 'guest').replace(/\D/g, ''),
           channel: 'whatsapp',

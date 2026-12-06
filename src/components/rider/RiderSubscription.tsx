@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowLeft, Sparkles, Check, Flame, CreditCard, Clock, CheckCircle } from 'lucide-react';
 import { useAuth } from '../../AuthContext';
+import { getAuthHeaders } from '../../lib/authHeaders';
+import { initiatePayment } from '../../services/paymentService';
 import { toast } from 'sonner';
 
 interface SubscriptionPlan {
@@ -42,7 +44,7 @@ const subscriptionPlans: SubscriptionPlan[] = [
   {
     id: 'monthly',
     name: 'Kifurushi cha Mwezi',
-    price: '30,000 TZS',
+    price: '32,000 TZS',
     duration: 'Siku 30',
     popular: false,
     features: ['Kupokea safari bila ukomo', 'Ada ya mtandao 0%', 'Usaidizi wa haraka wa wateja', 'Kipaumbele cha ziada cha kupokea safari', 'Ofa maalum za bima ya afya'],
@@ -53,7 +55,7 @@ const subscriptionPlans: SubscriptionPlan[] = [
 ];
 
 export default function RiderSubscription({ onBack }: { onBack: () => void }) {
-  const { profile, updateProfileData } = useAuth();
+  const { profile } = useAuth();
   const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'mpesa' | 'tigopesa' | 'airtelmoney'>('mpesa');
   const [phoneNumber, setPhoneNumber] = useState(profile?.phone || '0712345678');
@@ -66,35 +68,56 @@ export default function RiderSubscription({ onBack }: { onBack: () => void }) {
   };
 
   const handlePay = async () => {
+    const cleanPhone = phoneNumber.trim();
+    if (!cleanPhone) {
+      toast.error('Tafadhali weka namba ya simu ya malipo.');
+      return;
+    }
     setLoading(true);
-    // Simulate payment processing
-    setTimeout(async () => {
-      try {
-        const expiresAt = new Date();
-        if (selectedPlan?.id === 'daily') expiresAt.setDate(expiresAt.getDate() + 1);
-        else if (selectedPlan?.id === 'weekly') expiresAt.setDate(expiresAt.getDate() + 7);
-        else if (selectedPlan?.id === 'monthly') expiresAt.setDate(expiresAt.getDate() + 30);
-
-        await updateProfileData({
-          subscription: {
-            planId: selectedPlan?.id || 'weekly',
-            planName: selectedPlan?.name || 'Kifurushi cha Wiki',
-            expiresAt: expiresAt.toISOString(),
-            status: 'active'
-          }
-        });
-        setStep('success');
-        toast.success('Malipo yamekamilika kwa ufanisi!', {
-          description: `Kifurushi chako cha ${selectedPlan?.name} kimeanzishwa.`,
-          duration: 3000,
-        });
-      } catch (err) {
-        console.error(err);
-        toast.error('Imeshindwa kukamilisha usajili.');
-      } finally {
-        setLoading(false);
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/papopass', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          planType: selectedPlan?.id === 'daily' ? 'daily' : selectedPlan?.id === 'monthly' ? 'monthly' : 'weekly',
+          paymentMethod: 'mobile_money',
+          phoneNumber: cleanPhone,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Imeshindwa kuanzisha malipo ya kifurushi.');
+        return;
       }
-    }, 2500);
+
+      if (json.requiresPush && json.orderId) {
+        const pushRes = await initiatePayment({
+          order_id: json.orderId,
+          amount: Number(json.amount || 10000),
+          buyer_phone: cleanPhone,
+          fee_payer: 'CUSTOMER',
+        });
+        if (!pushRes?.success) {
+          toast.error(pushRes?.message || 'Imeshindwa kutuma ombi la malipo kwenye simu.');
+          return;
+        }
+        toast.info('Ombi la malipo limetumwa kwenye simu yako. Thibitisha na PIN ya simu yako kukamilisha.');
+        setStep('success');
+        return;
+      }
+
+      setStep('success');
+      toast.success('Malipo yamekamilika kwa ufanisi!', {
+        description: `Kifurushi chako cha ${selectedPlan?.name} kimeanzishwa.`,
+        duration: 3000,
+      });
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || 'Imeshindwa kukamilisha usajili.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const currentPlan = profile?.subscription || {

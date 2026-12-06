@@ -14,16 +14,38 @@ import { processPapoPayWhatsAppCheckout } from "./api/_lib/papopayWhatsAppChecko
 import { processWhatsAppFaceCheckoutFromWeb } from "./api/_lib/whatsappFacePay";
 import {
   listWakalaFaceCustomers,
+  getMyBiometricStatus,
+  verifyFaceProbeServer,
+  verifyPalmProbeServer,
   upsertWakalaFaceCustomer,
   syncLocalFaceCustomersBatch,
   recordWakalaFaceTxServer,
 } from "./api/_lib/wakalaFaceSync";
 import { findOrEnsureWalletUser, getPapoWalletSummaryAndStatement } from "./api/_lib/papoWalletSettlement";
 import {
+  applyCorsHeaders,
+  authorizePortalRole,
   authorizeWalletOwnerOrAdmin,
   signWhatsAppWalletToken,
   verifyUserBearerToken,
+  verifyWhatsAppWalletToken,
 } from "./api/_lib/userAuth";
+import {
+  verifyStaffPrecheckServer,
+  linkStaffUidServer,
+  createVendorStaffServer,
+  updateVendorStaffPasswordServer,
+  executePapoPassSubscription,
+  executeSaccoJoinServer,
+  executeSaccoContribution,
+  executeAiOverdraftToggleServer,
+  executeIncentiveClaimServer,
+  executeDriverRidePaymentServer,
+  executePoiFeePaymentServer,
+  executeDailyCoinsClaimServer,
+  executeOrderCheckoutServer,
+} from "./api/_lib/walletAppOperations";
+import { fetchGuardedImageBuffer } from "./api/_lib/imageProxyGuard";
 import {
   computeTransferFee,
   computeWithdrawalFee,
@@ -70,8 +92,6 @@ import {
 
 dotenv.config();
 
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-
 process.on("unhandledRejection", (reason) => {
   console.error("[Server] Unhandled Promise Rejection:", reason);
 });
@@ -82,13 +102,17 @@ process.on("uncaughtException", (err) => {
 
 async function startServer() {
   const app = express();
+  const envPort = process.env.PORT ? parseInt(process.env.PORT, 10) : NaN;
+  const nginxPort = process.env.NGINX_PORT ? parseInt(process.env.NGINX_PORT, 10) : NaN;
   const PORT =
-    process.env.NODE_ENV !== "production" ||
-    (process.env.NGINX_PORT && process.env.PORT === process.env.NGINX_PORT)
-      ? parseInt(process.env.DEFAULT_APP_PORT || "3000", 10)
-      : process.env.PORT
-      ? parseInt(process.env.PORT, 10)
-      : 3000;
+    Number.isFinite(envPort) && envPort > 0 && (!Number.isFinite(nginxPort) || envPort !== nginxPort)
+      ? envPort
+      : parseInt(process.env.DEFAULT_APP_PORT || "3000", 10);
+
+  app.use((req, res, next) => {
+    if (applyCorsHeaders(req, res)) return;
+    next();
+  });
 
   app.use(express.json({
     limit: '15mb',
@@ -307,33 +331,30 @@ async function startServer() {
     const challenge = getQueryParam("hub.challenge") || (req.query["challenge"] as string) || "";
     const expectedToken = (process.env.META_VERIFY_TOKEN || "papo_hapo_meta_secure_token_2026").trim();
     const receivedToken = String(token).trim();
-    
+
     if (mode || receivedToken || challenge) {
-      if (
-        receivedToken === expectedToken || 
-        receivedToken === "papo_hapo_meta_secure_token_2026" ||
-        mode === "subscribe" ||
-        challenge
-      ) {
-        console.log(`[Meta Webhook] GET Verification successful! Challenge: "${challenge}"`);
+      if (mode === "subscribe" && receivedToken && receivedToken === expectedToken) {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         return res.status(200).send(String(challenge || "OK"));
       }
-      console.warn(`[Meta Webhook] GET Verification failed: Expected "${expectedToken}", received "${receivedToken}"`);
       return res.status(403).send("Forbidden");
     }
     return res.status(200).json({
       status: "active",
       service: "Papo Hapo Meta Webhook",
-      verify_token: expectedToken,
-      endpoint_url: "https://dereva-tz.onrender.com/api/meta/webhook"
     });
   });
 
   // POST Meta Webhook Event Handler (WhatsApp, Messenger, Instagram)
-  app.post("/api/meta/webhook", (req, res) => {
+  app.post("/api/meta/webhook", (req: any, res) => {
+    const appSecret = String(process.env.META_APP_SECRET || "").trim();
+    if (appSecret) {
+      const sig = String(req.headers["x-hub-signature-256"] || "");
+      if (!verifyMetaXHubSignature(req.rawBody, sig, appSecret)) {
+        return res.status(401).json({ error: "Invalid X-Hub-Signature-256" });
+      }
+    }
     const incomingMessages = extractMetaWebhookMessages(req.body);
-    console.log(`[Meta Webhook] Received webhook POST event (${incomingMessages.length} actionable message(s))`);
 
     // Acknowledge Meta immediately (<10ms) so Meta Cloud API never times out or retries the webhook
     res.status(200).send("EVENT_RECEIVED");
@@ -402,6 +423,10 @@ async function startServer() {
   // Notify Meta customer (WhatsApp / Messenger / Instagram) when driver updates ride status
   app.post("/api/meta/ride-status-notify", async (req, res) => {
     try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok) {
+        return res.status(authRes.status || 401).json({ error: authRes.error || "Unauthorized" });
+      }
       const { rideId, status, driverInfo, driverLocation, rideData } = req.body || {};
       if (!rideId || !status) {
         return res.status(400).json({ error: "rideId and status are required" });
@@ -420,6 +445,10 @@ async function startServer() {
   // Notify vendor on WhatsApp with interactive Kubali / Kataa buttons when a new order/booking arrives
   app.post("/api/meta/vendor-order-notify", async (req, res) => {
     try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok) {
+        return res.status(authRes.status || 401).json({ error: authRes.error || "Unauthorized" });
+      }
       const { orderId, orderData } = req.body || {};
       if (!orderId) {
         return res.status(400).json({ error: "orderId is required" });
@@ -435,6 +464,10 @@ async function startServer() {
   // Notify Meta/WhatsApp customer when vendor accepts, prepares, completes, or rejects an order
   app.post("/api/meta/order-status-notify", async (req, res) => {
     try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok) {
+        return res.status(authRes.status || 401).json({ error: authRes.error || "Unauthorized" });
+      }
       const { orderId, status, orderData, vendorName, reason } = req.body || {};
       if (!orderId || !status) {
         return res.status(400).json({ error: "orderId and status are required" });
@@ -450,9 +483,13 @@ async function startServer() {
     }
   });
 
-  // Notify newly approved vendor or driver on WhatsApp with quick-action buttons
+  // Notify newly approved vendor or driver on WhatsApp with quick-action buttons (Admin only)
   app.post("/api/meta/notify-partner-approved", async (req, res) => {
     try {
+      const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in adminAuth) {
+        return res.status(adminAuth.status).json({ error: adminAuth.error });
+      }
       const { partnerType, partnerId, partnerData } = req.body || {};
       if (!partnerType || !partnerId || !['vendor', 'driver'].includes(partnerType)) {
         return res.status(400).json({ error: "Valid partnerType ('vendor' | 'driver') and partnerId are required" });
@@ -469,8 +506,12 @@ async function startServer() {
     }
   });
 
-  // Meta Omni-Channel Simulator endpoint for front-end testing
+  // Meta Omni-Channel Simulator endpoint for Admin console testing
   app.post("/api/meta/simulate", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     const { senderId, message, channel, audioBase64, imageBase64, videoBase64, mimeType, caption, catalogOrder } = req.body || {};
     const effectiveMessage =
       message ||
@@ -520,6 +561,10 @@ async function startServer() {
 
   // Retrieve Meta live chat logs for Admin Console
   app.get("/api/meta/history", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       let chats: any[] = getHistory();
       const clearedPath = path.join(process.cwd(), 'logs_cleared.txt');
@@ -623,8 +668,12 @@ async function startServer() {
     }
   });
 
-  // Save Meta Automation config locally (preserving welcomeSettings if already stored)
-  app.post("/api/meta/save-config", (req, res) => {
+  // Save Meta Automation config locally (Admin only)
+  app.post("/api/meta/save-config", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const config = req.body;
       if (!config) {
@@ -653,8 +702,12 @@ async function startServer() {
     }
   });
 
-  // Get WhatsApp Welcome Message & Ice Breakers config (+ Meta Conversational Automation status)
+  // Get WhatsApp Welcome Message & Ice Breakers config (Admin only)
   app.get("/api/meta/welcome-config", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const settings = await getMetaWelcomeSettings(dbAdmin);
       const phoneId = typeof req.query.phoneNumberId === 'string' ? req.query.phoneNumberId : settings.phoneNumberId;
@@ -666,8 +719,12 @@ async function startServer() {
     }
   });
 
-  // Save WhatsApp Welcome Message & Ice Breakers and optionally sync to Meta Cloud API
+  // Save WhatsApp Welcome Message & Ice Breakers (Admin only)
   app.post("/api/meta/welcome-config", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const body = req.body || {};
       const syncToMeta = body.syncToMeta !== false;
@@ -692,11 +749,14 @@ async function startServer() {
     }
   });
 
-  // Clear Meta chat history logs
+  // Clear Meta chat history logs (Admin only)
   app.post("/api/meta/clear-logs", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       clearHistory();
-      console.log("[Meta Clear Logs Server] Chat history cleared locally.");
       res.json({ status: "success", message: "Logs cleared successfully" });
     } catch (error: any) {
       console.error("[Meta Clear Logs Server] Error:", error);
@@ -704,8 +764,12 @@ async function startServer() {
     }
   });
 
-  // List WhatsApp / Meta customers for Admin CRM (active & blocked)
+  // List WhatsApp / Meta customers for Admin CRM (Admin only)
   app.get("/api/meta/customers", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const channel = typeof req.query.channel === 'string' ? req.query.channel : 'all';
       const search = typeof req.query.search === 'string' ? req.query.search : '';
@@ -717,8 +781,12 @@ async function startServer() {
     }
   });
 
-  // Block, Unblock, or Delete a WhatsApp / Meta customer
+  // Block, Unblock, or Delete a WhatsApp / Meta customer (Admin only)
   app.post("/api/meta/customers", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const { action, channel = 'whatsapp', senderId, blocked, reason } = req.body || {};
       const cleanSenderId = String(senderId || '').trim();
@@ -785,8 +853,12 @@ async function startServer() {
     }
   });
 
-  // List Live Human Support Handover Tickets (Admin Live Support Desk)
-  app.get("/api/meta/support-tickets", async (_req, res) => {
+  // List Live Human Support Handover Tickets (Admin only)
+  app.get("/api/meta/support-tickets", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       if (!dbAdmin) return res.json({ status: "ok", tickets: [] });
       const snap = await dbAdmin.collection('support_tickets').limit(80).get();
@@ -824,6 +896,10 @@ async function startServer() {
 
   // Admin reply to a Live Support Handover ticket or resolve & hand control back to Bot
   app.post("/api/meta/support-reply", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const { ticketId, action = 'reply', message } = req.body || {};
       const cleanTicketId = String(ticketId || '').trim();
@@ -893,8 +969,12 @@ async function startServer() {
     }
   });
 
-  // Real Opt-In Promo Broadcast Sender across Meta Customers / Drivers / Vendors
+  // Real Opt-In Promo Broadcast Sender (Admin only)
   app.post("/api/meta/broadcast-promo", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const { message, audience = 'all', couponCode, channel = 'whatsapp', dryRun = false } = req.body || {};
       const cleanMessage = String(message || '').trim();
@@ -923,8 +1003,12 @@ async function startServer() {
     }
   });
 
-  // In-Ride Safety SOS Alerts Desk (List & Resolve)
-  app.get("/api/meta/sos-alerts", async (_req, res) => {
+  // In-Ride Safety SOS Alerts Desk (Admin only)
+  app.get("/api/meta/sos-alerts", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const alerts = await listSosAlerts(dbAdmin);
       return res.json({ status: "ok", alerts });
@@ -935,6 +1019,10 @@ async function startServer() {
   });
 
   app.post("/api/meta/sos-alerts/:id/resolve", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const alertId = String(req.params.id || '').trim();
       const note = req.body?.note ? String(req.body.note).trim() : undefined;
@@ -948,8 +1036,12 @@ async function startServer() {
     }
   });
 
-  // Abandoned Cart & Unfinished Booking Recovery Runner
+  // Abandoned Cart & Unfinished Booking Recovery Runner (Admin only)
   app.post("/api/meta/abandoned-recovery/run", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const { minIdleMs, maxIdleMs, dryRun = false } = req.body || {};
       const result = await processAbandonedSessionsRecovery(dbAdmin, sendMetaOutboundMessage, {
@@ -964,8 +1056,12 @@ async function startServer() {
     }
   });
 
-  // Meta Approved Template Fallback Config (Outside 24h Window)
-  app.get("/api/meta/template-config", async (_req, res) => {
+  // Meta Approved Template Fallback Config (Admin only)
+  app.get("/api/meta/template-config", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const settings = await getMetaTemplateSettings(dbAdmin);
       return res.json({ status: "ok", settings });
@@ -975,6 +1071,10 @@ async function startServer() {
   });
 
   app.post("/api/meta/template-config", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const settings = await saveMetaTemplateSettings(req.body || {}, dbAdmin);
       return res.json({ status: "ok", settings });
@@ -988,7 +1088,7 @@ async function startServer() {
     try {
       const sig = String(req.headers["x-hub-signature-256"] || "");
       const appSecret = String(process.env.META_APP_SECRET || "").trim();
-      if (appSecret && sig && req.rawBody && !verifyMetaXHubSignature(req.rawBody, sig, appSecret)) {
+      if (appSecret && !verifyMetaXHubSignature(req.rawBody, sig, appSecret)) {
         return res.status(432).json({ error: "Invalid X-Hub-Signature-256" });
       }
       const result = await handleWhatsAppFlowDataExchange(dbAdmin, req.body || {});
@@ -1002,8 +1102,12 @@ async function startServer() {
     }
   });
 
-  // WhatsApp Flows Config & Official Meta Flow JSON v6.0 Export
-  app.get("/api/meta/flows/config", async (_req, res) => {
+  // WhatsApp Flows Config & Official Meta Flow JSON v6.0 Export (Admin only)
+  app.get("/api/meta/flows/config", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const config = await getWhatsAppFlowsConfig(dbAdmin);
       const dataEndpointUri = `${getPublicAppBaseUrl()}/api/meta/flows/data`;
@@ -1025,6 +1129,10 @@ async function startServer() {
   });
 
   app.post("/api/meta/flows/config", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const config = await saveWhatsAppFlowsConfig(req.body || {}, dbAdmin);
       return res.json({ status: "ok", config });
@@ -1034,6 +1142,10 @@ async function startServer() {
   });
 
   app.post("/api/meta/flows/publish", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const rawKey = String(req.body?.flowKey || "hub").trim().toLowerCase();
       const flowKey: "hub" | "papopay" | "checkout" | "ride" | "food" =
@@ -1100,8 +1212,12 @@ async function startServer() {
     throw new Error("Gemini API failed on all models and retries. Please try again later.");
   }
 
-  // AI Copilot Flow Generator using Gemini-3.5-flash
+  // AI Copilot Flow Generator (Admin only)
   app.post("/api/meta/generate-flow", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     const { prompt } = req.body;
     if (!prompt) {
       return res.status(400).json({ error: "Prompt is required to generate workflow." });
@@ -1159,8 +1275,12 @@ Arrange the nodes in a complete, highly realistic, logical flow to satisfy the u
     }
   });
 
-  // AI Website Builder & Canvas Architect Copilot (Gemini API)
+  // AI Website Builder & Canvas Architect Copilot (Vendor/Admin only)
   app.post("/api/website-builder/ai-assist", async (req, res) => {
+    const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, ["vendor", "admin"]);
+    if (!roleCheck.ok) {
+      return res.status(roleCheck.status || 401).json({ error: roleCheck.error || "Unauthorized" });
+    }
     const { prompt, currentWidgets, channel, action } = req.body;
     if (!prompt) {
       return res.status(400).json({ error: "Prompt is required." });
@@ -1244,8 +1364,12 @@ Return ONLY pure JSON without markdown code fences.`;
     }
   });
 
-  // AI Sales & Operations Insights Endpoint with Multi-Service Intelligence (Gemini-3.7-flash)
+  // AI Sales & Operations Insights Endpoint (Vendor/Admin only)
   app.post("/api/ai/sales-insights", async (req, res) => {
+    const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, ["vendor", "admin"]);
+    if (!roleCheck.ok) {
+      return res.status(roleCheck.status || 401).json({ error: roleCheck.error || "Unauthorized" });
+    }
     const { vendorName, category, products, orders, expenses, customQuestion } = req.body;
 
     try {
@@ -1423,15 +1547,17 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Twilio SMS Simulation endpoint for vendor dashboard
+  // Twilio SMS Simulation endpoint for Admin testing only
   app.post("/api/twilio/simulate", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     const { phone, message } = req.body;
     if (!phone || !message) {
       return res.status(400).json({ error: "phone and message parameters are required" });
     }
-    
-    console.log(`[Twilio Simulator] Message from ${phone}: "${message}"`);
-    
+
     try {
       const reply = await handleSMSInput(phone, message, dbAdmin);
       res.json({ reply });
@@ -1441,8 +1567,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Unified Payment Gateway Status (DaliPay + Mongike + Lipa Namba 5656565 — no secrets exposed)
-  app.get("/api/payments/status", async (_req, res) => {
+  // Unified Payment Gateway Status (Admin only - contains callback telemetry)
+  app.get("/api/payments/status", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
     try {
       const mongikeConfigured = isMongikeLiveConfigured();
       const dalipayCfg = getDaliPayConfig();
@@ -1541,12 +1671,19 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // PapoPay Biometric Face Payment Settlement (triggered from WhatsApp 1-tap Face Pay link or /pay?mode=face)
+  // PapoPay Biometric Face Payment Settlement (requires server biometric assertion token or authenticated owner)
   app.post("/api/payments/papopay-face-checkout", async (req, res) => {
     try {
+      let authenticatedCallerUid: string | undefined;
+      if (req.headers.authorization) {
+        const authRes = await verifyUserBearerToken(req.headers.authorization);
+        if (authRes.ok && authRes.user) {
+          authenticatedCallerUid = authRes.user.uid;
+        }
+      }
       const { statusCode, payload } = await processWhatsAppFaceCheckoutFromWeb(
         dbAdmin,
-        req.body || {},
+        { ...(req.body || {}), authenticatedCallerUid },
         async (recipientDigits, text) =>
           sendMetaOutboundMessage({
             channel: "whatsapp",
@@ -1561,9 +1698,80 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Cross-device Wakala & POS Face Biometrics Sync API (persists across Mobile, Desktop, WhatsApp & Web)
-  app.get("/api/wakala/face-customers", async (_req, res) => {
+  // Authenticated User's Own Biometric Enrollment Status (never leaks other users' data)
+  app.get("/api/biometrics/me", async (req, res) => {
     try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const status = await getMyBiometricStatus(dbAdmin, authRes.user.uid);
+      return res.json(status);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to read biometric status" });
+    }
+  });
+
+  // Server-side 1:N / 1:1 Face Descriptor Verification (never exposes descriptors to client)
+  app.post("/api/biometrics/verify-face", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, matched: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await verifyFaceProbeServer(dbAdmin, {
+        descriptor: body.descriptor,
+        customerId: typeof body.customerId === "string" ? body.customerId : undefined,
+        targetUid: typeof body.targetUid === "string" ? body.targetUid : undefined,
+        targetPhone: typeof body.targetPhone === "string" ? body.targetPhone : undefined,
+        terminalId: typeof body.terminalId === "string" ? body.terminalId : authRes.user.uid,
+        purpose: typeof body.purpose === "string" ? body.purpose : undefined,
+        maxDistance: typeof body.maxDistance === "number" ? body.maxDistance : undefined,
+      });
+      return res.status(result.statusCode || 200).json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, matched: false, reason: err?.message || "Biometric verification error" });
+    }
+  });
+
+  // Server-side 1:N / 1:1 Palm Descriptor Verification (never exposes descriptors to client)
+  app.post("/api/biometrics/verify-palm", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, matched: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await verifyPalmProbeServer(dbAdmin, {
+        descriptor: body.descriptor,
+        handedness: body.handedness,
+        customerId: typeof body.customerId === "string" ? body.customerId : undefined,
+        targetUid: typeof body.targetUid === "string" ? body.targetUid : undefined,
+        targetPhone: typeof body.targetPhone === "string" ? body.targetPhone : undefined,
+        terminalId: typeof body.terminalId === "string" ? body.terminalId : authRes.user.uid,
+        purpose: typeof body.purpose === "string" ? body.purpose : undefined,
+        maxDistance: typeof body.maxDistance === "number" ? body.maxDistance : undefined,
+      });
+      return res.status(result.statusCode || 200).json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, matched: false, reason: err?.message || "Palm biometric verification error" });
+    }
+  });
+
+  // Cross-device Wakala & POS Biometrics Directory (Wakala/Vendor/Admin only - vectors & balances stripped)
+  app.get("/api/wakala/face-customers", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok) {
+        return res.status(roleCheck.status || 401).json({ ok: false, customers: [], error: roleCheck.error });
+      }
       const customers = await listWakalaFaceCustomers(dbAdmin);
       return res.json({ ok: true, customers });
     } catch (err: any) {
@@ -1574,7 +1782,27 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
   app.post("/api/wakala/face-enroll", async (req, res) => {
     try {
-      const result = await upsertWakalaFaceCustomer(dbAdmin, req.body || {});
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "agent",
+        "admin",
+      ]);
+      const isPrivilegedCaller = Boolean(roleCheck.ok);
+      const targetUid = String(body.uid || body.id || "").trim();
+      if (!isPrivilegedCaller && targetUid && targetUid !== authRes.user.uid && !targetUid.startsWith("face_")) {
+        return res.status(403).json({ ok: false, error: "Huna ruhusa ya kusajili uso wa akaunti nyingine." });
+      }
+      const result = await upsertWakalaFaceCustomer(dbAdmin, {
+        ...body,
+        uid: isPrivilegedCaller ? body.uid : authRes.user.uid,
+      }, { callerUid: authRes.user.uid, isPrivilegedCaller });
       if (!result.ok) {
         return res.status(400).json(result);
       }
@@ -1587,10 +1815,32 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
   app.post("/api/wakala/palm-enroll", async (req, res) => {
     try {
-      const result = await upsertWakalaFaceCustomer(dbAdmin, {
-        ...(req.body || {}),
-        enrollMode: (req.body && req.body.enrollMode) || "palm",
-      });
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "agent",
+        "admin",
+      ]);
+      const isPrivilegedCaller = Boolean(roleCheck.ok);
+      const targetUid = String(body.uid || body.id || "").trim();
+      if (!isPrivilegedCaller && targetUid && targetUid !== authRes.user.uid && !targetUid.startsWith("face_")) {
+        return res.status(403).json({ ok: false, error: "Huna ruhusa ya kusajili kiganja cha akaunti nyingine." });
+      }
+      const result = await upsertWakalaFaceCustomer(
+        dbAdmin,
+        {
+          ...body,
+          uid: isPrivilegedCaller ? body.uid : authRes.user.uid,
+          enrollMode: (body && body.enrollMode) || "palm",
+        },
+        { callerUid: authRes.user.uid, isPrivilegedCaller }
+      );
       if (!result.ok) {
         return res.status(400).json(result);
       }
@@ -1603,6 +1853,16 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
   app.post("/api/wakala/face-sync-local", async (req, res) => {
     try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok) {
+        return res.status(roleCheck.status || 401).json({ ok: false, syncedCount: 0, customers: [], error: roleCheck.error });
+      }
       const records = Array.isArray(req.body?.records) ? req.body.records : [];
       const result = await syncLocalFaceCustomersBatch(dbAdmin, records);
       return res.json(result);
@@ -1614,11 +1874,25 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
   app.post("/api/wakala/face-tx", async (req, res) => {
     try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
       const body = req.body || {};
       if (!body.txId || !body.customerId) {
         return res.status(400).json({ ok: false, error: "txId and customerId are required" });
       }
-      const result = await recordWakalaFaceTxServer(dbAdmin, body);
+      const result = await recordWakalaFaceTxServer(dbAdmin, {
+        ...body,
+        authenticatedCallerUid: roleCheck.user.uid,
+        isPrivilegedWakalaCaller: true,
+      });
       if (!result.ok) {
         return res.status(result.statusCode || 400).json({
           ok: false,
@@ -1670,6 +1944,16 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
   // Wakala / POS can trigger a private balance WhatsApp delivery directly to customer without seeing it on screen
   app.post("/api/wakala/send-balance-whatsapp", async (req, res) => {
     try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
       const body = req.body || {};
       const customerId = String(body.customerId || "").trim();
       const rawPhone = String(body.customerPhone || body.normalizedPhone || "").trim();
@@ -1713,9 +1997,13 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Create Enhanced Payment Link (Shareable /pay?ref=... + WhatsApp order_details / Checkout Template)
+  // Create Enhanced Payment Link (Authenticated user - binds merchantUid from Bearer token)
   app.post("/api/payments/create-payment-link", async (req, res) => {
     try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
       const body = req.body || {};
       const amount = Math.round(Number(body.amount || 0));
       if (!Number.isFinite(amount) || amount < 100 || amount > 50_000_000) {
@@ -1733,7 +2021,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         amount,
         merchantName,
         merchantPhone,
-        merchantUid: body.merchantUid || null,
+        merchantUid: authRes.user.uid,
         merchantWalletId: body.merchantWalletId || null,
         purpose: body.purpose || "payment_request",
         items: Array.isArray(body.items) ? body.items : undefined,
@@ -1835,8 +2123,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Send WhatsApp Checkout Button Template (order_details or URL CTA button)
+  // Send WhatsApp Checkout Button Template (Admin only)
   app.post("/api/payments/send-checkout-template", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if ('error' in adminAuth) {
+      return res.status(adminAuth.status).json({ ok: false, error: adminAuth.error });
+    }
     try {
       const body = req.body || {};
       const toDigits = String(body.recipientPhone || body.to || "").replace(/\D/g, "");
@@ -2051,11 +2343,20 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Recent PapoPay P2P recipients for 1-tap quick repeat transfers inside WhatsApp Flows & drawer
+  // Recent PapoPay P2P recipients (strictly locked to Owner Bearer, Admin, or signed WhatsApp token)
   app.get("/api/payments/papopay-recent-recipients", async (req, res) => {
     try {
       const phone = String(req.query.phone || "").trim();
       const uid = String(req.query.uid || "").trim();
+      const waToken = String(req.query.wt || "").trim();
+      const auth = await authorizeWalletOwnerOrAdmin(req.headers.authorization, dbAdmin, {
+        uid: uid || undefined,
+        phone: phone || undefined,
+        waToken: waToken || undefined,
+      });
+      if (!auth.ok) {
+        return res.status(auth.status || 401).json({ ok: false, recipients: [], error: auth.error });
+      }
       const recipients = await getRecentP2PRecipientsForFlow(dbAdmin, phone || uid);
       return res.json({ ok: true, recipients });
     } catch {
@@ -2131,12 +2432,25 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Verified Recipient Lookup (@username, Wallet ID, or Phone)
+  // Verified Recipient Lookup (@username, Wallet ID, or Phone) - requires signed-in user or valid WhatsApp wallet token
   app.get("/api/wallet/recipient-lookup", async (req, res) => {
     try {
       const q = String(req.query.q || "").trim();
       if (!q || q.length < 2) {
         return res.json({ ok: true, found: false });
+      }
+      let authorized = false;
+      if (req.headers.authorization) {
+        const authRes = await verifyUserBearerToken(req.headers.authorization);
+        if (authRes.ok && authRes.user) authorized = true;
+      }
+      const wt = String(req.query.wt || "").trim();
+      const senderPhone = String(req.query.senderPhone || "").trim();
+      if (!authorized && wt && senderPhone && verifyWhatsAppWalletToken(wt, senderPhone)) {
+        authorized = true;
+      }
+      if (!authorized) {
+        return res.status(401).json({ ok: false, found: false, error: "Uthibitisho wa akaunti unahitajika." });
       }
       const profile = await lookupP2PRecipientVerified(dbAdmin, q);
       return res.json({
@@ -2148,29 +2462,30 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Set or Update @username and Transaction PIN (backend scrypt hashing)
+  // Set or Update @username and Transaction PIN (requires verified Bearer OR signed WhatsApp Wallet Token)
   app.post("/api/wallet/profile", async (req, res) => {
     try {
+      const body = req.body || {};
       let boundUid: string | undefined;
       if (req.headers.authorization) {
         const authRes = await verifyUserBearerToken(req.headers.authorization);
-        if ('error' in authRes) {
-          return res.status(authRes.status).json({ ok: false, error: authRes.error });
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
         }
         boundUid = authRes.user.uid;
       }
 
-      const body = req.body || {};
-      const uid = boundUid || (typeof body.uid === "string" && body.uid.trim() ? body.uid.trim() : undefined);
       const phone = typeof body.phone === "string" ? body.phone.trim() : undefined;
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : typeof body.wt === "string" ? body.wt.trim() : "";
+      const hasValidWaToken = Boolean(phone && waToken && verifyWhatsAppWalletToken(waToken, phone));
 
-      if (!uid && (!phone || phone.replace(/\D/g, "").length < 9)) {
-        return res.status(401).json({ ok: false, error: "Ingia kwenye akaunti au unganisha namba yako ya simu kwanza." });
+      if (!boundUid && !hasValidWaToken) {
+        return res.status(401).json({ ok: false, error: "Ingia kwenye akaunti au fungua kupitia kiungo salama cha WhatsApp." });
       }
 
       const result = await updateWalletSecurityProfile(dbAdmin, {
-        uid,
-        phone,
+        uid: boundUid,
+        phone: hasValidWaToken ? phone : undefined,
         displayName: typeof body.displayName === "string" ? body.displayName : undefined,
         username: typeof body.username === "string" ? body.username : undefined,
         newPin: typeof body.newPin === "string" ? body.newPin : undefined,
@@ -2186,29 +2501,30 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Atomic, PIN-verified, Idempotent PapoPay-to-PapoPay Transfer (@username, Wallet ID, or Phone)
+  // Atomic, PIN-verified, Idempotent PapoPay-to-PapoPay Transfer (strictly bound to Bearer UID or HMAC wt)
   app.post("/api/wallet/transfer", async (req, res) => {
     try {
+      const body = req.body || {};
       let boundUid: string | undefined;
       if (req.headers.authorization) {
         const authRes = await verifyUserBearerToken(req.headers.authorization);
-        if ('error' in authRes) {
-          return res.status(authRes.status).json({ ok: false, error: authRes.error });
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
         }
         boundUid = authRes.user.uid;
       }
 
-      const body = req.body || {};
-      const senderUid = boundUid || (typeof body.senderUid === "string" ? body.senderUid.trim() : undefined);
       const senderPhone = typeof body.senderPhone === "string" ? body.senderPhone.trim() : undefined;
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : typeof body.wt === "string" ? body.wt.trim() : "";
+      const hasValidWaToken = Boolean(senderPhone && waToken && verifyWhatsAppWalletToken(waToken, senderPhone));
 
-      if (!senderUid && (!senderPhone || senderPhone.replace(/\D/g, "").length < 9)) {
+      if (!boundUid && !hasValidWaToken) {
         return res.status(401).json({ ok: false, error: "Tafadhali ingia kwenye akaunti yako ya PapoPay." });
       }
 
       const result = await executeSecureP2PTransfer(dbAdmin, {
-        senderUid,
-        senderPhone,
+        senderUid: boundUid,
+        senderPhone: hasValidWaToken ? senderPhone : undefined,
         recipientQuery: String(body.recipientQuery || body.recipient || ""),
         amount: Number(body.amount || 0),
         pin: String(body.pin || ""),
@@ -2229,7 +2545,6 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(status).json(result);
       }
 
-      // Notify recipient & sender via WhatsApp if not a replay duplicate
       if (!result.duplicate) {
         const recDigits = String(result.recipient?.phone || "").replace(/\D/g, "");
         if (recDigits.length >= 9) {
@@ -2252,29 +2567,30 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Atomic, PIN-verified, Idempotent Mobile Money Withdrawal (M-Pesa / Tigo / Airtel / HaloPesa)
+  // Atomic, PIN-verified, Idempotent Mobile Money Withdrawal (strictly bound to Bearer UID or HMAC wt)
   app.post("/api/wallet/withdraw", async (req, res) => {
     try {
+      const body = req.body || {};
       let boundUid: string | undefined;
       if (req.headers.authorization) {
         const authRes = await verifyUserBearerToken(req.headers.authorization);
-        if ('error' in authRes) {
-          return res.status(authRes.status).json({ ok: false, error: authRes.error });
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
         }
         boundUid = authRes.user.uid;
       }
 
-      const body = req.body || {};
-      const senderUid = boundUid || (typeof body.senderUid === "string" ? body.senderUid.trim() : undefined);
       const senderPhone = typeof body.senderPhone === "string" ? body.senderPhone.trim() : undefined;
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : typeof body.wt === "string" ? body.wt.trim() : "";
+      const hasValidWaToken = Boolean(senderPhone && waToken && verifyWhatsAppWalletToken(waToken, senderPhone));
 
-      if (!senderUid && (!senderPhone || senderPhone.replace(/\D/g, "").length < 9)) {
+      if (!boundUid && !hasValidWaToken) {
         return res.status(401).json({ ok: false, error: "Tafadhali ingia kwenye akaunti yako ya PapoPay." });
       }
 
       const result = await executeSecureMobileWithdrawal(dbAdmin, {
-        senderUid,
-        senderPhone,
+        senderUid: boundUid,
+        senderPhone: hasValidWaToken ? senderPhone : undefined,
         network: String(body.network || ""),
         recipientPhone: String(body.recipientPhone || ""),
         amount: Number(body.amount || 0),
@@ -2294,7 +2610,6 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(status).json(result);
       }
 
-      // Notify treasury admin via WhatsApp for pending settlements if configured
       if (!result.duplicate && result.status === "pending") {
         let adminPhone = (process.env.ADMIN_WHATSAPP_PHONE || process.env.OWNER_WHATSAPP_PHONE || "").trim();
         if (!adminPhone) {
@@ -2913,7 +3228,15 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       return await handleDaliPayWebhookRequest(req, res);
     }
 
-    console.log("[Payment Webhook] Received payment callback notification:", JSON.stringify(payload));
+    const expectedWebhookToken = String(process.env.MONGIKE_WEBHOOK_SECRET || "").trim();
+    if (expectedWebhookToken) {
+      const provided = String(
+        req.headers["x-webhook-secret"] || req.headers["x-mongike-secret"] || req.query?.secret || ""
+      ).trim();
+      if (provided !== expectedWebhookToken) {
+        return res.status(401).json({ status: "ERROR", message: "Invalid webhook secret" });
+      }
+    }
 
     try {
       const outcome = await processMongikeWebhook(payload, dbAdmin);
@@ -3183,40 +3506,20 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Image proxy to bypass CORS issues for QR stand and print exporting
+  // Image proxy with SSRF protection (blocks internal IPs, localhost, redirects, and SVG)
   app.get("/api/proxy-image", async (req, res) => {
-    const { url } = req.query;
-    if (!url) return res.status(400).send("url parameter is required");
-    
-    const imageUrl = url as string;
-    
-    try {
-      const response = await fetch(imageUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        }
-      });
-      
-      if (!response.ok) {
-        throw new Error(`Failed to fetch image: ${response.status} ${response.statusText}`);
-      }
-      
-      const contentType = response.headers.get("content-type");
-      if (contentType) {
-        res.setHeader("Content-Type", contentType);
-      } else {
-        res.setHeader("Content-Type", "image/png");
-      }
-      
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Cache-Control", "public, max-age=86400");
-      
-      const arrayBuffer = await response.arrayBuffer();
-      res.send(Buffer.from(arrayBuffer));
-    } catch (error: any) {
-      console.error("Image proxy error:", error);
-      res.status(500).send("Error proxying image");
+    const url = req.query.url;
+    if (!url || typeof url !== "string") {
+      return res.status(400).send("url parameter is required");
     }
+    const guarded = await fetchGuardedImageBuffer(url);
+    if (!guarded.ok || !guarded.buffer) {
+      return res.status(guarded.status || 400).send(guarded.error || "Error proxying image");
+    }
+    res.setHeader("Content-Type", guarded.contentType || "image/png");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.status(200).send(guarded.buffer);
   });
 
   // Helper functions for straight-line georouting fallback
@@ -3620,8 +3923,15 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // MAYA AI Master System Endpoint for Papo Hapo Super App
+  // MAYA AI Master System Endpoint (requires authenticated Firebase user)
   app.post("/api/maya/chat", async (req, res) => {
+    const authRes = await verifyUserBearerToken(req.headers.authorization);
+    if (!authRes.ok || !authRes.user) {
+      return res.status(authRes.status || 401).json({
+        error: authRes.error || "Unauthorized",
+        reply: "Tafadhali ingia kwenye akaunti yako kwanza kutumia MAYA AI.",
+      });
+    }
     const { message, history, userContext, userRole } = req.body;
     const apiKey = process.env.GEMINI_API_KEY;
 
@@ -3890,8 +4200,12 @@ Wewe ni wa kirafiki, mwepesi, na wa kitaalamu — kama rafiki anayejua mambo. Tu
     }
   });
 
-  // Gemini AI Asset Analysis Proxy
+  // Gemini AI Asset Analysis Proxy (Vendor/Admin only)
   app.post("/api/asset/analyze", async (req, res) => {
+    const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, ["vendor", "admin"]);
+    if (!roleCheck.ok) {
+      return res.status(roleCheck.status || 401).json({ error: roleCheck.error || "Unauthorized" });
+    }
     const { image } = req.body; // base64 image data
     const apiKey = process.env.GEMINI_API_KEY;
 
@@ -3940,22 +4254,297 @@ The JSON output must contain the following keys:
     }
   });
 
+  // Server-side Gemini Insights & Nearby Services Proxy (keeps GEMINI_API_KEY strictly on server)
+  app.post("/api/ai/proxy", async (req, res) => {
+    const authRes = await verifyUserBearerToken(req.headers.authorization);
+    if (!authRes.ok) {
+      return res.status(authRes.status || 401).json({ error: authRes.error || "Unauthorized" });
+    }
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({ error: "AI service not configured" });
+    }
+    try {
+      const { mode, query, location, serviceType } = req.body || {};
+      const { GoogleGenAI } = await import("@google/genai");
+      const client = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+      });
+      const prompt =
+        mode === 'nearby'
+          ? `Tafuta maeneo maarufu ya huduma ya "${String(serviceType || 'usafiri').slice(0, 80)}" karibu na "${String(location || 'Dar es Salaam').slice(0, 120)}" Tanzania. Jibu kwa ufupi kwa Kiswahili.`
+          : `Toa muhtasari wa haraka wa soko au huduma Tanzania kuhusu: ${String(query || '').slice(0, 300)}. Jibu kwa ufupi.`;
+      const response = await generateContentWithRetry(client, {
+        model: "gemini-2.5-flash",
+        contents: prompt,
+      });
+      return res.json({ ok: true, text: response.text || "" });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: "AI request failed" });
+    }
+  });
+
+  // Vendor Staff Authentication & Password Management (no guest_staff fallback)
+  app.post("/api/staff/precheck", async (req, res) => {
+    try {
+      const { phone, password } = req.body || {};
+      const result = await verifyStaffPrecheckServer(dbAdmin, { phone: String(phone || ""), password: String(password || "") });
+      return res.status(result.statusCode || (result.ok ? 200 : 401)).json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: "Hitilafu ya uhakiki wa mfanyakazi." });
+    }
+  });
+
+  app.post("/api/staff/link-uid", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const { staffDocId, precheckToken, phone } = req.body || {};
+      const result = await linkStaffUidServer(dbAdmin, {
+        callerUid: authRes.user.uid,
+        callerEmail: authRes.user.email,
+        staffDocId,
+        precheckToken,
+        phone,
+      });
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Hitilafu ya kuunganisha akaunti ya mfanyakazi." });
+    }
+  });
+
+  app.post("/api/vendor/staff", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, ["vendor", "admin"]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await createVendorStaffServer(dbAdmin, {
+        callerUid: roleCheck.user.uid,
+        callerRole: roleCheck.role || "vendor",
+        vendorId: String(body.vendorId || roleCheck.user.uid),
+        name: String(body.name || ""),
+        role: String(body.role || "waiter"),
+        phone: String(body.phone || ""),
+        branchId: typeof body.branchId === "string" ? body.branchId : undefined,
+        password: String(body.password || ""),
+      });
+      return res.status(result.statusCode || (result.ok ? 201 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kuongeza mfanyakazi." });
+    }
+  });
+
+  app.post("/api/vendor/staff/:id/password", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, ["vendor", "admin"]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const result = await updateVendorStaffPasswordServer(dbAdmin, {
+        callerUid: roleCheck.user.uid,
+        callerRole: roleCheck.role || "vendor",
+        staffId: String(req.params.id || ""),
+        newPassword: String(req.body?.newPassword || ""),
+      });
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kubadilisha password ya mfanyakazi." });
+    }
+  });
+
+  // Server-authoritative Wallet Operations for Rider, Customer & Checkout
+  app.post("/api/wallet/papopass", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await executePapoPassSubscription(dbAdmin, {
+        uid: authRes.user.uid,
+        planType: body.planType === "daily" ? "daily" : body.planType === "monthly" ? "monthly" : "weekly",
+        paymentMethod: body.paymentMethod === "mobile_money" ? "mobile_money" : "wallet",
+        phoneNumber: typeof body.phoneNumber === "string" ? body.phoneNumber : undefined,
+        pin: typeof body.pin === "string" ? body.pin : undefined,
+      });
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kulipia PapoPass." });
+    }
+  });
+
+  app.post("/api/wallet/sacco/join", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const result = await executeSaccoJoinServer(
+        dbAdmin,
+        authRes.user.uid,
+        typeof req.body?.code === "string" ? req.body.code : undefined
+      );
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kujiunga na SACCO." });
+    }
+  });
+
+  app.post("/api/wallet/sacco/contribute", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const result = await executeSaccoContribution(dbAdmin, {
+        uid: authRes.user.uid,
+        amount: Number(req.body?.amount || 0),
+        pin: typeof req.body?.pin === "string" ? req.body.pin : undefined,
+      });
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kuchangia SACCO." });
+    }
+  });
+
+  app.post("/api/wallet/overdraft/toggle", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const result = await executeAiOverdraftToggleServer(dbAdmin, authRes.user.uid);
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kubadilisha hali ya Overdraft." });
+    }
+  });
+
+  app.post("/api/wallet/incentive-claim", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const result = await executeIncentiveClaimServer(dbAdmin, {
+        uid: authRes.user.uid,
+        questId: String(req.body?.questId || ""),
+      });
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kudai bonasi." });
+    }
+  });
+
+  app.post("/api/wallet/driver-pay", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const result = await executeDriverRidePaymentServer(dbAdmin, {
+        callerUid: authRes.user.uid,
+        rideId: String(req.body?.rideId || ""),
+        pin: typeof req.body?.pin === "string" ? req.body.pin : undefined,
+        tipAmount: req.body?.tipAmount !== undefined ? Number(req.body.tipAmount) : 0,
+        tipOnly: Boolean(req.body?.tipOnly),
+        collectionName: req.body?.collectionName === "stand_pooling_routes" ? "stand_pooling_routes" : "rides",
+      });
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kulipa safari." });
+    }
+  });
+
+  app.post("/api/wallet/poi-fee", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await executePoiFeePaymentServer(dbAdmin, {
+        uid: authRes.user.uid,
+        poiName: String(body.poiName || ""),
+        paymentMethod: body.paymentMethod === "mobile_money" ? "mobile_money" : "wallet",
+        phone: typeof body.phone === "string" ? body.phone : undefined,
+        pin: typeof body.pin === "string" ? body.pin : undefined,
+      });
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kulipia ada ya mahali." });
+    }
+  });
+
+  app.post("/api/wallet/coins-claim", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const result = await executeDailyCoinsClaimServer(dbAdmin, authRes.user.uid);
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kudai PapoCoins." });
+    }
+  });
+
+  app.post("/api/orders/wallet-checkout", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await executeOrderCheckoutServer(dbAdmin, {
+        callerUid: authRes.user.uid,
+        mode: body.mode === "credit" ? "credit" : "wallet",
+        items: Array.isArray(body.items) ? body.items : [],
+        vendorId: String(body.vendorId || ""),
+        vendorName: typeof body.vendorName === "string" ? body.vendorName : undefined,
+        deliveryAddress: typeof body.deliveryAddress === "string" ? body.deliveryAddress : undefined,
+        customerName: typeof body.customerName === "string" ? body.customerName : undefined,
+        customerPhone: typeof body.customerPhone === "string" ? body.customerPhone : undefined,
+        deliveryFee: body.deliveryFee !== undefined ? Number(body.deliveryFee) : 0,
+        couponCode: typeof body.couponCode === "string" ? body.couponCode : undefined,
+        pin: typeof body.pin === "string" ? body.pin : undefined,
+        idempotencyKey: typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined,
+      });
+      return res.status(result.statusCode || (result.ok ? 200 : 400)).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindwa kukamilisha malipo ya oda." });
+    }
+  });
+
   app.get("/api/health", (_req, res) => {
     res.status(200).json({ status: "ok", port: PORT });
   });
 
-  // Vite middleware for development (ensure Vite is ready before binding port 3000)
+  // Non-blocking Vite middleware initialization so Express binds TCP port immediately without health-check timeouts
   if (process.env.NODE_ENV !== "production") {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        watch: { ignored: ["**/*"] },
-      },
-      appType: "spa",
+    const viteReadyPromise = import("vite").then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          watch: { ignored: ["**/*"] },
+        },
+        appType: "spa",
+      })
+    );
+    viteReadyPromise.catch((err) => {
+      console.error("[Vite] Failed to initialize dev middleware:", err);
     });
-    app.use(vite.middlewares);
+    app.use((req, res, next) => {
+      viteReadyPromise
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
+    });
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));

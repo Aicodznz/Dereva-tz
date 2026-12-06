@@ -14,6 +14,7 @@ import {
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import "leaflet-rotate";
+import { getAuthHeaders } from "../lib/authHeaders";
 import {
   ArrowLeft,
   Home,
@@ -3607,24 +3608,47 @@ const getEndPin = (etaText: string) => {
     if (!rideId || !user || !activeRide) return;
     try {
       const isCash = method === 'cash';
+      if (method === 'wallet' || method === 'papowallet') {
+        const resp = await fetch('/api/wallet/driver-pay', {
+          method: 'POST',
+          headers: await getAuthHeaders(),
+          body: JSON.stringify({
+            rideId,
+            collectionName: 'rides',
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.status === 403 && String(data?.error || '').toLowerCase().includes('pin')) {
+          toast.error('Weka Transaction PIN yako kwenye PapoPay kabla ya kulipia kwa Wallet, au chagua Cash/Mobile Money.');
+          return;
+        }
+        if (!resp.ok || !data?.ok) {
+          toast.error(data?.error || 'Imeshindikana kulipa safari kupitia PapoWallet.');
+          return;
+        }
+        toast.success("Malipo ya PapoWallet yamethibitishwa kikamilifu! 🎉");
+        setStep("rating");
+        return;
+      }
+
       await addDoc(collection(db, "payments"), {
         rideId,
         customerId: user.uid,
         driverId: activeRide.driverId,
         amount: activeRide.fare,
         method,
-        status: isCash ? "cash_pending_driver" : "paid",
+        status: isCash ? "cash_pending_driver" : "pending_confirmation",
         createdAt: serverTimestamp(),
       });
 
       await updateDoc(doc(db, "rides", rideId), {
-        paymentStatus: isCash ? 'paid_cash' : 'paid',
+        paymentStatus: isCash ? 'paid_cash' : 'pending_confirmation',
         paymentMethod: method,
         paidAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
 
-      toast.success(isCash ? "Umechagua kulipa Pesa Taslimu kwa dereva 💵" : "Malipo yamethibitishwa kikamilifu! 🎉");
+      toast.success(isCash ? "Umechagua kulipa Pesa Taslimu kwa dereva 💵" : "Ombi la malipo limetumwa! 🎉");
       setStep("rating");
     } catch (err) {
       console.error(err);
@@ -3644,34 +3668,33 @@ const getEndPin = (etaText: string) => {
         updatedAt: serverTimestamp(),
       });
 
-      // Update driver aggregate rating & wallet in users collection
+      let tipPaidOk = false;
+      if (tipAmount && tipAmount > 0) {
+        try {
+          const tipResp = await fetch('/api/wallet/driver-pay', {
+            method: 'POST',
+            headers: await getAuthHeaders(),
+            body: JSON.stringify({
+              rideId,
+              tipAmount,
+              tipOnly: true,
+              collectionName: 'rides',
+            }),
+          });
+          const tipJson = await tipResp.json().catch(() => ({}));
+          if (tipResp.ok && tipJson?.ok) {
+            tipPaidOk = true;
+          } else {
+            toast.error(tipJson?.error || 'Bakshishi haikutumwa (kagua salio/PIN ya Wallet).');
+          }
+        } catch {
+          toast.error('Hitilafu wakati wa kutuma bakshishi.');
+        }
+      }
+
+      // Update public driver rating on drivers tracking collection (never mutate users/{driverId}.walletBalance)
       if (activeRide?.driverId) {
         const driverId = activeRide.driverId;
-        const userRef = doc(db, "users", driverId);
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists()) {
-          const userData = userSnap.data();
-          const currentRating = userData.rating !== undefined ? Number(userData.rating) : 4.8;
-          const currentCount = userData.ratingCount !== undefined ? Number(userData.ratingCount) : 0;
-          
-          const newCount = currentCount + 1;
-          const newRating = ((currentRating * currentCount) + ratingValue) / newCount;
-          
-          const updatePayload: any = {
-            rating: parseFloat(newRating.toFixed(1)),
-            ratingCount: newCount,
-            updatedAt: serverTimestamp()
-          };
-
-          if (tipAmount && tipAmount > 0) {
-            updatePayload.walletBalance = increment(tipAmount);
-            updatePayload.totalTips = increment(tipAmount);
-          }
-
-          await updateDoc(userRef, updatePayload);
-        }
-
-        // Also update driver rating in the temporary drivers tracking collection if they are listed there
         try {
           const driverTrackingRef = doc(db, "drivers", driverId);
           const trackingSnap = await getDoc(driverTrackingRef);
@@ -3679,7 +3702,7 @@ const getEndPin = (etaText: string) => {
             const trackingData = trackingSnap.data();
             const currentRating = trackingData.rating !== undefined ? Number(trackingData.rating) : 4.8;
             const currentCount = trackingData.ratingCount !== undefined ? Number(trackingData.ratingCount) : 0;
-            
+
             const newCount = currentCount + 1;
             const newRating = ((currentRating * currentCount) + ratingValue) / newCount;
 
@@ -3690,11 +3713,11 @@ const getEndPin = (etaText: string) => {
             });
           }
         } catch (e) {
-          console.warn("Could not update temporary driver presence rating:", e);
+          console.warn("Could not update driver presence rating:", e);
         }
       }
 
-      if (tipAmount && tipAmount > 0) {
+      if (tipPaidOk && tipAmount && tipAmount > 0) {
         toast.success(`Asante kwa tathmini na bakshishi ya TZS ${tipAmount.toLocaleString()} kwa dereva! 🎉`);
       } else {
         toast.success("Asante kwa tathmini na maoni yako!");

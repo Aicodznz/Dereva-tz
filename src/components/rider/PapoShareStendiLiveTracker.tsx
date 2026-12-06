@@ -27,10 +27,11 @@ import {
 } from 'lucide-react';
 import { StandPoolingRoute, StandPassenger, cancelStandPassengerSeat } from '../../services/standPoolingService';
 import { toast } from 'sonner';
-import { doc, onSnapshot, updateDoc, getDoc, serverTimestamp, increment } from 'firebase/firestore';
+import { doc, onSnapshot, updateDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { playSyntheticImportant } from '../../utils/soundAlert';
 import { RatingScreen } from '../tegex/RatingScreen';
+import { getAuthHeaders } from '../../lib/authHeaders';
 
 interface PapoShareStendiLiveTrackerProps {
   route: StandPoolingRoute;
@@ -141,31 +142,54 @@ export default function PapoShareStendiLiveTracker({
         updatedAt: serverTimestamp(),
       });
 
-      if (route.driverId) {
-        const driverRef = doc(db, 'users', route.driverId);
-        const snap = await getDoc(driverRef);
-        if (snap.exists()) {
-          const uData = snap.data();
-          const curR = uData.rating !== undefined ? Number(uData.rating) : 4.8;
-          const curC = uData.ratingCount !== undefined ? Number(uData.ratingCount) : 0;
-          const newC = curC + 1;
-          const newR = ((curR * curC) + ratingVal) / newC;
-          const updateP: any = {
-            rating: parseFloat(newR.toFixed(1)),
-            ratingCount: newC,
-            updatedAt: serverTimestamp(),
-          };
-          if (tipAmountVal && tipAmountVal > 0) {
-            updateP.walletBalance = increment(tipAmountVal);
-            updateP.totalTips = increment(tipAmountVal);
+      let tipPaidOk = false;
+      if (tipAmountVal && tipAmountVal > 0) {
+        try {
+          const tipResp = await fetch('/api/wallet/driver-pay', {
+            method: 'POST',
+            headers: await getAuthHeaders(),
+            body: JSON.stringify({
+              rideId: route.id,
+              tipAmount: tipAmountVal,
+              tipOnly: true,
+              collectionName: 'stand_pooling_routes',
+            }),
+          });
+          const tipJson = await tipResp.json().catch(() => ({}));
+          if (tipResp.ok && tipJson?.ok) {
+            tipPaidOk = true;
+          } else {
+            toast.error(tipJson?.error || 'Bakshishi haikutumwa (kagua salio la Wallet).');
           }
-          await updateDoc(driverRef, updateP);
+        } catch {
+          toast.error('Hitilafu wakati wa kutuma bakshishi.');
+        }
+      }
+
+      if (route.driverId) {
+        try {
+          const driverRef = doc(db, 'drivers', route.driverId);
+          const snap = await getDoc(driverRef);
+          if (snap.exists()) {
+            const uData = snap.data();
+            const curR = uData.rating !== undefined ? Number(uData.rating) : 4.8;
+            const curC = uData.ratingCount !== undefined ? Number(uData.ratingCount) : 0;
+            const newC = curC + 1;
+            const newR = ((curR * curC) + ratingVal) / newC;
+            await updateDoc(driverRef, {
+              rating: parseFloat(newR.toFixed(1)),
+              ratingCount: newC,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (ratingErr) {
+          console.warn('Stand driver rating update warning:', ratingErr);
         }
       }
 
       setHasRatedDriver(true);
       setIsRatingModalOpen(false);
-      if (tipAmountVal && tipAmountVal > 0) {
+      if (tipPaidOk && tipAmountVal && tipAmountVal > 0) {
         toast.success(`Asante kwa kumpa ${route.driverName} nyota ${ratingVal} na bakshishi ya TZS ${tipAmountVal.toLocaleString()}! ⭐🎉`);
       } else {
         toast.success(`Asante kwa tathmini ya nyota ${ratingVal} kwa ${route.driverName}! ⭐`);

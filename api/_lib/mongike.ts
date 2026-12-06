@@ -454,9 +454,9 @@ export async function checkMongikeOrderPaymentStatus(
       };
     }
 
-    // In serverless environments (e.g. Vercel), the sandbox 2500ms timer may have been suspended after HTTP 200.
-    // Complete sandbox transactions cleanly when the user taps "Hakiki Malipo" after 2 seconds.
-    if (cb.mode === 'sandbox' && cbStatus === 'PENDING') {
+    // Only auto-complete sandbox transactions when live gateway keys are not active
+    const liveGatewayActive = isDaliPayConfigured() || isMongikeLiveConfigured();
+    if (cb.mode === 'sandbox' && cbStatus === 'PENDING' && !liveGatewayActive) {
       const updatedMs = Date.parse(String(cb.updated_at || '')) || 0;
       if (!updatedMs || Date.now() - updatedMs >= 1800) {
         await dbAdmin.collection(collection).doc(String(orderId)).set(
@@ -709,24 +709,45 @@ export async function processMongikeWebhook(
       }
 
       if (isPaid) {
-        await dbAdmin.collection(targetType).doc(realOrderId).set(
-          cleanUndefined({
-            paymentStatus: 'paid',
-            paymentProvider: 'mongike',
-            updatedAt: new Date().toISOString(),
-            gatewayRef: gatewayRef || null,
-          }),
-          { merge: true }
-        );
+        const targetRef = dbAdmin.collection(targetType).doc(realOrderId);
+        const existingTargetSnap = await targetRef.get().catch(() => null);
+        if (existingTargetSnap?.exists) {
+          const targetData = existingTargetSnap.data() || {};
+          const expectedAmount = Number(targetData.totalAmount || targetData.total || targetData.amount || 0);
+          const alreadySettled =
+            targetData.paymentStatus === 'paid' && targetData.walletSettled === true;
 
-        await settlePaidMongikeOrder(dbAdmin, {
-          targetId: realOrderId,
-          targetType,
-          amount: numericAmount,
-          gatewayRef,
-        }).catch((sErr) => {
-          console.warn('[Mongike Webhook] Wallet settlement warning:', sErr);
-        });
+          if (expectedAmount > 0 && numericAmount > 0 && numericAmount < expectedAmount * 0.99) {
+            await targetRef.set(
+              cleanUndefined({
+                paymentProvider: 'mongike',
+                paymentPushStatus: 'amount_mismatch',
+                paymentError: `Kiasi kilicholipwa (${numericAmount}) hakilingani na kinachodaiwa (${expectedAmount}).`,
+                updatedAt: new Date().toISOString(),
+              }),
+              { merge: true }
+            );
+          } else if (!alreadySettled) {
+            await targetRef.set(
+              cleanUndefined({
+                paymentStatus: 'paid',
+                paymentProvider: 'mongike',
+                updatedAt: new Date().toISOString(),
+                gatewayRef: gatewayRef || null,
+              }),
+              { merge: true }
+            );
+
+            await settlePaidMongikeOrder(dbAdmin, {
+              targetId: realOrderId,
+              targetType,
+              amount: expectedAmount > 0 ? expectedAmount : numericAmount,
+              gatewayRef,
+            }).catch((sErr) => {
+              console.warn('[Mongike Webhook] Wallet settlement warning:', sErr);
+            });
+          }
+        }
       }
 
       await dbAdmin.collection('payment_callbacks').doc(realOrderId).set(
