@@ -478,6 +478,34 @@ function persistSanitizedLocalMeta(finalRecord: RegisteredFaceCustomer, setAsPri
   } catch {}
 }
 
+function clampBiometricPhotoDataUrl(raw?: string, maxLength = 220_000): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (!trimmed.startsWith('data:')) return trimmed;
+  return trimmed.length <= maxLength ? trimmed : undefined;
+}
+
+async function parseBiometricServerResponse(res: Response, fallbackMsg: string): Promise<any> {
+  const rawText = await res.text().catch(() => '');
+  let json: any = null;
+  if (rawText) {
+    try {
+      json = JSON.parse(rawText);
+    } catch {
+      json = null;
+    }
+  }
+  if (!res.ok || !json?.ok || !json?.customer) {
+    const serverMsg = json?.error || json?.message;
+    if (serverMsg) {
+      throw new Error(String(serverMsg));
+    }
+    throw new Error(`${fallbackMsg} (HTTP ${res.status})`);
+  }
+  return json;
+}
+
 /**
  * Enroll or update customer Face biometrics securely via the authenticated server endpoint.
  * Server hashes any PIN with scrypt and encrypts 128-D descriptors with AES-256-GCM.
@@ -492,6 +520,10 @@ export async function saveEnrolledFaceCustomer(
 
   const docId = input.uid || (normPhone ? `face_${normPhone}` : `face_${Date.now()}`);
   const headers = await getBiometricRequestHeaders();
+  const waToken = getWaTokenFromLocation();
+  if (!headers.Authorization && !waToken) {
+    throw new Error('Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza ili kuhifadhi usajili wa uso.');
+  }
 
   const serverRes = await fetch('/api/wakala/face-enroll', {
     method: 'POST',
@@ -502,21 +534,22 @@ export async function saveEnrolledFaceCustomer(
       phone: cleanPhone,
       normalizedPhone: normPhone,
       embeddingId: input.embeddingId,
-      photoUrl: input.photoUrl,
+      photoUrl: clampBiometricPhotoDataUrl(input.photoUrl) || DEFAULT_AVATAR,
       faceDescriptor: input.faceDescriptor,
       faceTemplates: input.faceTemplates,
       biometricProfile: input.biometricProfile,
       dailyLimit: input.dailyLimit || 500000,
       nidaNumber: input.nidaNumber,
       pin: input.pin,
-      enrolledAt: nowIso
+      enrolledAt: nowIso,
+      ...(waToken ? { waToken } : {})
     })
   });
 
-  const json = await serverRes.json().catch(() => ({}));
-  if (!serverRes.ok || !json?.ok || !json?.customer) {
-    throw new Error(String(json?.error || 'Imeshindwa kuhifadhi usajili wa uso kwenye seva.'));
-  }
+  const json = await parseBiometricServerResponse(
+    serverRes,
+    'Imeshindwa kuhifadhi usajili wa uso kwenye seva.'
+  );
 
   const finalRecord: RegisteredFaceCustomer = {
     ...scrubPrivateCustomerKeys(json.customer),
@@ -567,6 +600,11 @@ export async function saveEnrolledPalmCustomer(
   }
 
   const headers = await getBiometricRequestHeaders();
+  const waToken = getWaTokenFromLocation();
+  if (!headers.Authorization && !waToken) {
+    throw new Error('Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza ili kuhifadhi usajili wa kiganja.');
+  }
+
   const serverRes = await fetch('/api/wakala/palm-enroll', {
     method: 'POST',
     headers,
@@ -577,7 +615,7 @@ export async function saveEnrolledPalmCustomer(
       normalizedPhone: normPhone,
       enrollMode: 'palm',
       palmEmbeddingId: input.palmEmbeddingId,
-      palmPhotoUrl: input.palmPhotoUrl,
+      palmPhotoUrl: clampBiometricPhotoDataUrl(input.palmPhotoUrl),
       palmDescriptor: input.palmDescriptor,
       palmTemplates: input.palmTemplates,
       palmHandedness: input.palmHandedness || 'Any',
@@ -591,14 +629,15 @@ export async function saveEnrolledPalmCustomer(
       nidaNumber: input.nidaNumber,
       pin: input.pin,
       palmRegisteredAt: nowIso,
-      enrolledAt: nowIso
+      enrolledAt: nowIso,
+      ...(waToken ? { waToken } : {})
     })
   });
 
-  const json = await serverRes.json().catch(() => ({}));
-  if (!serverRes.ok || !json?.ok || !json?.customer) {
-    throw new Error(String(json?.error || 'Imeshindwa kuhifadhi usajili wa kiganja kwenye seva.'));
-  }
+  const json = await parseBiometricServerResponse(
+    serverRes,
+    'Imeshindwa kuhifadhi usajili wa kiganja kwenye seva.'
+  );
 
   const finalRecord: RegisteredFaceCustomer = {
     ...scrubPrivateCustomerKeys(json.customer),

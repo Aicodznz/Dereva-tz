@@ -181,8 +181,8 @@ export async function lookupPublicRideByIdOrCode(
     }
   }
 
-  // 3. Bounded recent scan across rides/taxi_rides/orders for suffix/case-insensitive match
-  for (const col of ['rides', 'taxi_rides', 'stand_pooling_routes', 'orders'] as const) {
+  // 3. Bounded recent scan across rides/taxi_rides/stand_pooling_routes for suffix/case-insensitive match
+  for (const col of ['rides', 'taxi_rides', 'stand_pooling_routes'] as const) {
     try {
       const snap = await dbAdmin.collection(col).limit(120).get();
       for (const d of snap?.docs || []) {

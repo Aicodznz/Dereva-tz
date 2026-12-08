@@ -130,6 +130,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const steadyFramesRef = useRef<number>(0);
   const stageBlinkBaseRef = useRef<number>(0);
+  const prevOpenRef = useRef<boolean>(false);
 
   const speak = (text: string) => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -190,7 +191,9 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   };
 
   useEffect(() => {
-    if (isOpen) {
+    const justOpened = isOpen && !prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+    if (justOpened) {
       setStep('info_form');
       setAnalysisProgress(0);
       setCapturedPhoto(null);
@@ -208,11 +211,14 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       setEmbeddingId(generatedId);
       ensureFaceModelsLoaded().catch(() => {});
       speak('Karibu kwenye usajili wa uso wa PapoPay. Jaza taarifa zako kisha upige picha 3 za uhakika.');
-    } else {
+    } else if (!isOpen) {
       stopCamera();
     }
-    return () => stopCamera();
   }, [isOpen, initialName, initialPhone]);
+
+  useEffect(() => {
+    return () => stopCamera();
+  }, []);
 
   const handleProceedToCamera = () => {
     if (!fullName.trim() || fullName.trim().length < 2) {
@@ -264,7 +270,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       setAnalysisProgress(65);
       const otherRegistered = otherCustomers;
       let dupCheck = matchFaceDescriptor(centroid, otherRegistered, 0.52);
-      if (!dupCheck.matched && bestSample?.photoUrl?.startsWith('data:')) {
+      if (!dupCheck.matched && otherRegistered.length > 0 && bestSample?.photoUrl?.startsWith('data:')) {
         const flippedSample = await extractFaceBiometrics(bestSample.photoUrl, {
           mirrored: true,
           isReferencePortrait: true
@@ -335,8 +341,11 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
     } catch (err: any) {
       console.error('Face enrollment error:', err);
       setStep('camera_capture');
-      setCaptureError('Hitilafu imetokea wakati wa kuhifadhi uso. Tafadhali jaribu tena.');
-      toast.error('Imeshindwa kuhifadhi usajili wa uso. Jaribu tena.');
+      const errMsg = String(
+        err?.message || 'Hitilafu imetokea wakati wa kuhifadhi uso. Tafadhali jaribu tena.'
+      );
+      setCaptureError(errMsg);
+      toast.error(errMsg);
     }
   };
 

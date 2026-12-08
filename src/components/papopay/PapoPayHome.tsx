@@ -511,39 +511,44 @@ export default function PapoPayHome() {
   const [isVisionCheckoutOpen, setIsVisionCheckoutOpen] = useState(false);
   const [isWakalaModalOpen, setIsWakalaModalOpen] = useState(false);
   const [isFaceIdActive, setIsFaceIdActive] = useState(true);
-  const [isFaceRegistered, setIsFaceRegistered] = useState(() => {
-    if (profile?.hasFaceEnrolled) return true;
-    try {
-      const stored = localStorage.getItem('papopay_registered_face');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return Boolean(parsed.isEnrolled);
-      }
-    } catch {}
-    return false;
-  });
+  const [isFaceRegistered, setIsFaceRegistered] = useState(false);
   const [isFaceRegisterModalOpen, setIsFaceRegisterModalOpen] = useState(false);
-  const [isPalmRegistered, setIsPalmRegistered] = useState(() => {
-    if ((profile as any)?.hasPalmEnrolled) return true;
-    try {
-      const stored = localStorage.getItem('papopay_registered_face');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return Boolean(parsed.hasPalmEnrolled);
-      }
-    } catch {}
-    return false;
-  });
+  const [isPalmRegistered, setIsPalmRegistered] = useState(false);
   const [isPalmRegisterModalOpen, setIsPalmRegisterModalOpen] = useState(false);
 
   useEffect(() => {
+    if (!user?.uid && !waToken) {
+      setIsFaceRegistered(false);
+      setIsPalmRegistered(false);
+      return;
+    }
     if (profile?.hasFaceEnrolled) {
       setIsFaceRegistered(true);
+    } else if (user?.uid) {
+      try {
+        const stored = localStorage.getItem('papopay_registered_face');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if ((!parsed.uid || parsed.uid === user.uid) && parsed.isEnrolled) {
+            setIsFaceRegistered(true);
+          }
+        }
+      } catch {}
     }
     if ((profile as any)?.hasPalmEnrolled) {
       setIsPalmRegistered(true);
+    } else if (user?.uid) {
+      try {
+        const stored = localStorage.getItem('papopay_registered_face');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if ((!parsed.uid || parsed.uid === user.uid) && parsed.hasPalmEnrolled) {
+            setIsPalmRegistered(true);
+          }
+        }
+      } catch {}
     }
-  }, [profile?.hasFaceEnrolled, (profile as any)?.hasPalmEnrolled]);
+  }, [user?.uid, waToken, profile?.hasFaceEnrolled, (profile as any)?.hasPalmEnrolled]);
 
   // WhatsApp Assistant & Express /pay Deep-Link Checkout State
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);

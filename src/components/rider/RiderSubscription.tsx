@@ -98,7 +98,7 @@ export default function RiderSubscription({ onBack }: { onBack: () => void }) {
           buyer_phone: cleanPhone,
           fee_payer: 'CUSTOMER',
         });
-        if (!pushRes?.success) {
+        if (!pushRes || pushRes.status === 'error' || pushRes.status === 'failed') {
           toast.error(pushRes?.message || 'Imeshindwa kutuma ombi la malipo kwenye simu.');
           return;
         }

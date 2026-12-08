@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useMemo } from 'react';
 import { db } from './firebase';
 import { doc, onSnapshot } from 'firebase/firestore';
+import { useAuth } from './AuthContext';
 
 interface BusinessConfig {
   name: string;
@@ -130,10 +131,18 @@ const BusinessConfigContext = createContext<BusinessConfigContextType>({
 export const useBusinessConfig = () => useContext(BusinessConfigContext);
 
 export const BusinessConfigProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, loading: authLoading } = useAuth();
   const [config, setConfig] = useState<BusinessConfig>(defaultConfig);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!user) {
+      setConfig(defaultConfig);
+      setLoading(false);
+      return;
+    }
+
     const unsub = onSnapshot(doc(db, 'config', 'business'), (snap) => {
       if (snap.exists()) {
         const raw = snap.data() as BusinessConfig;
@@ -157,7 +166,7 @@ export const BusinessConfigProvider: React.FC<{ children: React.ReactNode }> = (
     });
 
     return () => unsub();
-  }, []);
+  }, [user, authLoading]);
 
   const value = useMemo(() => ({ config, loading }), [config, loading]);
 

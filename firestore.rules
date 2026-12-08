@@ -161,7 +161,7 @@ service cloud.firestore {
           'biometricUpdatedAt',
           'isApproved'
         ]) &&
-        incoming().get('role', 'customer') in ['customer', 'vendor', 'rider', 'driver', 'partner'] &&
+        incoming().get('role', 'customer') in ['customer', 'vendor', 'rider', 'driver', 'partner', 'wakala', 'merchant', 'merchant_pos', 'agent'] &&
         (
           incoming().get('approvalStatus', 'pending') == 'pending' ||
           exists(/databases/$(database)/documents/drivers/$(userId))
@@ -180,7 +180,7 @@ service cloud.firestore {
         isPrivileged() ||
         (isOwner(userId) &&
           !touchesProtectedWalletFields() &&
-          incoming().get('role', existing().get('role', 'customer')) in ['customer', 'vendor', 'rider', 'driver', 'partner'] &&
+          incoming().get('role', existing().get('role', 'customer')) in ['customer', 'vendor', 'rider', 'driver', 'partner', 'wakala', 'merchant', 'merchant_pos', 'agent'] &&
           incoming().get('walletBalance', existing().get('walletBalance', 0)) == existing().get('walletBalance', 0) &&
           incoming().get('reservedBalance', existing().get('reservedBalance', 0)) == existing().get('reservedBalance', 0) &&
           incoming().get('points', existing().get('points', 0)) == existing().get('points', 0))
@@ -272,13 +272,13 @@ service cloud.firestore {
     }
 
     match /vendors/{vendorId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow create: if isValidId(vendorId) && (isPrivileged() || (isNonAnon() && incoming().ownerUid == request.auth.uid));
       allow update: if isValidId(vendorId) && (isPrivileged() || (isNonAnon() && existing().ownerUid == request.auth.uid));
       allow delete: if isValidId(vendorId) && isPrivileged();
 
       match /sections/{sectionId} {
-        allow read: if true;
+        allow read: if isSignedIn() || isServerWorker();
         allow write: if isPrivileged() || (isNonAnon() && isVendorOwner(vendorId));
       }
 
@@ -351,7 +351,7 @@ service cloud.firestore {
     }
 
     match /products/{productId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow create: if isValidId(productId) && (isPrivileged() || (isNonAnon() && isVendorOwner(incoming().get('vendorId', ''))));
       allow update: if isValidId(productId) && (
         isPrivileged() ||
@@ -370,7 +370,7 @@ service cloud.firestore {
     }
 
     match /drivers/{driverId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow create: if isValidId(driverId) && (
         isPrivileged() ||
         (isOwner(driverId) &&
@@ -416,19 +416,19 @@ service cloud.firestore {
     }
 
     match /pois/{poiId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow create: if isPrivileged() || (isSignedIn() && incoming().get('ownerUid', request.auth.uid) == request.auth.uid);
       allow update: if isPrivileged() || (isSignedIn() && (existing().get('ownerUid', '') == request.auth.uid || existing().get('riderUid', '') == request.auth.uid));
       allow delete: if isPrivileged() || (isSignedIn() && existing().get('ownerUid', '') == request.auth.uid);
     }
 
     match /places/{placeId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow write: if isPrivileged();
     }
 
     match /tables/{tableId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow write: if isPrivileged() || (isNonAnon() && (
         isVendorOwner(incoming().get('vendorId', existing().get('vendorId', ''))) ||
         existing().get('vendorOwnerUid', '') == request.auth.uid
@@ -436,25 +436,25 @@ service cloud.firestore {
     }
 
     match /branches/{branchId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow create: if isValidId(branchId) && (isPrivileged() || (isNonAnon() && isVendorOwner(incoming().get('vendorId', ''))));
       allow update, delete: if isValidId(branchId) && (isPrivileged() || (isNonAnon() && isVendorOwner(existing().get('vendorId', ''))));
     }
 
     match /reviews/{reviewId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow create: if isSignedIn();
       allow update, delete: if isPrivileged() || (isSignedIn() && existing().get('userId', '') == request.auth.uid);
     }
 
     match /review_replies/{replyId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow create: if isSignedIn();
       allow update, delete: if isPrivileged() || (isSignedIn() && existing().get('userId', '') == request.auth.uid);
     }
 
     match /banners/{bannerId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow write: if isPrivileged();
     }
 
@@ -509,7 +509,7 @@ service cloud.firestore {
     }
 
     match /ar_routes/{routeId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow write: if isPrivileged() || (isNonAnon() && (
         isVendorOwner(incoming().get('vendorId', existing().get('vendorId', ''))) ||
         existing().get('vendorId', '') == request.auth.uid
@@ -546,7 +546,7 @@ service cloud.firestore {
     }
 
     match /stand_pooling_routes/{routeId} {
-      allow read: if true;
+      allow read: if isSignedIn() || isServerWorker();
       allow create: if isSignedIn() || isServerWorker();
       allow update: if isPrivileged() || (isSignedIn() && !incoming().diff(existing()).affectedKeys().hasAny(['walletSettled', 'walletCredited']));
       allow delete: if isPrivileged() || isOwner(routeId) || (isSignedIn() && existing().get('driverId', '') == request.auth.uid);

@@ -26,6 +26,7 @@ import {
   applyCorsHeaders,
   authorizePortalRole,
   authorizeWalletOwnerOrAdmin,
+  normalizeTz9Digits,
   signWhatsAppWalletToken,
   verifyUserBearerToken,
   verifyWhatsAppWalletToken,
@@ -648,19 +649,58 @@ async function startServer() {
     }
   });
 
-  // Unified customer order/booking/ride/parcel tracking endpoint (publicly searchable by phone, code, or uid)
+  // Authenticated customer order/booking/ride/parcel tracking endpoint (owner or admin scoped)
   app.get("/api/orders/track", async (req, res) => {
     try {
-      const phone = typeof req.query.phone === 'string' ? req.query.phone : '';
-      const uid = typeof req.query.uid === 'string' ? req.query.uid : '';
-      const code = typeof req.query.code === 'string' ? req.query.code : '';
-      const senderId = typeof req.query.senderId === 'string' ? req.query.senderId : '';
+      const rawPhone = typeof req.query.phone === 'string' ? req.query.phone.trim() : '';
+      const rawUid = typeof req.query.uid === 'string' ? req.query.uid.trim() : '';
+      const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
+      const senderId = typeof req.query.senderId === 'string' ? req.query.senderId.trim() : '';
 
-      if (!phone && !uid && !code && !senderId) {
+      const adminCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, ['admin']);
+      let callerUid = adminCheck.ok ? adminCheck.user?.uid || '' : '';
+      let isAdmin = adminCheck.ok;
+
+      if (!isAdmin) {
+        const ownerAuth = await authorizeWalletOwnerOrAdmin(req.headers.authorization, dbAdmin, {
+          uid: rawUid || undefined,
+          phone: rawPhone || undefined,
+        });
+        if (!ownerAuth.ok) {
+          return res.status(ownerAuth.status || 401).json({
+            error: ownerAuth.error || 'Tafadhali ingia kwenye akaunti yako kwanza.',
+            items: [],
+          });
+        }
+        isAdmin = ownerAuth.via === 'admin';
+        callerUid = ownerAuth.callerUid || '';
+      }
+
+      const effectiveUid = isAdmin ? rawUid : (callerUid || rawUid);
+      if (!rawPhone && !effectiveUid && !code && !senderId) {
         return res.json({ items: [] });
       }
 
-      const items = await lookupCustomerAllTrackables(dbAdmin, { phone, uid, code, senderId });
+      let items = await lookupCustomerAllTrackables(dbAdmin, {
+        phone: rawPhone,
+        uid: effectiveUid,
+        code,
+        senderId,
+      });
+
+      if (!isAdmin && callerUid) {
+        const callerPhone9 = normalizeTz9Digits(rawPhone);
+        items = (items || []).filter((it: any) => {
+          const raw = it?.raw || {};
+          const docUid = String(raw.customerId || raw.passengerId || raw.userId || raw.uid || '').trim();
+          if (docUid && docUid === callerUid) return true;
+          const docPhone9 = normalizeTz9Digits(
+            raw.customerPhone || raw.phone || raw.phoneNumber || raw.senderPhone || raw.customerInfo?.phone || ''
+          );
+          return Boolean(callerPhone9 && docPhone9 && docPhone9 === callerPhone9);
+        });
+      }
+
       return res.json({ items });
     } catch (err: any) {
       console.error("[Orders Track API] Error:", err);
@@ -1773,6 +1813,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         "wakala",
         "vendor",
         "merchant",
+        "merchant_pos",
         "agent",
         "admin",
       ]);
@@ -1793,28 +1834,55 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
   app.post("/api/wakala/face-enroll", async (req, res) => {
     try {
-      const authRes = await verifyUserBearerToken(req.headers.authorization);
-      if (!authRes.ok || !authRes.user) {
-        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
-      }
-      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
-      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
-        "wakala",
-        "vendor",
-        "merchant",
-        "agent",
-        "admin",
-      ]);
-      const isPrivilegedCaller = Boolean(roleCheck.ok);
-      const targetUid = String(body.uid || body.id || "").trim();
-      if (!isPrivilegedCaller && targetUid && targetUid !== authRes.user.uid && !targetUid.startsWith("face_")) {
-        return res.status(403).json({ ok: false, error: "Huna ruhusa ya kusajili uso wa akaunti nyingine." });
+      const authHeader = req.headers.authorization;
+      const hasBearer = typeof authHeader === "string" && /^Bearer\s+.+$/i.test(authHeader);
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : "";
+      const waPhone = String(body.normalizedPhone || body.phone || "").trim();
+
+      let callerUid = "";
+      let callerIdToken = "";
+      let isPrivilegedCaller = false;
+
+      if (hasBearer) {
+        const authRes = await verifyUserBearerToken(authHeader);
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+        }
+        callerUid = authRes.user.uid;
+        callerIdToken = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+        const roleCheck = await authorizePortalRole(authHeader, dbAdmin, [
+          "wakala",
+          "vendor",
+          "merchant",
+          "merchant_pos",
+          "agent",
+          "admin",
+        ]);
+        isPrivilegedCaller = Boolean(roleCheck.ok);
+        const targetUid = String(body.uid || body.id || "").trim();
+        if (!isPrivilegedCaller && targetUid && targetUid !== callerUid && !targetUid.startsWith("face_")) {
+          return res.status(403).json({ ok: false, error: "Huna ruhusa ya kusajili uso wa akaunti nyingine." });
+        }
+      } else if (waToken && waPhone && verifyWhatsAppWalletToken(waToken, waPhone)) {
+        const norm9 = normalizeTz9Digits(waPhone);
+        callerUid = norm9 ? `face_0${norm9}` : "";
+        isPrivilegedCaller = false;
+      } else {
+        return res.status(401).json({
+          ok: false,
+          error: "Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza ili kuhifadhi usajili wa uso.",
+        });
       }
-      const result = await upsertWakalaFaceCustomer(dbAdmin, {
-        ...body,
-        uid: isPrivilegedCaller ? body.uid : authRes.user.uid,
-      }, { callerUid: authRes.user.uid, callerIdToken, isPrivilegedCaller });
+
+      const result = await upsertWakalaFaceCustomer(
+        dbAdmin,
+        {
+          ...body,
+          uid: isPrivilegedCaller ? body.uid : callerUid,
+        },
+        { callerUid, callerIdToken, isPrivilegedCaller }
+      );
       if (!result.ok) {
         return res.status(400).json(result);
       }
@@ -1827,32 +1895,55 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
   app.post("/api/wakala/palm-enroll", async (req, res) => {
     try {
-      const authRes = await verifyUserBearerToken(req.headers.authorization);
-      if (!authRes.ok || !authRes.user) {
-        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
-      }
-      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
-      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
-        "wakala",
-        "vendor",
-        "merchant",
-        "agent",
-        "admin",
-      ]);
-      const isPrivilegedCaller = Boolean(roleCheck.ok);
-      const targetUid = String(body.uid || body.id || "").trim();
-      if (!isPrivilegedCaller && targetUid && targetUid !== authRes.user.uid && !targetUid.startsWith("face_")) {
-        return res.status(403).json({ ok: false, error: "Huna ruhusa ya kusajili kiganja cha akaunti nyingine." });
+      const authHeader = req.headers.authorization;
+      const hasBearer = typeof authHeader === "string" && /^Bearer\s+.+$/i.test(authHeader);
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : "";
+      const waPhone = String(body.normalizedPhone || body.phone || "").trim();
+
+      let callerUid = "";
+      let callerIdToken = "";
+      let isPrivilegedCaller = false;
+
+      if (hasBearer) {
+        const authRes = await verifyUserBearerToken(authHeader);
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+        }
+        callerUid = authRes.user.uid;
+        callerIdToken = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+        const roleCheck = await authorizePortalRole(authHeader, dbAdmin, [
+          "wakala",
+          "vendor",
+          "merchant",
+          "merchant_pos",
+          "agent",
+          "admin",
+        ]);
+        isPrivilegedCaller = Boolean(roleCheck.ok);
+        const targetUid = String(body.uid || body.id || "").trim();
+        if (!isPrivilegedCaller && targetUid && targetUid !== callerUid && !targetUid.startsWith("face_")) {
+          return res.status(403).json({ ok: false, error: "Huna ruhusa ya kusajili kiganja cha akaunti nyingine." });
+        }
+      } else if (waToken && waPhone && verifyWhatsAppWalletToken(waToken, waPhone)) {
+        const norm9 = normalizeTz9Digits(waPhone);
+        callerUid = norm9 ? `face_0${norm9}` : "";
+        isPrivilegedCaller = false;
+      } else {
+        return res.status(401).json({
+          ok: false,
+          error: "Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza ili kuhifadhi usajili wa kiganja.",
+        });
       }
+
       const result = await upsertWakalaFaceCustomer(
         dbAdmin,
         {
           ...body,
-          uid: isPrivilegedCaller ? body.uid : authRes.user.uid,
+          uid: isPrivilegedCaller ? body.uid : callerUid,
           enrollMode: (body && body.enrollMode) || "palm",
         },
-        { callerUid: authRes.user.uid, callerIdToken, isPrivilegedCaller }
+        { callerUid, callerIdToken, isPrivilegedCaller }
       );
       if (!result.ok) {
         return res.status(400).json(result);
@@ -1870,6 +1961,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         "wakala",
         "vendor",
         "merchant",
+        "merchant_pos",
         "agent",
         "admin",
       ]);
@@ -1891,6 +1983,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         "wakala",
         "vendor",
         "merchant",
+        "merchant_pos",
         "agent",
         "admin",
       ]);
@@ -1910,7 +2003,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(result.statusCode || 400).json({
           ok: false,
           insufficientBalance: Boolean(result.insufficientBalance),
-          error: result.error || "Imeshindwa kukamilisha muamala.",
+          error: result.error || "Imeshindikana kukamilisha muamala.",
         });
       }
 
@@ -1961,6 +2054,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         "wakala",
         "vendor",
         "merchant",
+        "merchant_pos",
         "agent",
         "admin",
       ]);
@@ -2130,7 +2224,14 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!refCode) return res.status(400).json({ ok: false, error: "refCode is required" });
       const link = await getEnhancedPaymentLink(dbAdmin, refCode);
       if (!link) return res.status(404).json({ ok: false, error: "Link ya malipo haikupatikana." });
-      return res.json({ ok: true, link });
+      const authRes = await verifyUserBearerToken(req.headers.authorization).catch(() => ({ ok: false }));
+      const safeLink = authRes.ok
+        ? link
+        : {
+            ...link,
+            merchantPhone: undefined,
+          };
+      return res.json({ ok: true, link: safeLink });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kusoma link ya malipo." });
     }
@@ -4536,6 +4637,22 @@ The JSON output must contain the following keys:
 
   app.get("/api/health", (_req, res) => {
     res.status(200).json({ status: "ok", port: PORT });
+  });
+
+  // Ensure API errors (including PayloadTooLargeError or malformed JSON) return structured JSON rather than HTML
+  app.use("/api", (err: any, _req: any, res: any, next: any) => {
+    if (!err) return next();
+    const status = Number(err.status || err.statusCode || 500);
+    if (err.type === "entity.too.large" || status === 413) {
+      return res.status(413).json({
+        ok: false,
+        error: "Faili au picha ni kubwa mno. Tafadhali punguza ukubwa au piga upya.",
+      });
+    }
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      ok: false,
+      error: err?.message || "Hitilafu ya seva kwenye /api.",
+    });
   });
 
   // Non-blocking Vite middleware initialization so Express binds TCP port immediately without health-check timeouts

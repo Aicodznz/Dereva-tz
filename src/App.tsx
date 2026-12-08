@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
 import { LanguageProvider } from './LanguageContext';
 import { CartProvider } from './CartContext';
@@ -58,15 +58,67 @@ import { PresenceAndActivityMonitor } from './components/PresenceAndActivityMoni
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
   if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
-  return user ? <>{children}</> : <Navigate to="/login" replace />;
+  return user ? (
+    <>{children}</>
+  ) : (
+    <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />
+  );
+}
+
+function PapoPayRoute({ children }: { children: React.ReactNode }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  const params = new URLSearchParams(location.search);
+  const payRef = (params.get('ref') || '').trim();
+  const waToken = (params.get('wt') || '').trim();
+  const hasPayDeepLink =
+    (location.pathname === '/pay' && payRef.length > 0) ||
+    waToken.length >= 16;
+  if (!user && !hasPayDeepLink) {
+    return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
+  }
+  return <>{children}</>;
+}
+
+function WakalaRoute({ children }: { children: React.ReactNode }) {
+  const { user, profile, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  if (!user) {
+    return <Navigate to="/wakala/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
+  }
+  const role = String(profile?.role || '').toLowerCase();
+  if (profile && role !== 'wakala' && role !== 'agent' && role !== 'admin') {
+    return <Navigate to="/" replace />;
+  }
+  return <>{children}</>;
+}
+
+function MerchantRoute({ children }: { children: React.ReactNode }) {
+  const { user, profile, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  if (!user) {
+    return <Navigate to="/merchant/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
+  }
+  const role = String(profile?.role || '').toLowerCase();
+  if (profile && role !== 'merchant_pos' && role !== 'merchant' && role !== 'vendor' && role !== 'admin') {
+    return <Navigate to="/" replace />;
+  }
+  return <>{children}</>;
 }
 
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { user, profile, loading } = useAuth();
   if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
-  if (!user || profile?.role !== 'admin') {
-    return <Navigate to="/" />;
+  if (!user) {
+    return <Navigate to="/login" replace />;
+  }
+  if (profile?.role !== 'admin') {
+    return <Navigate to="/" replace />;
   }
   return <>{children}</>;
 }
@@ -97,19 +149,19 @@ function AppContent() {
       <PresenceAndActivityMonitor />
       <ScrollToTop />
       <Routes>
-        {/* Auth & Public Standalone Routes (No Layout) */}
+        {/* Auth & Tokenized Standalone Routes (No Layout) */}
         <Route path="/login" element={<Login />} />
         <Route path="/staff/login" element={<StaffLogin />} />
-        <Route path="/status/:vendorId" element={<PublicStatusDisplay />} />
-        <Route path="/verify-receipt/:id" element={<PublicReceiptVerification />} />
+        <Route path="/status/:vendorId" element={<PrivateRoute><PublicStatusDisplay /></PrivateRoute>} />
+        <Route path="/verify-receipt/:id" element={<PrivateRoute><PublicReceiptVerification /></PrivateRoute>} />
         <Route path="/track/:rideId" element={<PublicLiveTripTracker />} />
-        <Route path="/track" element={<PublicLiveTripTracker />} />
+        <Route path="/track" element={<PrivateRoute><PublicLiveTripTracker /></PrivateRoute>} />
         <Route path="/safari/track" element={<PublicLiveTripTracker />} />
-        <Route path="/instant-ride/:driverId" element={<InstantQrRide />} />
-        <Route path="/instant-ride" element={<InstantQrRide />} />
-        <Route path="/ride/qr/:driverId" element={<InstantQrRide />} />
-        <Route path="/ride/qr" element={<InstantQrRide />} />
-        <Route path="/instant-ride/trip/:rideId" element={<InstantQrRide />} />
+        <Route path="/instant-ride/:driverId" element={<PrivateRoute><InstantQrRide /></PrivateRoute>} />
+        <Route path="/instant-ride" element={<PrivateRoute><InstantQrRide /></PrivateRoute>} />
+        <Route path="/ride/qr/:driverId" element={<PrivateRoute><InstantQrRide /></PrivateRoute>} />
+        <Route path="/ride/qr" element={<PrivateRoute><InstantQrRide /></PrivateRoute>} />
+        <Route path="/instant-ride/trip/:rideId" element={<PrivateRoute><InstantQrRide /></PrivateRoute>} />
         <Route path="/register" element={<RegisterChoice />} />
         <Route path="/register/customer" element={<RegisterCustomer />} />
         <Route path="/register/driver" element={<RegisterDriver />} />
@@ -123,36 +175,36 @@ function AppContent() {
         <Route path="/pos/login" element={<MerchantLogin />} />
 
         {/* Dedicated Wakala & Merchant POS Standalone Portals */}
-        <Route path="/wakala" element={<WakalaDashboard />} />
-        <Route path="/wakala/dashboard" element={<WakalaDashboard />} />
-        <Route path="/merchant" element={<MerchantPOSDashboard />} />
-        <Route path="/merchant/dashboard" element={<MerchantPOSDashboard />} />
-        <Route path="/merchant-pos" element={<MerchantPOSDashboard />} />
-        <Route path="/pos" element={<MerchantPOSDashboard />} />
+        <Route path="/wakala" element={<WakalaRoute><WakalaDashboard /></WakalaRoute>} />
+        <Route path="/wakala/dashboard" element={<WakalaRoute><WakalaDashboard /></WakalaRoute>} />
+        <Route path="/merchant" element={<MerchantRoute><MerchantPOSDashboard /></MerchantRoute>} />
+        <Route path="/merchant/dashboard" element={<MerchantRoute><MerchantPOSDashboard /></MerchantRoute>} />
+        <Route path="/merchant-pos" element={<MerchantRoute><MerchantPOSDashboard /></MerchantRoute>} />
+        <Route path="/pos" element={<MerchantRoute><MerchantPOSDashboard /></MerchantRoute>} />
 
         {/* App Routes (With Layout) */}
         <Route element={<Layout />}>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/dashboard" element={<Dashboard />} />
-          <Route path="/taxi/track" element={<PublicLiveTripTracker />} />
-          <Route path="/table/:vendorId/:tableId" element={<TableSession />} />
-          <Route path="/services" element={<SuperServicesHub />} />
-          <Route path="/services-hub" element={<SuperServicesHub />} />
-          <Route path="/services/:serviceId" element={<SuperServicesHub />} />
-          <Route path="/service/:id" element={<ServiceDetail />} />
-          <Route path="/product/:id" element={<ProductDetail />} />
-          <Route path="/vendor/:id" element={<VendorStore />} />
-          <Route path="/taxi" element={<TaxiBooking />} />
-          <Route path="/daladala" element={<DaladalaHome />} />
-          <Route path="/service/daladala" element={<DaladalaHome />} />
-          <Route path="/papopay" element={<PapoPayHome />} />
-          <Route path="/service/papopay" element={<PapoPayHome />} />
-          <Route path="/pay" element={<PapoPayHome />} />
-          <Route path="/car-rental" element={<CarRental />} />
-          <Route path="/print" element={<PrintService />} />
-          <Route path="/service/print" element={<PrintService />} />
-          <Route path="/events" element={<EventsBooking />} />
-          <Route path="/service/matukio" element={<EventsBooking />} />
+          <Route path="/" element={<PrivateRoute><Dashboard /></PrivateRoute>} />
+          <Route path="/dashboard" element={<PrivateRoute><Dashboard /></PrivateRoute>} />
+          <Route path="/taxi/track" element={<PrivateRoute><PublicLiveTripTracker /></PrivateRoute>} />
+          <Route path="/table/:vendorId/:tableId" element={<PrivateRoute><TableSession /></PrivateRoute>} />
+          <Route path="/services" element={<PrivateRoute><SuperServicesHub /></PrivateRoute>} />
+          <Route path="/services-hub" element={<PrivateRoute><SuperServicesHub /></PrivateRoute>} />
+          <Route path="/services/:serviceId" element={<PrivateRoute><SuperServicesHub /></PrivateRoute>} />
+          <Route path="/service/:id" element={<PrivateRoute><ServiceDetail /></PrivateRoute>} />
+          <Route path="/product/:id" element={<PrivateRoute><ProductDetail /></PrivateRoute>} />
+          <Route path="/vendor/:id" element={<PrivateRoute><VendorStore /></PrivateRoute>} />
+          <Route path="/taxi" element={<PrivateRoute><TaxiBooking /></PrivateRoute>} />
+          <Route path="/daladala" element={<PrivateRoute><DaladalaHome /></PrivateRoute>} />
+          <Route path="/service/daladala" element={<PrivateRoute><DaladalaHome /></PrivateRoute>} />
+          <Route path="/papopay" element={<PapoPayRoute><PapoPayHome /></PapoPayRoute>} />
+          <Route path="/service/papopay" element={<PapoPayRoute><PapoPayHome /></PapoPayRoute>} />
+          <Route path="/pay" element={<PapoPayRoute><PapoPayHome /></PapoPayRoute>} />
+          <Route path="/car-rental" element={<PrivateRoute><CarRental /></PrivateRoute>} />
+          <Route path="/print" element={<PrivateRoute><PrintService /></PrivateRoute>} />
+          <Route path="/service/print" element={<PrivateRoute><PrintService /></PrivateRoute>} />
+          <Route path="/events" element={<PrivateRoute><EventsBooking /></PrivateRoute>} />
+          <Route path="/service/matukio" element={<PrivateRoute><EventsBooking /></PrivateRoute>} />
           <Route path="/taxi/history" element={<PrivateRoute><TaxiHistory /></PrivateRoute>} />
           <Route path="/service/vifurushi" element={<PrivateRoute><ParcelHome /></PrivateRoute>} />
           <Route path="/parcel/history" element={<PrivateRoute><ParcelHistory /></PrivateRoute>} />
@@ -160,13 +212,13 @@ function AppContent() {
           <Route path="/parcel-request/:category" element={<PrivateRoute><ParcelRequestFlow /></PrivateRoute>} />
           <Route path="/checkout" element={<PrivateRoute><Checkout /></PrivateRoute>} />
           <Route path="/profile" element={<PrivateRoute><Profile /></PrivateRoute>} />
-          <Route path="/my-orders" element={<MyOrders />} />
-          <Route path="/orders" element={<MyOrders />} />
-          <Route path="/track-orders" element={<MyOrders />} />
+          <Route path="/my-orders" element={<PrivateRoute><MyOrders /></PrivateRoute>} />
+          <Route path="/orders" element={<PrivateRoute><MyOrders /></PrivateRoute>} />
+          <Route path="/track-orders" element={<PrivateRoute><MyOrders /></PrivateRoute>} />
           <Route path="/chat" element={<PrivateRoute><Chat /></PrivateRoute>} />
           <Route path="/notifications" element={<PrivateRoute><Notifications /></PrivateRoute>} />
           <Route path="/role-selection" element={<PrivateRoute><RoleSelection /></PrivateRoute>} />
-          <Route path="/delivery-robot" element={<DeliveryRobotManager />} />
+          <Route path="/delivery-robot" element={<PrivateRoute><DeliveryRobotManager /></PrivateRoute>} />
           <Route path="/admin" element={<AdminRoute><AdminDashboard /></AdminRoute>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>

@@ -142,8 +142,12 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
     } catch {}
   };
 
+  const prevOpenRef = useRef<boolean>(false);
+
   useEffect(() => {
-    if (isOpen) {
+    const justOpened = isOpen && !prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+    if (justOpened) {
       if (initialName && !isInvalidPlaceholderName(initialName)) {
         setFullName(initialName);
       } else if (isInvalidPlaceholderName(fullName)) {

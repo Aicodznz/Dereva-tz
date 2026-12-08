@@ -1,4 +1,5 @@
 import React from 'react';
+import { Navigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import CustomerDashboard from './CustomerDashboard';
 import VendorDashboard from './VendorDashboard';
@@ -9,11 +10,13 @@ import ParcelHome from './parcel/ParcelHome';
 import ParcelPartnerController from './parcel/partner/ParcelPartnerController';
 
 export default function Dashboard() {
-  const { profile, loading } = useAuth();
+  const { user, profile, loading } = useAuth();
 
   if (loading) return <div className="flex items-center justify-center h-64">Loading...</div>;
 
-  if (!profile) return <CustomerDashboard />;
+  if (!user) return <Navigate to="/login" replace />;
+
+  if (!profile) return <div className="flex items-center justify-center h-64">Inapakia wasifu wako...</div>;
 
   console.log('Current profile role:', profile.role);
 

@@ -1,27 +1,64 @@
 import { getFirestoreDb } from '../_lib/getFirestoreDb';
 import { lookupCustomerAllTrackables } from '../_lib/metaBot';
+import { applyCorsHeaders, authorizePortalRole, authorizeWalletOwnerOrAdmin, normalizeTz9Digits } from '../_lib/userAuth';
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+  if (applyCorsHeaders(req, res)) return;
+  if (req.method !== 'GET') {
+    return res.status(405).json({ error: 'Method not allowed', items: [] });
   }
 
   try {
     const dbAdmin = getFirestoreDb();
-    const phone = typeof req.query?.phone === 'string' ? req.query.phone : '';
-    const uid = typeof req.query?.uid === 'string' ? req.query.uid : '';
-    const code = typeof req.query?.code === 'string' ? req.query.code : '';
-    const senderId = typeof req.query?.senderId === 'string' ? req.query.senderId : '';
+    const rawPhone = typeof req.query?.phone === 'string' ? req.query.phone.trim() : '';
+    const rawUid = typeof req.query?.uid === 'string' ? req.query.uid.trim() : '';
+    const code = typeof req.query?.code === 'string' ? req.query.code.trim() : '';
+    const senderId = typeof req.query?.senderId === 'string' ? req.query.senderId.trim() : '';
 
-    if (!phone && !uid && !code && !senderId) {
+    const adminCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, ['admin']);
+    let callerUid = adminCheck.ok ? adminCheck.user?.uid || '' : '';
+    let isAdmin = adminCheck.ok;
+
+    if (!isAdmin) {
+      const ownerAuth = await authorizeWalletOwnerOrAdmin(req.headers.authorization, dbAdmin, {
+        uid: rawUid || undefined,
+        phone: rawPhone || undefined,
+      });
+      if (!ownerAuth.ok) {
+        return res.status(ownerAuth.status || 401).json({
+          error: ownerAuth.error || 'Tafadhali ingia kwenye akaunti yako kwanza.',
+          items: [],
+        });
+      }
+      isAdmin = ownerAuth.via === 'admin';
+      callerUid = ownerAuth.callerUid || '';
+    }
+
+    const effectiveUid = isAdmin ? rawUid : (callerUid || rawUid);
+    if (!rawPhone && !effectiveUid && !code && !senderId) {
       return res.status(200).json({ items: [] });
     }
 
-    const items = await lookupCustomerAllTrackables(dbAdmin, { phone, uid, code, senderId });
+    let items = await lookupCustomerAllTrackables(dbAdmin, {
+      phone: rawPhone,
+      uid: effectiveUid,
+      code,
+      senderId,
+    });
+
+    if (!isAdmin && callerUid) {
+      const callerPhone9 = normalizeTz9Digits(rawPhone);
+      items = (items || []).filter((it: any) => {
+        const raw = it?.raw || {};
+        const docUid = String(raw.customerId || raw.passengerId || raw.userId || raw.uid || '').trim();
+        if (docUid && docUid === callerUid) return true;
+        const docPhone9 = normalizeTz9Digits(
+          raw.customerPhone || raw.phone || raw.phoneNumber || raw.senderPhone || raw.customerInfo?.phone || ''
+        );
+        return Boolean(callerPhone9 && docPhone9 && docPhone9 === callerPhone9);
+      });
+    }
+
     return res.status(200).json({ items });
   } catch (err: any) {
     console.error('[Vercel Orders Track] Error:', err);

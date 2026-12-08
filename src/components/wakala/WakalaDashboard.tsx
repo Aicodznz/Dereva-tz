@@ -12,7 +12,8 @@ import {
   Lock, KeyRound, Download, Copy, Upload, Hand
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../AuthContext';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { pushNotificationService } from '../../utils/pushNotificationService';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
@@ -75,91 +76,66 @@ export interface SimulatedCustomer {
   source?: 'firestore' | 'local' | 'demo';
 }
 
-const DEFAULT_WAKALA_CLIENTS: SimulatedCustomer[] = [
-  {
-    id: 'cust_baraka',
-    name: 'Baraka Juma Mrema (Demo)',
-    phone: '0754 892 100',
-    faceEmbeddingId: 'EMB-TZ-DAR-9821-VERIFIED',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-    isRegistered: true,
-    nidaNumber: '19880412-14102-00001-24'
-  },
-  {
-    id: 'cust_zawadi',
-    name: 'Zawadi Bakari Said',
-    phone: '0713 401 200',
-    faceEmbeddingId: 'EMB-TZ-DAR-4102-VERIFIED',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-    isRegistered: true,
-    nidaNumber: '19930725-21040-00002-18'
-  },
-  {
-    id: 'cust_kelvin',
-    name: 'Kelvin Mwamba',
-    phone: '0788 619 450',
-    faceEmbeddingId: 'EMB-TZ-DAR-7719-VERIFIED',
-    avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80',
-    isRegistered: true,
-    nidaNumber: '19961103-31890-00003-91'
-  },
-  {
-    id: 'cust_no_face',
-    name: 'Amina Hamisi (Akaunti Ipo, Bado Uso)',
-    phone: '0714 888 333',
-    faceEmbeddingId: 'NOT_ENROLLED',
-    avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150&auto=format&fit=crop&q=80',
-    isRegistered: false,
-    hasAccountButNoFace: true,
-    nidaNumber: '19950312-51203-00004-55'
-  },
-  {
-    id: 'cust_unregistered',
-    name: 'Mgeni Hajajisajili (Unknown Visitor)',
-    phone: '0769 000 000',
-    faceEmbeddingId: 'UNREGISTERED_NULL',
-    avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
-    isRegistered: false
-  }
-];
+const DEFAULT_WAKALA_CLIENTS: SimulatedCustomer[] = [];
 
 export type WakalaServiceTab = 'deposit' | 'withdraw' | 'airtime' | 'bills' | 'send_money' | 'statement';
 
 export default function WakalaDashboard() {
   const navigate = useNavigate();
+  const { user, profile, loading: authLoading, logout } = useAuth();
 
-  // Load wakala profile from storage
+  // Derive wakala profile from authenticated user profile (no hardcoded demo identity/balances)
   const [wakalaProfile, setWakalaProfile] = useState(() => {
     try {
       const saved = localStorage.getItem('papopay_current_wakala');
       if (saved) return JSON.parse(saved);
     } catch {}
     return {
-      wakalaId: 'TZ-WAKALA-0842-DAR',
-      businessName: 'Wakala wa PapoPay - Dar Express',
-      agentName: 'Amani Tarimo (Wakala)',
-      phone: '0754 892 100',
-      location: 'Dar es Salaam, Posta / Kariakoo',
-      wakalaFloatBalance: 8500000,
-      commissionEarned: 38400,
-      role: 'wakala'
+      wakalaId: (profile as any)?.wakalaId || user?.uid?.slice(0, 12).toUpperCase() || '',
+      businessName: (profile as any)?.businessName || 'Kituo cha Wakala',
+      agentName: (profile as any)?.agentName || profile?.fullName || profile?.displayName || 'Wakala',
+      phone: profile?.phoneNumber || profile?.phone || '',
+      location: (profile as any)?.location || '',
+      wakalaFloatBalance: Number((profile as any)?.wakalaFloatBalance ?? 0),
+      commissionEarned: Number((profile as any)?.commissionEarned ?? 0),
+      role: profile?.role || 'wakala'
     };
   });
 
-  const [floatBalance, setFloatBalance] = useState<number>(wakalaProfile.wakalaFloatBalance || 8500000);
-  const [commissionEarned, setCommissionEarned] = useState<number>(wakalaProfile.commissionEarned || 38400);
+  useEffect(() => {
+    if (!profile) return;
+    setWakalaProfile((prev: any) => ({
+      ...prev,
+      wakalaId: (profile as any)?.wakalaId || prev.wakalaId || user?.uid?.slice(0, 12).toUpperCase() || '',
+      businessName: (profile as any)?.businessName || prev.businessName || 'Kituo cha Wakala',
+      agentName: (profile as any)?.agentName || profile?.fullName || profile?.displayName || prev.agentName || 'Wakala',
+      phone: profile?.phoneNumber || profile?.phone || prev.phone || '',
+      location: (profile as any)?.location || prev.location || '',
+      wakalaFloatBalance:
+        typeof (profile as any)?.wakalaFloatBalance === 'number'
+          ? (profile as any).wakalaFloatBalance
+          : prev.wakalaFloatBalance || 0,
+      commissionEarned:
+        typeof (profile as any)?.commissionEarned === 'number'
+          ? (profile as any).commissionEarned
+          : prev.commissionEarned || 0,
+    }));
+    if (typeof (profile as any)?.wakalaFloatBalance === 'number') {
+      setFloatBalance((profile as any).wakalaFloatBalance);
+    }
+    if (typeof (profile as any)?.commissionEarned === 'number') {
+      setCommissionEarned((profile as any).commissionEarned);
+    }
+  }, [profile, user?.uid]);
+
+  const [floatBalance, setFloatBalance] = useState<number>(Number(wakalaProfile.wakalaFloatBalance || 0));
+  const [commissionEarned, setCommissionEarned] = useState<number>(Number(wakalaProfile.commissionEarned || 0));
 
   // Active top-level navigation: POS Kaunta Hub vs Wakala wa Kawaida vs Ledger
   const [portalMode, setPortalMode] = useState<'pos_hub' | 'wakala_kawaida' | 'terminal' | 'ledger' | 'float_mgmt'>('pos_hub');
 
-  // Customer DB hydrated from Firestore + localStorage (+ optional Demo profiles)
-  const [customers, setCustomers] = useState<SimulatedCustomer[]>(() => {
-    return DEFAULT_WAKALA_CLIENTS.map(c => ({
-      ...c,
-      normalizedPhone: normalizeTzPhone(c.phone),
-      source: 'demo' as const
-    }));
-  });
+  // Customer DB hydrated from Firestore (real enrolled customers only)
+  const [customers, setCustomers] = useState<SimulatedCustomer[]>([]);
   const customersRef = useRef<SimulatedCustomer[]>(customers);
   useEffect(() => {
     customersRef.current = customers;
@@ -2057,6 +2033,9 @@ export default function WakalaDashboard() {
     toast.success(`Mteja ${newClient.name} amesajiliwa! Sasa mfumo umemtambua.`, { icon: '🎉' });
   };
 
+  if (authLoading) return null;
+  if (!user) return <Navigate to="/wakala/login" replace />;
+
   return (
     <div className="min-h-screen bg-[#070b14] text-white flex flex-col font-sans w-full max-w-full overflow-x-hidden pb-24 lg:pb-8">
       {/* TOP WAKALA PORTAL HEADER */}
@@ -2119,10 +2098,12 @@ export default function WakalaDashboard() {
 
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 localStorage.removeItem('papopay_current_wakala');
+                localStorage.removeItem('papopay_active_role');
+                await logout();
                 toast.info("Umetoka kwenye Portal ya Wakala.");
-                navigate('/wakala/login');
+                navigate('/wakala/login', { replace: true });
               }}
               className="p-1.5 sm:px-3.5 sm:py-2 rounded-xl sm:rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 font-bold text-xs flex items-center gap-1.5 transition-colors shrink-0"
               title="Ondoka kwenye kituo"
@@ -2438,21 +2419,6 @@ export default function WakalaDashboard() {
               >
                 <Camera className="w-3.5 h-3.5 shrink-0" />
                 <span>Live Camera</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDetectionMode('test_profiles');
-                  triggerFaceSearch(activeSubject);
-                }}
-                className={`px-3 py-1.5 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all text-xs cursor-pointer ${
-                  detectionMode === 'test_profiles'
-                    ? 'bg-emerald-500 text-neutral-950 shadow-md'
-                    : 'text-neutral-400 hover:text-white'
-                }`}
-              >
-                <User className="w-3.5 h-3.5 shrink-0" />
-                <span>Demo</span>
               </button>
             </div>
 
@@ -2874,14 +2840,10 @@ export default function WakalaDashboard() {
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setDetectionMode(detectionMode === 'live_camera' ? 'test_profiles' : 'live_camera')}
-                      className="px-2.5 py-1 rounded-xl bg-white/5 hover:bg-white/10 text-[10px] text-cyan-300 font-mono border border-white/10 flex items-center gap-1.5 transition-colors"
-                    >
-                      {detectionMode === 'live_camera' ? <Camera className="w-3 h-3 text-cyan-400" /> : <User className="w-3 h-3 text-emerald-400" />}
-                      <span>{detectionMode === 'live_camera' ? 'Modi ya Live Camera' : 'Modi ya Demo'}</span>
-                    </button>
+                    <span className="px-2.5 py-1 rounded-xl bg-white/5 text-[10px] text-cyan-300 font-mono border border-white/10 flex items-center gap-1.5">
+                      <Camera className="w-3 h-3 text-cyan-400" />
+                      <span>Modi ya Live Camera</span>
+                    </span>
                   </div>
                 </div>
 
@@ -4038,17 +4000,6 @@ export default function WakalaDashboard() {
                             <RefreshCw className={`w-4 h-4 ${isSearchingRef.current ? 'animate-spin' : ''}`} />
                             <span>{isSearchingRef.current ? 'Inachanganua...' : 'Skani Uso Pekee'}</span>
                           </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDetectionMode('test_profiles');
-                              triggerFaceSearch(activeSubject);
-                            }}
-                            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer transition-colors"
-                          >
-                            Demo Profiles
-                          </button>
                         </div>
                       </div>
                     )}
@@ -4291,30 +4242,12 @@ export default function WakalaDashboard() {
                       >
                         Live Camera
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDetectionMode('test_profiles');
-                          triggerFaceSearch(activeSubject);
-                        }}
-                        className={`px-3 py-1.5 rounded-lg font-bold text-xs cursor-pointer transition-all ${
-                          detectionMode === 'test_profiles'
-                            ? 'bg-emerald-500 text-neutral-950 font-black'
-                            : 'text-neutral-400 hover:text-white'
-                        }`}
-                      >
-                        Demo Mteja
-                      </button>
                     </div>
 
                     <button
                       type="button"
                       onClick={() => {
-                        if (detectionMode === 'live_camera') {
-                          executeLiveCameraSearch();
-                        } else {
-                          triggerFaceSearch(activeSubject);
-                        }
+                        executeLiveCameraSearch();
                       }}
                       className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
@@ -4323,18 +4256,15 @@ export default function WakalaDashboard() {
                     </button>
                   </div>
 
-                  {/* SYNCED REGISTERED CUSTOMERS + DEMO SELECTOR */}
+                  {/* SYNCED REGISTERED CUSTOMERS */}
                   {(() => {
                     const realEnrolled = customers.filter((c) => c.source !== 'demo' && c.isRegistered);
-                    const displayList =
-                      realEnrolled.length > 0 ? realEnrolled.slice(0, 6) : customers.slice(0, 3);
+                    const displayList = realEnrolled.slice(0, 6);
                     return (
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[10px] uppercase font-bold text-neutral-400 tracking-wider">
-                            {realEnrolled.length > 0
-                              ? `Wateja Waliosajiliwa Uso (${realEnrolled.length} Mfumoni):`
-                              : 'Wateja wa Mfano (Demo Biometric Profiles):'}
+                            {`Wateja Waliosajiliwa Uso (${realEnrolled.length} Mfumoni):`}
                           </span>
                           <button
                             type="button"
@@ -5078,24 +5008,6 @@ export default function WakalaDashboard() {
                 </button>
               </div>
 
-              {/* DEMO SHORTCUT BUTTON (Only shown for simulated demo profiles) */}
-              {matchedCustomer?.source === 'demo' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEnteredPin('1234');
-                    triggerHapticTap();
-                  }}
-                  className={`w-full py-1.5 rounded-xl text-[11px] font-mono font-bold border transition-colors cursor-pointer ${
-                    pinModalMode === 'deposit'
-                      ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/20'
-                      : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/20'
-                  }`}
-                >
-                  Tumia PIN ya Mfano (1234)
-                </button>
-              )}
-
               {/* ACTION BUTTONS */}
               <div className="flex items-center gap-2 pt-1">
                 <button
@@ -5298,7 +5210,7 @@ export default function WakalaDashboard() {
                       maxLength={4}
                       value={regPin}
                       onChange={(e) => setRegPin(e.target.value)}
-                      placeholder="1234"
+                      placeholder="****"
                       className="w-full px-3.5 py-2.5 rounded-xl bg-black/50 border border-white/15 text-white text-xs font-mono font-bold tracking-widest focus:outline-none focus:border-emerald-400"
                     />
                   </div>

@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import AuthLayout from './AuthLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Phone, Lock, Eye, EyeOff, Loader2, Store, Banknote, ShieldCheck, ArrowRight } from 'lucide-react';
+import { Phone, Lock, Eye, EyeOff, Loader2, Store, Banknote } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { toast } from 'sonner';
@@ -12,8 +12,17 @@ export default function WakalaLogin() {
   const [phoneOrEmail, setPhoneOrEmail] = useState('');
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
-  const { login } = useAuth();
+  const { login, user, profile, loading: authLoading } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!authLoading && user && profile) {
+      const role = String(profile.role || '').toLowerCase();
+      if (role === 'wakala' || role === 'agent' || role === 'admin') {
+        navigate('/wakala/dashboard', { replace: true });
+      }
+    }
+  }, [user, profile, authLoading, navigate]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,59 +39,18 @@ export default function WakalaLogin() {
     try {
       await login(emailToUse, pin.padEnd(6, '0'));
       toast.success('Karibu kwenye Portal ya Wakala!');
-      navigate('/wakala/dashboard');
+      navigate('/wakala/dashboard', { replace: true });
     } catch (err: any) {
-      console.warn("Firebase signin error, using saved wakala session fallback:", err);
-      // Check saved wakala profile in localStorage
-      const savedWakala = localStorage.getItem('papopay_current_wakala');
-      if (savedWakala) {
-        toast.success('Umeingia kwenye Portal ya Wakala kikamilifu!');
-        navigate('/wakala/dashboard');
+      console.error('Wakala login failed:', err);
+      const code = err?.code || '';
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        toast.error('Namba ya simu/barua pepe au PIN ya Wakala si sahihi.');
       } else {
-        // Create demo wakala session
-        const demoWakala = {
-          wakalaId: 'TZ-WAKALA-0842-DAR',
-          businessName: 'Wakala wa PapoPay - Dar Express',
-          agentName: 'Baraka Juma Mrema',
-          fullName: 'Baraka Juma Mrema',
-          phone: phoneOrEmail,
-          phoneNumber: phoneOrEmail,
-          email: emailToUse,
-          location: 'Dar es Salaam, Kinondoni',
-          wakalaFloatBalance: 8500000,
-          commissionEarned: 38400,
-          role: 'wakala',
-          isVerified: true
-        };
-        localStorage.setItem('papopay_current_wakala', JSON.stringify(demoWakala));
-        localStorage.setItem('papopay_active_role', 'wakala');
-        toast.success('Umeingia kwenye Portal ya Wakala!');
-        navigate('/wakala/dashboard');
+        toast.error(err?.message || 'Imeshindwa kuingia kwenye Portal ya Wakala.');
       }
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleDemoLogin = () => {
-    const demoWakala = {
-      wakalaId: 'TZ-WAKALA-0842-DAR',
-      businessName: 'Wakala wa PapoPay - Dar Express (Kituo Kikuu)',
-      agentName: 'Baraka Juma Mrema',
-      fullName: 'Baraka Juma Mrema',
-      phone: '0754 892 100',
-      phoneNumber: '0754 892 100',
-      email: 'baraka@wakala.papo.tz',
-      location: 'Dar es Salaam, Kariakoo / Posta',
-      wakalaFloatBalance: 8500000,
-      commissionEarned: 38400,
-      role: 'wakala',
-      isVerified: true
-    };
-    localStorage.setItem('papopay_current_wakala', JSON.stringify(demoWakala));
-    localStorage.setItem('papopay_active_role', 'wakala');
-    toast.success('Umeingia kama Wakala Demo: Dar Express (Kariakoo)');
-    navigate('/wakala/dashboard');
   };
 
   return (
@@ -157,17 +125,6 @@ export default function WakalaLogin() {
           )}
           <span>{loading ? 'Inaingia Kwenye Kituo...' : 'Ingia Kwenye Panel ya Wakala'}</span>
         </Button>
-
-        {/* Quick Instant Demo Login Button for seamless testing */}
-        <button
-          type="button"
-          onClick={handleDemoLogin}
-          className="w-full py-3 px-4 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 transition-colors"
-        >
-          <ShieldCheck className="w-4 h-4 text-emerald-500" />
-          <span>Fungua Wakala Demo (Dar Express - Kituo 0842)</span>
-          <ArrowRight className="w-3.5 h-3.5 ml-auto opacity-70" />
-        </button>
 
         <div className="text-center text-xs text-neutral-500 pt-2 space-y-1.5 border-t border-neutral-100 dark:border-neutral-800">
           <p>

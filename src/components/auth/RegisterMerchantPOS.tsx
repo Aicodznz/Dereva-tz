@@ -59,17 +59,8 @@ export default function RegisterMerchantPOS() {
       location: formData.location,
       settlementAccount: formData.settlementAccount,
       role: 'merchant_pos',
-      todaySales: 0,
-      todayCustomers: 0,
-      isVerified: true,
       registeredAt: new Date().toISOString()
     };
-
-    // Save locally for instant offline/demo persistent access
-    try {
-      localStorage.setItem('papopay_current_merchant', JSON.stringify(merchantProfile));
-      localStorage.setItem('papopay_active_role', 'merchant_pos');
-    } catch {}
 
     try {
       const emailToUse = formData.email?.includes('@') 
@@ -77,12 +68,15 @@ export default function RegisterMerchantPOS() {
         : `${formData.phone.replace(/\D/g, '') || 'pos'}@merchant.papo.tz`;
 
       await signUp(emailToUse, formData.pin.padEnd(6, '0'), 'merchant_pos', merchantProfile);
+      try {
+        localStorage.setItem('papopay_current_merchant', JSON.stringify(merchantProfile));
+        localStorage.setItem('papopay_active_role', 'merchant_pos');
+      } catch {}
       toast.success(`Hongera! Terminal ya ${formData.businessName} imesajiliwa kikamilifu.`);
-      navigate('/merchant/dashboard');
+      navigate('/merchant/dashboard', { replace: true });
     } catch (err: any) {
-      console.warn("Firebase fallback active, continuing with local merchant profile:", err);
-      toast.success(`Biashara ya ${formData.businessName} imethibitishwa na kusajiliwa!`);
-      navigate('/merchant/dashboard');
+      console.error('Merchant POS signup failed:', err);
+      toast.error(err?.message || 'Imeshindwa kusajili Merchant POS. Tafadhali jaribu tena.');
     } finally {
       setLoading(false);
     }

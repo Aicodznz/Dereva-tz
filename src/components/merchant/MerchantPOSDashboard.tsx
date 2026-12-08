@@ -9,7 +9,8 @@ import {
   CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../AuthContext';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
 import { BiometricPalmCanvas, PalmTrackResult } from '../papopay/BiometricPalmCanvas';
@@ -84,85 +85,54 @@ interface SimulatedCustomer {
   source?: 'firestore' | 'local' | 'demo';
 }
 
-const POS_CLIENTS_DB: SimulatedCustomer[] = [
-  {
-    id: 'cust_baraka',
-    name: 'Baraka Juma Mrema',
-    phone: '0754 *** 892',
-    faceEmbeddingId: 'EMB-TZ-DAR-9821-VERIFIED',
-    hasFaceEnrolled: true,
-    hasPalmEnrolled: true,
-    palmEmbeddingId: 'PALM-TZ-DAR-9821-VERIFIED',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-    isRegistered: true
-  },
-  {
-    id: 'cust_zawadi',
-    name: 'Zawadi Bakari Said',
-    phone: '0713 *** 401',
-    faceEmbeddingId: 'EMB-TZ-DAR-4102-VERIFIED',
-    hasFaceEnrolled: true,
-    hasPalmEnrolled: true,
-    palmEmbeddingId: 'PALM-TZ-DAR-4102-VERIFIED',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-    isRegistered: true
-  },
-  {
-    id: 'cust_kelvin',
-    name: 'Kelvin Mwamba',
-    phone: '0788 *** 619',
-    faceEmbeddingId: 'EMB-TZ-DAR-7719-VERIFIED',
-    hasFaceEnrolled: true,
-    hasPalmEnrolled: true,
-    palmEmbeddingId: 'PALM-TZ-DAR-7719-VERIFIED',
-    avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80',
-    isRegistered: true
-  },
-  {
-    id: 'cust_unregistered',
-    name: 'Mgeni Hajajisajili (Unregistered)',
-    phone: '0769 *** 000',
-    faceEmbeddingId: 'UNREGISTERED_NULL',
-    hasFaceEnrolled: false,
-    hasPalmEnrolled: false,
-    avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
-    isRegistered: false
-  }
-];
+const POS_CLIENTS_DB: SimulatedCustomer[] = [];
 
 export default function MerchantPOSDashboard() {
   const navigate = useNavigate();
+  const { user, profile, loading: authLoading, logout } = useAuth();
 
-  // Load merchant profile from storage
+  // Derive merchant profile from authenticated user profile (no hardcoded demo identity/sales)
   const [merchantProfile, setMerchantProfile] = useState(() => {
     try {
       const saved = localStorage.getItem('papopay_current_merchant');
       if (saved) return JSON.parse(saved);
     } catch {}
     return {
-      posTerminalId: 'PAPO-POS-DUKA-412',
-      merchantStoreName: 'Duka la Rejareja & Supermarket - Mikocheni',
-      businessName: 'Duka la Rejareja & Supermarket - Mikocheni',
-      merchantCategory: 'duka' as MerchantCategory,
-      ownerName: 'Zawadi Bakari Said',
-      phone: '0713 401 200',
-      location: 'Dar es Salaam, Mikocheni B',
-      settlementAccount: 'CRDB Bank A/C: 0150 *** 990',
-      todaySales: 485000,
-      todayCustomers: 28,
-      role: 'merchant_pos'
+      posTerminalId: (profile as any)?.posTerminalId || user?.uid?.slice(0, 12).toUpperCase() || '',
+      merchantStoreName: (profile as any)?.merchantStoreName || (profile as any)?.businessName || 'Merchant POS',
+      businessName: (profile as any)?.businessName || (profile as any)?.merchantStoreName || 'Merchant POS',
+      merchantCategory: ((profile as any)?.merchantCategory || 'duka') as MerchantCategory,
+      ownerName: (profile as any)?.ownerName || profile?.fullName || profile?.displayName || 'Mmiliki',
+      phone: profile?.phoneNumber || profile?.phone || '',
+      location: (profile as any)?.location || '',
+      settlementAccount: (profile as any)?.settlementAccount || '',
+      todaySales: Number((profile as any)?.todaySales ?? 0),
+      todayCustomers: Number((profile as any)?.todayCustomers ?? 0),
+      role: profile?.role || 'merchant_pos'
     };
   });
 
+  useEffect(() => {
+    if (!profile) return;
+    setMerchantProfile((prev: any) => ({
+      ...prev,
+      posTerminalId: (profile as any)?.posTerminalId || prev.posTerminalId || user?.uid?.slice(0, 12).toUpperCase() || '',
+      merchantStoreName: (profile as any)?.merchantStoreName || (profile as any)?.businessName || prev.merchantStoreName || 'Merchant POS',
+      businessName: (profile as any)?.businessName || (profile as any)?.merchantStoreName || prev.businessName || 'Merchant POS',
+      merchantCategory: ((profile as any)?.merchantCategory || prev.merchantCategory || 'duka') as MerchantCategory,
+      ownerName: (profile as any)?.ownerName || profile?.fullName || profile?.displayName || prev.ownerName || 'Mmiliki',
+      phone: profile?.phoneNumber || profile?.phone || prev.phone || '',
+      location: (profile as any)?.location || prev.location || '',
+      settlementAccount: (profile as any)?.settlementAccount || prev.settlementAccount || '',
+    }));
+  }, [profile, user?.uid]);
+
   const [activeCategory, setActiveCategory] = useState<MerchantCategory>(merchantProfile.merchantCategory || 'duka');
-  const [todaySales, setTodaySales] = useState<number>(merchantProfile.todaySales || 485000);
-  const [todayCustomers, setTodayCustomers] = useState<number>(merchantProfile.todayCustomers || 28);
+  const [todaySales, setTodaySales] = useState<number>(Number(merchantProfile.todaySales || 0));
+  const [todayCustomers, setTodayCustomers] = useState<number>(Number(merchantProfile.todayCustomers || 0));
 
   // Cart state
-  const [cartItems, setCartItems] = useState<{ id: string; name: string; price: number; qty: number; icon: string }[]>([
-    { ...DEFAULT_CATALOG[0], qty: 1 },
-    { ...DEFAULT_CATALOG[2], qty: 1 }
-  ]);
+  const [cartItems, setCartItems] = useState<{ id: string; name: string; price: number; qty: number; icon: string }[]>([]);
 
   // Catalog state
   const [catalog, setCatalog] = useState<ProductItem[]>(DEFAULT_CATALOG);
@@ -170,10 +140,8 @@ export default function MerchantPOSDashboard() {
   const [newProductPrice, setNewProductPrice] = useState('');
   const [newProductIcon, setNewProductIcon] = useState('📦');
 
-  // Customer & Camera state
-  const [customers, setCustomers] = useState<SimulatedCustomer[]>(
-    POS_CLIENTS_DB.map((c) => ({ ...c, source: 'demo' as const }))
-  );
+  // Customer & Camera state (real enrolled Firestore customers only)
+  const [customers, setCustomers] = useState<SimulatedCustomer[]>([]);
   const [selectedCustomer, setSelectedCustomer] = useState<SimulatedCustomer | null>(null);
   const [scanMode, setScanMode] = useState<'live' | 'demo'>('live');
 
@@ -300,14 +268,11 @@ export default function MerchantPOSDashboard() {
           palmPhotoUrl: c.palmPhotoUrl,
           palmHandedness: c.palmHandedness,
           biometricProfile: c.biometricProfile,
-          avatar: c.photoUrl || c.palmPhotoUrl || POS_CLIENTS_DB[0].avatar,
+          avatar: c.photoUrl || c.palmPhotoUrl || '',
           isRegistered: c.isRegistered,
           source: c.source || 'firestore'
         }));
-      setCustomers([
-        ...liveMapped,
-        ...POS_CLIENTS_DB.map((c) => ({ ...c, source: 'demo' as const }))
-      ]);
+      setCustomers(liveMapped);
     });
     speak(`Karibu kwenye Kaunta ya POS ya ${merchantProfile.merchantStoreName}. Mfumo wa malipo ya uso na kiganja upo tayari.`);
     return () => {
@@ -675,6 +640,9 @@ export default function MerchantPOSDashboard() {
 
   const filteredCatalog = catalog.filter(item => item.category === activeCategory);
 
+  if (authLoading) return null;
+  if (!user) return <Navigate to="/merchant/login" replace />;
+
   return (
     <div className="min-h-screen bg-[#060a12] text-white flex flex-col">
       {/* TOP POS HEADER */}
@@ -725,10 +693,12 @@ export default function MerchantPOSDashboard() {
 
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 localStorage.removeItem('papopay_current_merchant');
+                localStorage.removeItem('papopay_active_role');
+                await logout();
                 toast.info("Umetoka kwenye Merchant POS.");
-                navigate('/merchant/login');
+                navigate('/merchant/login', { replace: true });
               }}
               className="p-2.5 sm:px-3.5 sm:py-2 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 font-bold text-xs flex items-center gap-1.5 transition-colors"
               title="Ondoka kwenye POS"
@@ -1067,19 +1037,9 @@ export default function MerchantPOSDashboard() {
                       setSelectedCustomer(null);
                       setVerificationPhase('idle');
                     }}
-                    className={`px-2.5 py-1 rounded-lg font-bold ${scanMode === 'live' ? 'bg-cyan-500 text-neutral-950' : 'text-neutral-400 hover:text-white'}`}
+                    className="px-2.5 py-1 rounded-lg font-bold bg-cyan-500 text-neutral-950"
                   >
                     Kamera Halisi
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setScanMode('demo');
-                      setSelectedCustomer(customers[0] || null);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg font-bold ${scanMode === 'demo' ? 'bg-amber-500 text-neutral-950' : 'text-neutral-400 hover:text-white'}`}
-                  >
-                    Demo Profaili
                   </button>
                 </div>
               </div>
@@ -1440,7 +1400,7 @@ export default function MerchantPOSDashboard() {
             palmPhotoUrl: c?.palmPhotoUrl || regData.palmPhotoUrl,
             palmHandedness: c?.palmHandedness || regData.palmHandedness,
             biometricProfile: c?.biometricProfile,
-            avatar: c?.palmPhotoUrl || c?.photoUrl || regData.palmPhotoUrl || POS_CLIENTS_DB[0].avatar,
+            avatar: c?.palmPhotoUrl || c?.photoUrl || regData.palmPhotoUrl || '',
             isRegistered: true,
             matchConfidence: 99.4,
             source: 'firestore'

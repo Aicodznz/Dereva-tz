@@ -148,6 +148,75 @@ export async function verifyUserBearerToken(
   }
 }
 
+function getFirebaseRestTarget(): { projectId: string; databaseId: string } | null {
+  try {
+    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      if (cfg?.projectId) {
+        return {
+          projectId: String(cfg.projectId),
+          databaseId: String(cfg.firestoreDatabaseId || '(default)'),
+        };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function decodeRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('arrayValue' in val) {
+    const values = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return values.map(decodeRestValue);
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchFirestoreDocRestWithToken(
+  collectionName: string,
+  docId: string,
+  idToken: string
+): Promise<Record<string, any> | null> {
+  const token = String(idToken || '').trim();
+  const target = getFirebaseRestTarget();
+  if (!token || !docId || !target) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return null;
+    const json = (await res.json().catch(() => null)) as any;
+    if (!json || typeof json !== 'object' || !json.fields) return null;
+    const data: Record<string, any> = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      data[k] = decodeRestValue(v);
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 export async function authorizePortalRole(
   authHeader: string | string[] | undefined,
   dbAdmin: any,
@@ -162,27 +231,42 @@ export async function authorizePortalRole(
     };
   }
 
+  const rawHeader = Array.isArray(authHeader) ? authHeader[0] : String(authHeader || '');
+  const idToken = rawHeader.replace(/^Bearer\s+/i, '').trim();
   const caller = authRes.user;
   const emailLower = String(caller.email || '').toLowerCase();
   if (emailLower === DEFAULT_PRIMARY_ADMIN_EMAIL) {
     return { ok: true, user: caller, role: 'admin', userData: { role: 'admin', email: emailLower } };
   }
 
-  if (!dbAdmin) {
+  if (!dbAdmin && !idToken) {
     return { ok: false, status: 503, error: 'Huduma ya uthibitisho wa ruhusa haipatikani.' };
   }
 
   try {
     const [adminSnap, userSnap] = await Promise.all([
-      dbAdmin.collection('admins').doc(caller.uid).get().catch(() => null),
-      dbAdmin.collection('users').doc(caller.uid).get().catch(() => null),
+      dbAdmin ? dbAdmin.collection('admins').doc(caller.uid).get().catch(() => null) : Promise.resolve(null),
+      dbAdmin ? dbAdmin.collection('users').doc(caller.uid).get().catch(() => null) : Promise.resolve(null),
     ]);
 
-    if (adminSnap?.exists) {
-      return { ok: true, user: caller, role: 'admin', userData: userSnap?.data?.() || { role: 'admin' } };
+    let isAdminDoc = Boolean(adminSnap?.exists);
+    let userData: Record<string, any> = userSnap?.exists ? userSnap.data() || {} : {};
+
+    // When Firebase Admin SDK is unavailable, client dbAdmin cannot bypass Firestore rules;
+    // read the caller's own /admins/{uid} & /users/{uid} via Firestore REST with their verified token.
+    if ((!isAdminDoc || !userSnap?.exists) && idToken) {
+      const [restAdmin, restUser] = await Promise.all([
+        !isAdminDoc ? fetchFirestoreDocRestWithToken('admins', caller.uid, idToken) : Promise.resolve(null),
+        !userSnap?.exists ? fetchFirestoreDocRestWithToken('users', caller.uid, idToken) : Promise.resolve(null),
+      ]);
+      if (restAdmin) isAdminDoc = true;
+      if (restUser) userData = { ...restUser, ...userData };
     }
 
-    const userData = userSnap?.exists ? userSnap.data() || {} : {};
+    if (isAdminDoc) {
+      return { ok: true, user: caller, role: 'admin', userData: userData && Object.keys(userData).length > 0 ? userData : { role: 'admin' } };
+    }
+
     const userRole = String(userData.role || 'customer').toLowerCase();
     const normalizedAllowed = new Set(allowedRoles.map((r) => String(r).toLowerCase()));
 
@@ -191,7 +275,7 @@ export async function authorizePortalRole(
     }
 
     // Support vendor staff accounts linked in staff collection
-    if (normalizedAllowed.has('vendor')) {
+    if (normalizedAllowed.has('vendor') && dbAdmin) {
       const staffQuery = await dbAdmin
         .collection('staff')
         .where('uid', '==', caller.uid)
@@ -203,15 +287,32 @@ export async function authorizePortalRole(
       }
     }
 
-    // Support approved wakalas/agents/merchants
+    // Support approved wakalas/agents/merchants/POS terminals
     if (
       normalizedAllowed.has('wakala') &&
       (userRole === 'agent' ||
         userRole === 'merchant' ||
+        userRole === 'merchant_pos' ||
         userRole === 'vendor' ||
         typeof userData.wakalaFloatBalance === 'number')
     ) {
       return { ok: true, user: caller, role: userRole, userData };
+    }
+
+    // Check /wakalas/{uid} ownership doc via REST/Admin as fallback when role field is unset
+    if (normalizedAllowed.has('wakala')) {
+      const wakalaSnap = dbAdmin
+        ? await dbAdmin.collection('wakalas').doc(caller.uid).get().catch(() => null)
+        : null;
+      const wakalaData =
+        wakalaSnap?.exists
+          ? wakalaSnap.data()
+          : idToken
+          ? await fetchFirestoreDocRestWithToken('wakalas', caller.uid, idToken)
+          : null;
+      if (wakalaData) {
+        return { ok: true, user: caller, role: 'wakala', userData: { ...userData, role: userData.role || 'wakala' } };
+      }
     }
 
     return {

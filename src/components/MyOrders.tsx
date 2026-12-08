@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { initiatePayment } from '../services/paymentService';
+import { getAuthHeaders } from '../lib/authHeaders';
 import { toPng } from 'html-to-image';
 import { 
   ChevronLeft, 
@@ -339,7 +340,7 @@ export default function MyOrders({ onBack }: MyOrdersProps) {
   const effectivePhone = activePhone || (profile as any)?.phoneNumber || (profile as any)?.phone || user?.phoneNumber || '';
 
   const fetchTrackedItems = useCallback(async (showSpinner = false) => {
-    if (!effectivePhone && !user?.uid && !activeCode) {
+    if (!user?.uid) {
       setTrackedItems([]);
       setLoading(false);
       return;
@@ -352,7 +353,8 @@ export default function MyOrders({ onBack }: MyOrdersProps) {
       if (user?.uid) params.set('uid', user.uid);
       if (activeCode) params.set('code', activeCode);
 
-      const resp = await fetch(`/api/orders/track?${params.toString()}`);
+      const headers = await getAuthHeaders({}, false);
+      const resp = await fetch(`/api/orders/track?${params.toString()}`, { headers });
       if (resp.ok) {
         const data = await resp.json();
         const items: TrackedCustomerOrder[] = Array.isArray(data?.items) ? data.items : [];

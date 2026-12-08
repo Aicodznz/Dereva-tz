@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import AuthLayout from './AuthLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Phone, Lock, Eye, EyeOff, Loader2, Store, Utensils, Building2, ScanFace, ArrowRight } from 'lucide-react';
+import { Phone, Lock, Eye, EyeOff, Loader2, ScanFace } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { toast } from 'sonner';
@@ -12,8 +12,17 @@ export default function MerchantLogin() {
   const [phoneOrEmail, setPhoneOrEmail] = useState('');
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
-  const { login } = useAuth();
+  const { login, user, profile, loading: authLoading } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!authLoading && user && profile) {
+      const role = String(profile.role || '').toLowerCase();
+      if (role === 'merchant_pos' || role === 'merchant' || role === 'vendor' || role === 'admin') {
+        navigate('/merchant/dashboard', { replace: true });
+      }
+    }
+  }, [user, profile, authLoading, navigate]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -30,102 +39,18 @@ export default function MerchantLogin() {
     try {
       await login(emailToUse, pin.padEnd(6, '0'));
       toast.success('Karibu kwenye POS Terminal!');
-      navigate('/merchant/dashboard');
+      navigate('/merchant/dashboard', { replace: true });
     } catch (err: any) {
-      console.warn("Firebase signin error, using saved merchant session fallback:", err);
-      const savedMerchant = localStorage.getItem('papopay_current_merchant');
-      if (savedMerchant) {
-        toast.success('Umeingia kwenye Merchant POS kikamilifu!');
-        navigate('/merchant/dashboard');
+      console.error('Merchant POS login failed:', err);
+      const code = err?.code || '';
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        toast.error('Namba ya simu/barua pepe au PIN ya POS si sahihi.');
       } else {
-        const demoMerchant = {
-          posTerminalId: 'PAPO-POS-DUKA-412',
-          merchantStoreName: 'Duka la Rejareja & Supermarket - Mikocheni',
-          businessName: 'Duka la Rejareja & Supermarket - Mikocheni',
-          merchantCategory: 'duka',
-          ownerName: 'Zawadi Bakari Said',
-          fullName: 'Zawadi Bakari Said',
-          phone: phoneOrEmail,
-          phoneNumber: phoneOrEmail,
-          email: emailToUse,
-          location: 'Dar es Salaam, Mikocheni B',
-          settlementAccount: 'CRDB Bank A/C: 0150 *** 990',
-          role: 'merchant_pos',
-          todaySales: 485000,
-          todayCustomers: 28,
-          isVerified: true
-        };
-        localStorage.setItem('papopay_current_merchant', JSON.stringify(demoMerchant));
-        localStorage.setItem('papopay_active_role', 'merchant_pos');
-        toast.success('Umeingia kwenye Merchant POS Terminal!');
-        navigate('/merchant/dashboard');
+        toast.error(err?.message || 'Imeshindwa kufungua Merchant POS.');
       }
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleDemoLogin = (category: 'duka' | 'mgahawa' | 'hotel') => {
-    let demoMerchant = {
-      posTerminalId: 'PAPO-POS-DUKA-412',
-      merchantStoreName: 'Duka la Rejareja & Supermarket - Mikocheni',
-      businessName: 'Duka la Rejareja & Supermarket - Mikocheni',
-      merchantCategory: 'duka',
-      ownerName: 'Zawadi Bakari Said',
-      fullName: 'Zawadi Bakari Said',
-      phone: '0713 401 200',
-      phoneNumber: '0713 401 200',
-      email: 'zawadi@duka.co.tz',
-      location: 'Dar es Salaam, Mikocheni',
-      settlementAccount: 'CRDB Bank A/C: 0150 *** 990',
-      role: 'merchant_pos',
-      todaySales: 485000,
-      todayCustomers: 28,
-      isVerified: true
-    };
-
-    if (category === 'mgahawa') {
-      demoMerchant = {
-        posTerminalId: 'PAPO-POS-MGAHAWA-708',
-        merchantStoreName: 'Mgahawa wa Papo Hapo & Ocean Grill',
-        businessName: 'Mgahawa wa Papo Hapo & Ocean Grill',
-        merchantCategory: 'mgahawa',
-        ownerName: 'Chef Kelvin Mwamba',
-        fullName: 'Kelvin Mwamba',
-        phone: '0788 619 400',
-        phoneNumber: '0788 619 400',
-        email: 'kelvin@grill.co.tz',
-        location: 'Dar es Salaam, Masaki Cliff',
-        settlementAccount: 'M-Pesa Biashara: 554421',
-        role: 'merchant_pos',
-        todaySales: 1250000,
-        todayCustomers: 46,
-        isVerified: true
-      };
-    } else if (category === 'hotel') {
-      demoMerchant = {
-        posTerminalId: 'PAPO-POS-HOTEL-911',
-        merchantStoreName: 'Papo Luxury Hotel & Lodging Suites',
-        businessName: 'Papo Luxury Hotel & Lodging Suites',
-        merchantCategory: 'hotel',
-        ownerName: 'Amina Juma',
-        fullName: 'Amina Juma',
-        phone: '0767 111 888',
-        phoneNumber: '0767 111 888',
-        email: 'reservations@papohotel.tz',
-        location: 'Dar es Salaam, Serena Beach',
-        settlementAccount: 'NMB Bank A/C: 2210 *** 412',
-        role: 'merchant_pos',
-        todaySales: 3450000,
-        todayCustomers: 12,
-        isVerified: true
-      };
-    }
-
-    localStorage.setItem('papopay_current_merchant', JSON.stringify(demoMerchant));
-    localStorage.setItem('papopay_active_role', 'merchant_pos');
-    toast.success(`Umeingia kwenye Terminal ya ${demoMerchant.merchantStoreName}`);
-    navigate('/merchant/dashboard');
   };
 
   return (
@@ -200,39 +125,6 @@ export default function MerchantLogin() {
           )}
           <span>{loading ? 'Inafungua Terminal ya POS...' : 'Fungua Kaunta ya POS'}</span>
         </Button>
-
-        {/* Quick Demo Logins for instant testing of Duka, Mgahawa & Hotel */}
-        <div className="space-y-1.5 pt-1">
-          <span className="text-[11px] font-bold text-neutral-400 block text-center">
-            Majaribio ya Haraka (Demo POS Terminals):
-          </span>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => handleDemoLogin('duka')}
-              className="py-2.5 px-1.5 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-[11px] font-bold text-cyan-300 flex items-center justify-center gap-1 transition-all"
-            >
-              <Store className="w-3.5 h-3.5" />
-              <span>Duka POS</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDemoLogin('mgahawa')}
-              className="py-2.5 px-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-[11px] font-bold text-emerald-300 flex items-center justify-center gap-1 transition-all"
-            >
-              <Utensils className="w-3.5 h-3.5" />
-              <span>Mgahawa</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDemoLogin('hotel')}
-              className="py-2.5 px-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-[11px] font-bold text-amber-300 flex items-center justify-center gap-1 transition-all"
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              <span>Hotel POS</span>
-            </button>
-          </div>
-        </div>
 
         <div className="text-center text-xs text-neutral-500 pt-2 space-y-1.5 border-t border-neutral-100 dark:border-neutral-800">
           <p>

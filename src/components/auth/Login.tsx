@@ -3,7 +3,7 @@ import AuthLayout from './AuthLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Mail, Phone, Lock, Eye, EyeOff, Chrome, Facebook, Apple, Loader2, AlertTriangle, Copy, Check } from 'lucide-react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { toast } from 'sonner';
 import firebaseConfig from '../../../firebase-applet-config.json';
@@ -22,12 +22,14 @@ export default function Login() {
   const [copiedDomain, setCopiedDomain] = useState(false);
   const { signIn, login, user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTarget = ((location.state as any)?.from as string) || '/';
 
   useEffect(() => {
     if (!authLoading && user) {
-      navigate('/');
+      navigate(redirectTarget, { replace: true });
     }
-  }, [user, authLoading, navigate]);
+  }, [user, authLoading, navigate, redirectTarget]);
 
   const handleEmailLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,7 +40,7 @@ export default function Login() {
     try {
       await login(email.trim(), password);
       toast.success(t('welcome_back'));
-      navigate('/');
+      navigate(redirectTarget, { replace: true });
     } catch (error: any) {
       const errorMessage = error.message || '';
       const errorCode = error.code || '';

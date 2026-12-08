@@ -370,7 +370,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'phoneNumber', 'phone', 'normalizedPhone', 'gender', 'city', 'address', 'approvalStatus', 'status', 
         'driverType', 'vehicleType', 'vehicleBrand', 'vehicleModel', 'vehicleColor', 
         'licensePlate', 'vehicleYear', 'carryingCapacity', 'category', 'businessName', 
-        'tinNumber', 'hotelDescription', 'location', 'nidaNumber', 'licenseNumber'
+        'tinNumber', 'hotelDescription', 'location', 'nidaNumber', 'licenseNumber',
+        'wakalaId', 'agentName', 'posTerminalId', 'merchantCategory', 'merchantStoreName',
+        'ownerName', 'settlementAccount'
       ];
       if (extraData) {
         Object.keys(extraData).forEach(key => {

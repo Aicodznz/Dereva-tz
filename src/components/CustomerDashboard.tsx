@@ -77,17 +77,24 @@ export default function CustomerDashboard() {
   // Biometric Face Registration state
   const [isFaceRegisterOpen, setIsFaceRegisterOpen] = useState(false);
   const [hasDismissedFaceBanner, setHasDismissedFaceBanner] = useState(false);
-  const [localFaceEnrolled, setLocalFaceEnrolled] = useState<boolean>(() => {
+  const [localFaceEnrolled, setLocalFaceEnrolled] = useState<boolean>(false);
+  useEffect(() => {
+    if (!user?.uid) {
+      setLocalFaceEnrolled(false);
+      return;
+    }
     try {
       const stored = localStorage.getItem('papopay_registered_face');
       if (stored) {
         const parsed = JSON.parse(stored);
-        return Boolean(parsed.isEnrolled);
+        const sameOwner = !parsed.uid || parsed.uid === user.uid;
+        setLocalFaceEnrolled(Boolean(parsed.isEnrolled && sameOwner));
+        return;
       }
     } catch {}
-    return false;
-  });
-  const hasFaceEnrolled = Boolean(profile?.hasFaceEnrolled) || localFaceEnrolled;
+    setLocalFaceEnrolled(false);
+  }, [user?.uid]);
+  const hasFaceEnrolled = Boolean(user?.uid && (profile?.hasFaceEnrolled || localFaceEnrolled));
 
   const seedDemoStoresAndProducts = async () => {
     setIsSeeding(true);
@@ -396,8 +403,9 @@ export default function CustomerDashboard() {
     return () => clearInterval(interval);
   }, [vendors.length]);
 
-  // Auto-prompt location for new users/guests
+  // Auto-prompt location for authenticated users who haven't set location yet
   useEffect(() => {
+    if (!user?.uid) return;
     const isLocationSet = localStorage.getItem('omniserve_location_verified');
     if (!isLocationSet) {
       const timer = setTimeout(() => {
@@ -405,7 +413,7 @@ export default function CustomerDashboard() {
       }, 1500);
       return () => clearTimeout(timer);
     }
-  }, []);
+  }, [user?.uid]);
 
   // Update localStorage when location changes
   const handleLocationSelect = (newLoc: any) => {
@@ -625,6 +633,15 @@ export default function CustomerDashboard() {
   ];
 
   useEffect(() => {
+    if (!user?.uid) {
+      setProducts([]);
+      setVendors([]);
+      setBanners([]);
+      setUnreadCount(0);
+      setIsLoading(false);
+      return;
+    }
+
     const savedSession = localStorage.getItem('papo_hapo_table_session');
     if (savedSession) {
       setTableSession(JSON.parse(savedSession));
@@ -755,8 +772,12 @@ export default function CustomerDashboard() {
     };
   }, [user]);
 
-  // Listen for Admin broadcast announcements / notifications
+  // Listen for Admin broadcast announcements / notifications (only when authenticated)
   useEffect(() => {
+    if (!user?.uid) {
+      setAdminAnnouncements([]);
+      return;
+    }
     const qBroadcast = query(
       collection(db, 'notifications'), 
       orderBy('createdAt', 'desc'), 
@@ -771,7 +792,7 @@ export default function CustomerDashboard() {
       console.warn("Slide notifications error:", err);
     });
     return () => unsub();
-  }, []);
+  }, [user?.uid]);
 
   const getGreeting = () => {
     const hour = new Date().getHours();

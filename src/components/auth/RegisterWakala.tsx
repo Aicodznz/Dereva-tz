@@ -61,18 +61,9 @@ export default function RegisterWakala() {
       email: formData.email || `${formData.phone.replace(/\s+/g, '')}@wakala.papo.tz`,
       location: formData.location,
       nidaNumber: formData.nidaNumber,
-      wakalaFloatBalance: floatAmount,
-      commissionEarned: 0,
       role: 'wakala',
-      isVerified: true,
       registeredAt: new Date().toISOString()
     };
-
-    // Save locally for instant offline/demo persistent access
-    try {
-      localStorage.setItem('papopay_current_wakala', JSON.stringify(wakalaProfile));
-      localStorage.setItem('papopay_active_role', 'wakala');
-    } catch {}
 
     try {
       const emailToUse = formData.email?.includes('@') 
@@ -80,12 +71,15 @@ export default function RegisterWakala() {
         : `${formData.phone.replace(/\D/g, '') || 'wakala'}@wakala.papo.tz`;
 
       await signUp(emailToUse, formData.pin.padEnd(6, '0'), 'wakala', wakalaProfile);
+      try {
+        localStorage.setItem('papopay_current_wakala', JSON.stringify({ ...wakalaProfile, wakalaFloatBalance: floatAmount, commissionEarned: 0 }));
+        localStorage.setItem('papopay_active_role', 'wakala');
+      } catch {}
       toast.success(`Hongera! Kituo cha Wakala ${formData.businessName} kimesajiliwa kikamilifu.`);
-      navigate('/wakala/dashboard');
+      navigate('/wakala/dashboard', { replace: true });
     } catch (err: any) {
-      console.warn("Firebase fallback active, continuing with local wakala profile:", err);
-      toast.success(`Kituo cha Wakala ${formData.businessName} kimethibitishwa na kusajiliwa!`);
-      navigate('/wakala/dashboard');
+      console.error('Wakala signup failed:', err);
+      toast.error(err?.message || 'Imeshindwa kusajili kituo cha Wakala. Tafadhali jaribu tena.');
     } finally {
       setLoading(false);
     }

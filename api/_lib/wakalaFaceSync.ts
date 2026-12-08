@@ -1259,6 +1259,66 @@ export async function verifyPalmProbeServer(
   };
 }
 
+function encodeFirestoreRestValue(val: any): any | undefined {
+  if (val === undefined) return undefined;
+  if (val === null) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return undefined;
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (val instanceof Date) return { timestampValue: val.toISOString() };
+  if (Array.isArray(val)) {
+    const encoded = val.map(encodeFirestoreRestValue).filter((v) => v !== undefined);
+    return { arrayValue: { values: encoded } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      const enc = encodeFirestoreRestValue(v);
+      if (enc !== undefined) fields[k] = enc;
+    }
+    return { mapValue: { fields } };
+  }
+  return undefined;
+}
+
+async function patchFirestoreUserOwnerSafeRest(
+  docId: string,
+  callerIdToken: string | undefined,
+  fieldsObj: Record<string, any>
+): Promise<void> {
+  const token = String(callerIdToken || '').trim();
+  const target = getFirebaseRestTarget();
+  if (!token || !docId || !target) return;
+  const fieldPaths: string[] = [];
+  const encodedFields: Record<string, any> = {};
+  for (const [k, v] of Object.entries(fieldsObj)) {
+    const enc = encodeFirestoreRestValue(v);
+    if (enc !== undefined) {
+      encodedFields[k] = enc;
+      fieldPaths.push(k);
+    }
+  }
+  if (fieldPaths.length === 0) return;
+  const query = fieldPaths.map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join('&');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents/users/${encodeURIComponent(docId)}?${query}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fields: encodedFields }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+  } catch {}
+}
+
 export async function upsertWakalaFaceCustomer(
   dbAdmin: any,
   input: any,
@@ -1291,7 +1351,17 @@ export async function upsertWakalaFaceCustomer(
     input.enrollMode === 'palm' ||
     (Boolean(palmDescriptor || palmTemplates) && !descriptor && !templates);
 
-  let docId = rawId && !rawId.startsWith('cust_') ? rawId : '';
+  const isPrivilegedCaller = Boolean(_opts?.isPrivilegedCaller);
+  const callerUid = String(_opts?.callerUid || '').trim();
+
+  // For non-privileged callers, strictly lock docId to callerUid so phone collisions
+  // or legacy face_* records cannot trigger false cross-account rejections.
+  let docId =
+    !isPrivilegedCaller && callerUid
+      ? callerUid
+      : rawId && !rawId.startsWith('cust_')
+      ? rawId
+      : '';
   let existingData: any = null;
 
   if (dbAdmin && isFirebaseAdminSdkReady()) {
@@ -1300,7 +1370,7 @@ export async function upsertWakalaFaceCustomer(
         const snap = await dbAdmin.collection('users').doc(docId).get().catch(() => null);
         if (snap?.exists) existingData = snap.data() || {};
       }
-      if (!existingData && normPhone) {
+      if (!existingData && normPhone && (isPrivilegedCaller || !callerUid)) {
         const variations = Array.from(
           new Set([cleanPhone, normPhone, `+255${normPhone.slice(1)}`, `255${normPhone.slice(1)}`].filter(Boolean))
         );
@@ -1329,17 +1399,23 @@ export async function upsertWakalaFaceCustomer(
     } catch (err) {
       console.warn('[WakalaFaceSync] existing user lookup warning:', err);
     }
-  } else if (docId && _opts?.callerIdToken) {
-    const restDoc = await fetchFirestoreUserDocWithToken(docId, _opts.callerIdToken);
-    if (restDoc) existingData = restDoc.data;
+  } else if (docId) {
+    if (_opts?.callerIdToken) {
+      const restDoc = await fetchFirestoreUserDocWithToken(docId, _opts.callerIdToken);
+      if (restDoc) existingData = restDoc.data;
+    }
+    if (!existingData && dbAdmin) {
+      const memSnap = await dbAdmin.collection('users').doc(docId).get().catch(() => null);
+      if (memSnap?.exists) existingData = memSnap.data() || {};
+    }
   }
 
   if (!docId) {
     docId = normPhone ? `face_${normPhone}` : `face_${Date.now()}`;
   }
 
-  // If non-privileged caller, require docId === callerUid (users can only enroll themselves)
-  if (_opts && !_opts.isPrivilegedCaller && _opts.callerUid && docId !== _opts.callerUid) {
+  // If non-privileged caller with UID, enforce docId === callerUid (users can only enroll themselves)
+  if (_opts && !isPrivilegedCaller && callerUid && docId !== callerUid) {
     return { ok: false, error: 'Huruhusiwi kubadilisha uso au kiganja cha akaunti nyingine.' };
   }
 
@@ -1511,6 +1587,31 @@ export async function upsertWakalaFaceCustomer(
       await dbAdmin.collection('users').doc(docId).set(firestorePayload, { merge: true });
     } catch (err) {
       console.error('[WakalaFaceSync] Firestore write warning:', err);
+    }
+  } else {
+    // Sync server memoryStore so subsequent in-process checks/transactions recognize this user immediately
+    if (dbAdmin) {
+      await dbAdmin.collection('users').doc(docId).set(firestorePayload, { merge: true }).catch(() => {});
+    }
+    // When owner enrolls themselves without Admin SDK, persist non-protected encrypted biometric bundle
+    // & profile fields to Firestore via their verified ID token (allowed by firestore.rules).
+    if (_opts?.callerIdToken && callerUid && docId === callerUid && existingData) {
+      await patchFirestoreUserOwnerSafeRest(docId, _opts.callerIdToken, cleanUndefined({
+        fullName: resolvedName,
+        displayName: resolvedName,
+        phone: cleanPhone || existingData?.phone || normPhone,
+        phoneNumber: cleanPhone || existingData?.phoneNumber || normPhone,
+        normalizedPhone: normPhone || existingData?.normalizedPhone,
+        facePhotoUrl: safePhotoUrl,
+        encryptedFaceBundle,
+        encryptedPalmBundle,
+        palmPhotoUrl: safePalmPhotoUrl,
+        palmHandedness: nextHandedness,
+        palmRegisteredAt: finalHasPalmEnrolled ? (existingData?.palmRegisteredAt || String(input.palmRegisteredAt || nowIso)) : undefined,
+        faceRegisteredAt: finalHasFaceEnrolled ? (existingData?.faceRegisteredAt || nowIso) : undefined,
+        biometricProfile: resolvedBiometricProfile,
+        updatedAt: new Date(),
+      }));
     }
   }
 
