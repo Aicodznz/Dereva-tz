@@ -58,18 +58,19 @@ export const PresenceAndActivityMonitor: React.FC = () => {
     if (!user?.uid) return;
 
     const applyFallbackLocation = () => {
+      const profLoc = (profile as any)?.gpsLocation || profile?.location;
       if (
-        profile?.location &&
-        typeof profile.location.lat === 'number' &&
-        typeof profile.location.lng === 'number' &&
-        !(profile.location.lat === 0 && profile.location.lng === 0)
+        profLoc &&
+        typeof profLoc.lat === 'number' &&
+        typeof profLoc.lng === 'number' &&
+        !(profLoc.lat === 0 && profLoc.lng === 0)
       ) {
         setCoords((prev) =>
           prev?.source === 'gps'
             ? prev
             : {
-                lat: profile.location!.lat,
-                lng: profile.location!.lng,
+                lat: profLoc.lat,
+                lng: profLoc.lng,
                 accuracy: null,
                 source: 'profile',
               }

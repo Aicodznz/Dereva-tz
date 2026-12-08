@@ -12,6 +12,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
+import { formatLocationText } from '../../utils/locationFormat';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
 import { BiometricPalmCanvas, PalmTrackResult } from '../papopay/BiometricPalmCanvas';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
@@ -95,7 +96,13 @@ export default function MerchantPOSDashboard() {
   const [merchantProfile, setMerchantProfile] = useState(() => {
     try {
       const saved = localStorage.getItem('papopay_current_merchant');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...parsed,
+          location: formatLocationText(parsed?.location, ''),
+        };
+      }
     } catch {}
     return {
       posTerminalId: (profile as any)?.posTerminalId || user?.uid?.slice(0, 12).toUpperCase() || '',
@@ -104,7 +111,7 @@ export default function MerchantPOSDashboard() {
       merchantCategory: ((profile as any)?.merchantCategory || 'duka') as MerchantCategory,
       ownerName: (profile as any)?.ownerName || profile?.fullName || profile?.displayName || 'Mmiliki',
       phone: profile?.phoneNumber || profile?.phone || '',
-      location: (profile as any)?.location || '',
+      location: formatLocationText((profile as any)?.location, (profile as any)?.address || (profile as any)?.city || ''),
       settlementAccount: (profile as any)?.settlementAccount || '',
       todaySales: Number((profile as any)?.todaySales ?? 0),
       todayCustomers: Number((profile as any)?.todayCustomers ?? 0),
@@ -122,7 +129,10 @@ export default function MerchantPOSDashboard() {
       merchantCategory: ((profile as any)?.merchantCategory || prev.merchantCategory || 'duka') as MerchantCategory,
       ownerName: (profile as any)?.ownerName || profile?.fullName || profile?.displayName || prev.ownerName || 'Mmiliki',
       phone: profile?.phoneNumber || profile?.phone || prev.phone || '',
-      location: (profile as any)?.location || prev.location || '',
+      location: formatLocationText(
+        (profile as any)?.location,
+        formatLocationText(prev.location, (profile as any)?.address || (profile as any)?.city || '')
+      ),
       settlementAccount: (profile as any)?.settlementAccount || prev.settlementAccount || '',
     }));
   }, [profile, user?.uid]);
@@ -668,7 +678,7 @@ export default function MerchantPOSDashboard() {
               <p className="text-xs text-neutral-400 flex items-center gap-2 mt-0.5">
                 <span>{merchantProfile.merchantStoreName}</span>
                 <span>&bull;</span>
-                <span className="flex items-center gap-1 text-neutral-500"><MapPin className="w-3 h-3" /> {merchantProfile.location}</span>
+                <span className="flex items-center gap-1 text-neutral-500"><MapPin className="w-3 h-3" /> {formatLocationText(merchantProfile.location, 'Tanzania')}</span>
               </p>
             </div>
           </div>

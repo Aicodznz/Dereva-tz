@@ -187,7 +187,16 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
         walletId,
         displayName,
         businessName: String(u.businessName || u.wakalaBusinessName || displayName),
-        location: String(u.location || u.address || u.region || 'Tanzania'),
+        location:
+          typeof u.location === 'string' && u.location.trim()
+            ? u.location.trim()
+            : typeof u.address === 'string' && u.address.trim()
+            ? u.address.trim()
+            : typeof u.region === 'string' && u.region.trim()
+            ? u.region.trim()
+            : u.location && typeof u.location === 'object' && Number.isFinite(Number(u.location.lat)) && Number.isFinite(Number(u.location.lng))
+            ? `${Number(u.location.lat).toFixed(4)}, ${Number(u.location.lng).toFixed(4)}`
+            : 'Tanzania',
         phone,
         email: u.email || null,
         status: String(u.status || 'active'),

@@ -235,18 +235,25 @@ export async function upsertUserPresence(payload: UpsertPresencePayload): Promis
 
   try {
     await setDoc(doc(db, 'user_presence', payload.uid), presenceDoc, { merge: true });
+    const roleLower = String(payload.role || '').toLowerCase();
+    const shouldMirrorCoordsOnLocation = roleLower !== 'wakala' && roleLower !== 'merchant_pos';
+    const coordsObj =
+      hasCoords && payload.lat !== null && payload.lng !== null
+        ? {
+            lat: Number(payload.lat!.toFixed(6)),
+            lng: Number(payload.lng!.toFixed(6)),
+          }
+        : null;
     // Mirror lightweight online flags onto users/{uid} when user doc already exists
     await updateDoc(doc(db, 'users', payload.uid), {
       isOnline: payload.isOnline,
       lastSeenAt: serverTimestamp(),
       lastSeenAtMs: nowMs,
       currentPath: payload.currentPath || '/',
-      ...(hasCoords && payload.lat !== null && payload.lng !== null
+      ...(coordsObj
         ? {
-            location: {
-              lat: Number(payload.lat!.toFixed(6)),
-              lng: Number(payload.lng!.toFixed(6)),
-            },
+            gpsLocation: coordsObj,
+            ...(shouldMirrorCoordsOnLocation ? { location: coordsObj } : {}),
           }
         : {}),
     }).catch(() => {});

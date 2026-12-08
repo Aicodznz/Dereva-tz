@@ -32,6 +32,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { formatLocationText } from '../../utils/locationFormat';
 
 type SubTabId = 'wallets' | 'withdrawals' | 'wakala' | 'facepay' | 'links' | 'ledger' | 'config';
 
@@ -482,7 +483,7 @@ export function PapoPayAdminCenter({
         String(w.businessName || '').toLowerCase().includes(q) ||
         String(w.displayName || '').toLowerCase().includes(q) ||
         String(w.phone || '').toLowerCase().includes(q) ||
-        String(w.location || '').toLowerCase().includes(q)
+        formatLocationText(w.location).toLowerCase().includes(q)
     );
   }, [data?.wakalas, wakalaSearch]);
 
@@ -1094,7 +1095,7 @@ export function PapoPayAdminCenter({
                         </div>
                       </td>
                       <td className="py-3 px-4 text-neutral-600 dark:text-neutral-300">
-                        <div>{wk.location}</div>
+                        <div>{formatLocationText(wk.location, '-')}</div>
                         <div className="text-[11px] font-mono text-neutral-400">{wk.phone || '-'}</div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-neutral-900 dark:text-white">
@@ -1126,7 +1127,7 @@ export function PapoPayAdminCenter({
                               setWakalaModalAction('topup_float');
                               setWakalaFloatInput('');
                               setWakalaBusinessInput(wk.businessName || '');
-                              setWakalaLocationInput(wk.location || '');
+                              setWakalaLocationInput(formatLocationText(wk.location, ''));
                               setWakalaCommissionInput(String(wk.commissionRate ?? 1.2));
                               setWakalaReasonInput('');
                             }}

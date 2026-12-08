@@ -15,6 +15,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
+import { formatLocationText } from '../../utils/locationFormat';
 import { pushNotificationService } from '../../utils/pushNotificationService';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
 import { BiometricPalmCanvas, PalmTrackResult } from '../papopay/BiometricPalmCanvas';
@@ -88,14 +89,20 @@ export default function WakalaDashboard() {
   const [wakalaProfile, setWakalaProfile] = useState(() => {
     try {
       const saved = localStorage.getItem('papopay_current_wakala');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...parsed,
+          location: formatLocationText(parsed?.location, ''),
+        };
+      }
     } catch {}
     return {
       wakalaId: (profile as any)?.wakalaId || user?.uid?.slice(0, 12).toUpperCase() || '',
       businessName: (profile as any)?.businessName || 'Kituo cha Wakala',
       agentName: (profile as any)?.agentName || profile?.fullName || profile?.displayName || 'Wakala',
       phone: profile?.phoneNumber || profile?.phone || '',
-      location: (profile as any)?.location || '',
+      location: formatLocationText((profile as any)?.location, (profile as any)?.address || (profile as any)?.city || ''),
       wakalaFloatBalance: Number((profile as any)?.wakalaFloatBalance ?? 0),
       commissionEarned: Number((profile as any)?.commissionEarned ?? 0),
       role: profile?.role || 'wakala'
@@ -110,7 +117,10 @@ export default function WakalaDashboard() {
       businessName: (profile as any)?.businessName || prev.businessName || 'Kituo cha Wakala',
       agentName: (profile as any)?.agentName || profile?.fullName || profile?.displayName || prev.agentName || 'Wakala',
       phone: profile?.phoneNumber || profile?.phone || prev.phone || '',
-      location: (profile as any)?.location || prev.location || '',
+      location: formatLocationText(
+        (profile as any)?.location,
+        formatLocationText(prev.location, (profile as any)?.address || (profile as any)?.city || '')
+      ),
       wakalaFloatBalance:
         typeof (profile as any)?.wakalaFloatBalance === 'number'
           ? (profile as any).wakalaFloatBalance
@@ -2061,7 +2071,7 @@ export default function WakalaDashboard() {
               <p className="text-[10px] sm:text-xs text-neutral-400 flex items-center gap-1.5 sm:gap-2 mt-0.5 truncate">
                 <span className="truncate max-w-[120px] sm:max-w-xs">{wakalaProfile.businessName}</span>
                 <span className="hidden sm:inline">&bull;</span>
-                <span className="hidden sm:flex items-center gap-1 text-neutral-500 truncate"><MapPin className="w-3 h-3 shrink-0" /> {wakalaProfile.location}</span>
+                <span className="hidden sm:flex items-center gap-1 text-neutral-500 truncate"><MapPin className="w-3 h-3 shrink-0" /> {formatLocationText(wakalaProfile.location, 'Tanzania')}</span>
               </p>
             </div>
           </div>

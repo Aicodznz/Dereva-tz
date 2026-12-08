@@ -9,6 +9,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { useLanguage } from '../LanguageContext';
 import { toast } from 'sonner';
+import { formatLocationText } from '../utils/locationFormat';
 
 interface RobotTelemetry {
   id: string;
@@ -374,7 +375,7 @@ export default function DeliveryRobotManager() {
                     <p className="text-xs text-neutral-400 font-mono">CURRENT LOCATION</p>
                     <p className="text-sm font-bold text-white flex items-center gap-1.5">
                       <MapPin className="w-4 h-4 text-orange-400" />
-                      {activeBot.location}
+                      {formatLocationText(activeBot.location, 'Dar es Salaam')}
                     </p>
                   </div>
 
