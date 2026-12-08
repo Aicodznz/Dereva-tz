@@ -377,6 +377,12 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             }
           });
 
+          if (res.status === 'auth_error') {
+            toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+            setIsScanning(false);
+            return;
+          }
+
           if (res.status === 'no_hand' || res.status === 'low_quality') {
             toast.error(res.message || 'Onyesha ndani ya kiganja wazi mbele ya kamera.');
             setIsScanning(false);
@@ -450,6 +456,12 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             }
           });
 
+          if (res.status === 'auth_error') {
+            toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+            setIsScanning(false);
+            return;
+          }
+
           if (res.status === 'no_face' || res.status === 'low_quality') {
             toast.error(res.message || 'Hakuna uso ulioonekana mbele ya kamera.');
             setIsScanning(false);
@@ -467,7 +479,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             setSelectedCustomer(null);
             setFaceRecognitionStatus('unregistered');
             speak("Samahani, uso wako haujasajiliwa kwenye PapoPay. Tafadhali jisajili uso wako kwanza ili kuendelea.");
-            toast.error("Uso Haujasajiliwa! Mtu huyu hana Face ID.", { icon: '⚠️' });
+            toast.error(res.message || "Uso Haujasajiliwa! Mtu huyu hana Face ID.", { icon: '⚠️' });
             setIsScanning(false);
             return;
           }

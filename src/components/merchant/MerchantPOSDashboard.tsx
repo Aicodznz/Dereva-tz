@@ -441,6 +441,13 @@ export default function MerchantPOSDashboard() {
             }
           });
 
+          if (res.status === 'auth_error') {
+            toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+            setVerificationPhase('idle');
+            setIsVerifying(false);
+            return;
+          }
+
           if (res.status === 'no_hand' || res.status === 'low_quality') {
             toast.warning(res.message || 'Onyesha ndani ya kiganja wazi mbele ya kamera.');
             setVerificationPhase('idle');
@@ -512,6 +519,13 @@ export default function MerchantPOSDashboard() {
               isSmiling: liveTrack.isSmiling
             }
           });
+
+          if (res.status === 'auth_error') {
+            toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+            setVerificationPhase('idle');
+            setIsVerifying(false);
+            return;
+          }
 
           if (res.status === 'no_face' || res.status === 'low_quality') {
             toast.warning(res.message || 'Hakuna uso ulioonekana wazi mbele ya kamera.');

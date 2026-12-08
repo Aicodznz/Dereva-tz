@@ -6,3 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
+.papopay-bio-secrets.json
+.papopay-bio-vault.json

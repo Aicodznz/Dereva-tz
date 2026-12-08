@@ -394,6 +394,11 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
         }
       });
 
+      if (res.status === 'auth_error') {
+        toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+        return;
+      }
+
       if (res.status === 'no_hand' || res.status === 'low_quality') {
         toast.warning(res.message || 'Onyesha ndani ya kiganja chako wazi mbele ya kamera.');
         return;

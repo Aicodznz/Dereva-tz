@@ -6378,6 +6378,7 @@ export default function PapoPayHome() {
       <FaceRegistrationModal
         isOpen={isFaceRegisterModalOpen}
         onClose={() => setIsFaceRegisterModalOpen(false)}
+        uid={user?.uid}
         initialName={profile?.displayName || (profile as any)?.name || ''}
         initialPhone={whatsappFaceMeta.whatsappPhone || profile?.phoneNumber || profile?.phone || expressBuyerPhone || ''}
         onSuccess={(regData) => {

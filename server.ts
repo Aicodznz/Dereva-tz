@@ -1705,7 +1705,8 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!authRes.ok || !authRes.user) {
         return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
       }
-      const status = await getMyBiometricStatus(dbAdmin, authRes.user.uid);
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+      const status = await getMyBiometricStatus(dbAdmin, authRes.user.uid, callerIdToken);
       return res.json(status);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to read biometric status" });
@@ -1719,6 +1720,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!authRes.ok || !authRes.user) {
         return res.status(authRes.status || 401).json({ ok: false, matched: false, error: authRes.error || "Unauthorized" });
       }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
       const result = await verifyFaceProbeServer(dbAdmin, {
         descriptor: body.descriptor,
@@ -1728,6 +1730,8 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         terminalId: typeof body.terminalId === "string" ? body.terminalId : authRes.user.uid,
         purpose: typeof body.purpose === "string" ? body.purpose : undefined,
         maxDistance: typeof body.maxDistance === "number" ? body.maxDistance : undefined,
+        callerUid: authRes.user.uid,
+        callerIdToken,
       });
       return res.status(result.statusCode || 200).json(result);
     } catch (err: any) {
@@ -1742,6 +1746,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!authRes.ok || !authRes.user) {
         return res.status(authRes.status || 401).json({ ok: false, matched: false, error: authRes.error || "Unauthorized" });
       }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
       const result = await verifyPalmProbeServer(dbAdmin, {
         descriptor: body.descriptor,
@@ -1752,6 +1757,8 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         terminalId: typeof body.terminalId === "string" ? body.terminalId : authRes.user.uid,
         purpose: typeof body.purpose === "string" ? body.purpose : undefined,
         maxDistance: typeof body.maxDistance === "number" ? body.maxDistance : undefined,
+        callerUid: authRes.user.uid,
+        callerIdToken,
       });
       return res.status(result.statusCode || 200).json(result);
     } catch (err: any) {
@@ -1772,7 +1779,11 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!roleCheck.ok) {
         return res.status(roleCheck.status || 401).json({ ok: false, customers: [], error: roleCheck.error });
       }
-      const customers = await listWakalaFaceCustomers(dbAdmin);
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+      const customers = await listWakalaFaceCustomers(dbAdmin, {
+        callerUid: roleCheck.user?.uid,
+        callerIdToken,
+      });
       return res.json({ ok: true, customers });
     } catch (err: any) {
       console.error("[Wakala Face List] Error:", err);
@@ -1786,6 +1797,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!authRes.ok || !authRes.user) {
         return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
       }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
       const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
         "wakala",
@@ -1802,7 +1814,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const result = await upsertWakalaFaceCustomer(dbAdmin, {
         ...body,
         uid: isPrivilegedCaller ? body.uid : authRes.user.uid,
-      }, { callerUid: authRes.user.uid, isPrivilegedCaller });
+      }, { callerUid: authRes.user.uid, callerIdToken, isPrivilegedCaller });
       if (!result.ok) {
         return res.status(400).json(result);
       }
@@ -1819,6 +1831,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!authRes.ok || !authRes.user) {
         return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
       }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
       const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
         "wakala",
@@ -1839,7 +1852,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           uid: isPrivilegedCaller ? body.uid : authRes.user.uid,
           enrollMode: (body && body.enrollMode) || "palm",
         },
-        { callerUid: authRes.user.uid, isPrivilegedCaller }
+        { callerUid: authRes.user.uid, callerIdToken, isPrivilegedCaller }
       );
       if (!result.ok) {
         return res.status(400).json(result);

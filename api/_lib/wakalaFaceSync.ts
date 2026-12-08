@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
-import { cleanUndefined } from './getFirestoreDb.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { cleanUndefined, isFirebaseAdminSdkReady } from './getFirestoreDb.js';
 import {
   hashTransactionPin,
   validatePinFormat,
@@ -44,6 +46,10 @@ interface InternalBiometricRecord {
   palmDescriptor?: number[];
   palmTemplates?: Array<{ label: string; descriptor: number[]; handedness?: 'Left' | 'Right' | 'Any' }>;
   palmHandedness?: 'Left' | 'Right' | 'Any';
+  encryptedFaceBundle?: string;
+  encryptedPalmBundle?: string;
+  hasUndecryptableFace?: boolean;
+  hasUndecryptablePalm?: boolean;
   dailyLimit: number;
 }
 
@@ -59,11 +65,176 @@ const DEMO_CLIENT_IDS = new Set([
 ]);
 
 const PALM_DESCRIPTOR_LEN = 96;
-const EPHEMERAL_BIO_ENC_KEY = crypto.randomBytes(32);
-const EPHEMERAL_BIO_ASSERTION_SECRET = crypto.randomBytes(32).toString('hex');
+const BIO_SECRETS_FILE = path.join(process.cwd(), '.papopay-bio-secrets.json');
+const BIO_VAULT_FILE = path.join(process.cwd(), '.papopay-bio-vault.json');
 
-// Server-side in-memory biometric index (NEVER returned directly to clients; vectors stay in server RAM only)
+let cachedPersistentSecrets: { aesKeyHex: string; assertionSecretHex: string } | null = null;
+
+function loadOrCreatePersistentBioSecrets(): { aesKeyHex: string; assertionSecretHex: string } {
+  if (cachedPersistentSecrets) return cachedPersistentSecrets;
+  try {
+    if (fs.existsSync(BIO_SECRETS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(BIO_SECRETS_FILE, 'utf8'));
+      if (
+        parsed &&
+        typeof parsed.aesKeyHex === 'string' &&
+        parsed.aesKeyHex.length === 64 &&
+        typeof parsed.assertionSecretHex === 'string' &&
+        parsed.assertionSecretHex.length >= 32
+      ) {
+        cachedPersistentSecrets = {
+          aesKeyHex: parsed.aesKeyHex,
+          assertionSecretHex: parsed.assertionSecretHex,
+        };
+        return cachedPersistentSecrets;
+      }
+    }
+  } catch {}
+
+  const generated = {
+    aesKeyHex: crypto.randomBytes(32).toString('hex'),
+    assertionSecretHex: crypto.randomBytes(32).toString('hex'),
+  };
+  cachedPersistentSecrets = generated;
+  try {
+    fs.writeFileSync(BIO_SECRETS_FILE, JSON.stringify(generated, null, 2), { mode: 0o600 });
+  } catch {}
+  return generated;
+}
+
+let cachedFirebaseRestTarget: { projectId: string; databaseId: string } | null = null;
+function getFirebaseRestTarget(): { projectId: string; databaseId: string } | null {
+  if (cachedFirebaseRestTarget) return cachedFirebaseRestTarget;
+  try {
+    const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      if (cfg?.projectId) {
+        cachedFirebaseRestTarget = {
+          projectId: String(cfg.projectId),
+          databaseId: String(cfg.firestoreDatabaseId || '(default)'),
+        };
+        return cachedFirebaseRestTarget;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('arrayValue' in val) {
+    const values = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return values.map(decodeFirestoreRestValue);
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function decodeFirestoreRestDoc(docObj: any): { id: string; data: Record<string, any> } | null {
+  if (!docObj || typeof docObj !== 'object' || typeof docObj.name !== 'string') return null;
+  const parts = docObj.name.split('/');
+  const id = parts[parts.length - 1] || '';
+  if (!id) return null;
+  const rawFields = docObj.fields || {};
+  const data: Record<string, any> = {};
+  for (const [k, v] of Object.entries(rawFields)) {
+    data[k] = decodeFirestoreRestValue(v);
+  }
+  return { id, data };
+}
+
+async function fetchFirestoreUserDocWithToken(
+  docId: string,
+  callerIdToken?: string
+): Promise<{ id: string; data: Record<string, any> } | null> {
+  const token = String(callerIdToken || '').trim();
+  const target = getFirebaseRestTarget();
+  if (!token || !docId || !target) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents/users/${encodeURIComponent(docId)}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    return decodeFirestoreRestDoc(json);
+  } catch {
+    return null;
+  }
+}
+
+async function queryFirestoreUsersWithToken(
+  callerIdToken: string | undefined,
+  fieldPath: string,
+  op: 'EQUAL',
+  value: { booleanValue?: boolean; stringValue?: string },
+  limitCount = 200
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const token = String(callerIdToken || '').trim();
+  const target = getFirebaseRestTarget();
+  if (!token || !target) return [];
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents:runQuery`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'users' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath },
+              op,
+              value,
+            },
+          },
+          limit: limitCount,
+        },
+      }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return [];
+    const rows = await res.json().catch(() => []);
+    if (!Array.isArray(rows)) return [];
+    const out: Array<{ id: string; data: Record<string, any> }> = [];
+    for (const row of rows) {
+      if (row?.document) {
+        const decoded = decodeFirestoreRestDoc(row.document);
+        if (decoded) out.push(decoded);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// Server-side in-memory biometric index backed by encrypted disk vault (vectors stay on server only)
 const serverInternalRecords = new Map<string, InternalBiometricRecord>();
+let vaultHydrated = false;
 
 // Simple sliding-window rate limiter for biometric probes
 const bioProbeAttempts = new Map<string, number[]>();
@@ -89,7 +260,9 @@ function getBiometricAesKey(): Buffer {
       process.env.META_APP_SECRET ||
       ''
   ).trim();
-  if (!raw) return EPHEMERAL_BIO_ENC_KEY;
+  if (!raw) {
+    return Buffer.from(loadOrCreatePersistentBioSecrets().aesKeyHex, 'hex');
+  }
   return crypto.createHash('sha256').update(`papopay-bio-aes-v1:${raw}`).digest();
 }
 
@@ -101,7 +274,9 @@ function getBiometricAssertionSecret(): string {
       process.env.META_APP_SECRET ||
       ''
   ).trim();
-  if (!raw) return EPHEMERAL_BIO_ASSERTION_SECRET;
+  if (!raw) {
+    return loadOrCreatePersistentBioSecrets().assertionSecretHex;
+  }
   return crypto.createHash('sha256').update(`papopay-bio-assert-v1:${raw}`).digest('hex');
 }
 
@@ -130,6 +305,82 @@ export function decryptBiometricPayload<T = any>(blob: any): T | null {
   } catch {
     return null;
   }
+}
+
+function persistBioVaultSnapshot(): void {
+  try {
+    const records: Record<string, any> = {};
+    for (const [key, rec] of serverInternalRecords.entries()) {
+      const encFace =
+        rec.encryptedFaceBundle ||
+        (rec.faceDescriptor || rec.faceTemplates
+          ? encryptBiometricPayload({ faceDescriptor: rec.faceDescriptor, faceTemplates: rec.faceTemplates })
+          : undefined);
+      const encPalm =
+        rec.encryptedPalmBundle ||
+        (rec.palmDescriptor || rec.palmTemplates
+          ? encryptBiometricPayload({
+              palmDescriptor: rec.palmDescriptor,
+              palmTemplates: rec.palmTemplates,
+              palmHandedness: rec.palmHandedness,
+            })
+          : undefined);
+      records[key] = {
+        dto: rec.dto,
+        encryptedFaceBundle: encFace,
+        encryptedPalmBundle: encPalm,
+        palmHandedness: rec.palmHandedness,
+        dailyLimit: rec.dailyLimit,
+      };
+    }
+    fs.writeFileSync(BIO_VAULT_FILE, JSON.stringify({ version: 1, records }), { mode: 0o600 });
+  } catch {}
+}
+
+function ensureBioVaultHydrated(): void {
+  if (vaultHydrated) return;
+  vaultHydrated = true;
+  try {
+    if (!fs.existsSync(BIO_VAULT_FILE)) return;
+    const parsed = JSON.parse(fs.readFileSync(BIO_VAULT_FILE, 'utf8'));
+    const recs = parsed?.records;
+    if (!recs || typeof recs !== 'object') return;
+    for (const [key, raw] of Object.entries<any>(recs)) {
+      if (!raw || !raw.dto) continue;
+      const decFace = decryptBiometricPayload<{
+        faceDescriptor?: number[];
+        faceTemplates?: Array<{ label: string; descriptor: number[] }>;
+      }>(raw.encryptedFaceBundle);
+      const decPalm = decryptBiometricPayload<{
+        palmDescriptor?: number[];
+        palmTemplates?: Array<{ label: string; descriptor: number[]; handedness?: 'Left' | 'Right' | 'Any' }>;
+        palmHandedness?: 'Left' | 'Right' | 'Any';
+      }>(raw.encryptedPalmBundle);
+      const faceDescriptor = sanitizeDescriptorServer(decFace?.faceDescriptor);
+      const faceTemplates = sanitizeTemplatesServer(decFace?.faceTemplates);
+      const palmDescriptor = sanitizePalmDescriptorServer(decPalm?.palmDescriptor);
+      const palmTemplates = sanitizePalmTemplatesServer(decPalm?.palmTemplates);
+      const hasUndecryptableFace = Boolean(
+        raw.dto.hasFaceEnrolled && !faceDescriptor && !(faceTemplates && faceTemplates.length > 0) && raw.encryptedFaceBundle
+      );
+      const hasUndecryptablePalm = Boolean(
+        raw.dto.hasPalmEnrolled && !palmDescriptor && !(palmTemplates && palmTemplates.length > 0) && raw.encryptedPalmBundle
+      );
+      serverInternalRecords.set(key, {
+        dto: raw.dto,
+        faceDescriptor,
+        faceTemplates,
+        palmDescriptor,
+        palmTemplates,
+        palmHandedness: decPalm?.palmHandedness || raw.palmHandedness || raw.dto.palmHandedness,
+        encryptedFaceBundle: raw.encryptedFaceBundle,
+        encryptedPalmBundle: raw.encryptedPalmBundle,
+        hasUndecryptableFace,
+        hasUndecryptablePalm,
+        dailyLimit: Number(raw.dailyLimit || raw.dto.dailyLimit || 500000),
+      });
+    }
+  } catch {}
 }
 
 export function issueBiometricAssertionToken(params: {
@@ -264,8 +515,6 @@ function sanitizePalmTemplatesServer(
 function extractInternalBiometricRecord(docId: string, data: any): InternalBiometricRecord {
   const phone = String(data.phone || data.phoneNumber || '').trim();
   const norm = normalizeTzPhoneServer(data.normalizedPhone || phone);
-  const hasFace = Boolean(data.hasFaceEnrolled);
-  const hasPalm = Boolean(data.hasPalmEnrolled);
   const hasPinSet = Boolean(data.walletPinHash || data.walletPin || data.pin);
 
   const decFace = decryptBiometricPayload<{
@@ -283,6 +532,14 @@ function extractInternalBiometricRecord(docId: string, data: any): InternalBiome
   const faceTemplates = sanitizeTemplatesServer(decFace?.faceTemplates || data.faceTemplates);
   const palmDescriptor = sanitizePalmDescriptorServer(decPalm?.palmDescriptor || data.palmDescriptor);
   const palmTemplates = sanitizePalmTemplatesServer(decPalm?.palmTemplates || data.palmTemplates);
+  const hasFace = Boolean(data.hasFaceEnrolled || faceDescriptor || (faceTemplates && faceTemplates.length > 0));
+  const hasPalm = Boolean(data.hasPalmEnrolled || palmDescriptor || (palmTemplates && palmTemplates.length > 0));
+  const hasUndecryptableFace = Boolean(
+    hasFace && !faceDescriptor && !(faceTemplates && faceTemplates.length > 0) && data.encryptedFaceBundle
+  );
+  const hasUndecryptablePalm = Boolean(
+    hasPalm && !palmDescriptor && !(palmTemplates && palmTemplates.length > 0) && data.encryptedPalmBundle
+  );
   const handedness =
     decPalm?.palmHandedness ||
     (data.palmHandedness === 'Left' || data.palmHandedness === 'Right' || data.palmHandedness === 'Any'
@@ -328,6 +585,10 @@ function extractInternalBiometricRecord(docId: string, data: any): InternalBiome
     palmDescriptor,
     palmTemplates,
     palmHandedness: handedness,
+    encryptedFaceBundle: typeof data.encryptedFaceBundle === 'string' ? data.encryptedFaceBundle : undefined,
+    encryptedPalmBundle: typeof data.encryptedPalmBundle === 'string' ? data.encryptedPalmBundle : undefined,
+    hasUndecryptableFace,
+    hasUndecryptablePalm,
     dailyLimit,
   };
 }
@@ -361,7 +622,11 @@ function mergeDTO(prev: WakalaFaceCustomerDTO | undefined, next: WakalaFaceCusto
   };
 }
 
-async function loadInternalBiometricRecords(dbAdmin: any): Promise<InternalBiometricRecord[]> {
+async function loadInternalBiometricRecords(
+  dbAdmin: any,
+  opts?: { callerUid?: string; callerIdToken?: string }
+): Promise<InternalBiometricRecord[]> {
+  ensureBioVaultHydrated();
   const byKey = new Map<string, InternalBiometricRecord>();
 
   const put = (rec: InternalBiometricRecord) => {
@@ -373,13 +638,27 @@ async function loadInternalBiometricRecords(dbAdmin: any): Promise<InternalBiome
       byKey.set(key, rec);
       return;
     }
+    const faceDescriptor = rec.faceDescriptor || prev.faceDescriptor;
+    const faceTemplates = rec.faceTemplates || prev.faceTemplates;
+    const palmDescriptor = rec.palmDescriptor || prev.palmDescriptor;
+    const palmTemplates = rec.palmTemplates || prev.palmTemplates;
     byKey.set(key, {
       dto: mergeDTO(prev.dto, rec.dto),
-      faceDescriptor: rec.faceDescriptor || prev.faceDescriptor,
-      faceTemplates: rec.faceTemplates || prev.faceTemplates,
-      palmDescriptor: rec.palmDescriptor || prev.palmDescriptor,
-      palmTemplates: rec.palmTemplates || prev.palmTemplates,
+      faceDescriptor,
+      faceTemplates,
+      palmDescriptor,
+      palmTemplates,
       palmHandedness: rec.palmHandedness || prev.palmHandedness,
+      encryptedFaceBundle: rec.encryptedFaceBundle || prev.encryptedFaceBundle,
+      encryptedPalmBundle: rec.encryptedPalmBundle || prev.encryptedPalmBundle,
+      hasUndecryptableFace:
+        Boolean(faceDescriptor || faceTemplates?.length)
+          ? false
+          : Boolean(rec.hasUndecryptableFace || prev.hasUndecryptableFace),
+      hasUndecryptablePalm:
+        Boolean(palmDescriptor || palmTemplates?.length)
+          ? false
+          : Boolean(rec.hasUndecryptablePalm || prev.hasUndecryptablePalm),
       dailyLimit: rec.dailyLimit || prev.dailyLimit,
     });
   };
@@ -388,7 +667,36 @@ async function loadInternalBiometricRecords(dbAdmin: any): Promise<InternalBiome
     put(cached);
   }
 
-  if (dbAdmin) {
+  let vaultDirty = false;
+  const ingestRawDoc = (docId: string, data: Record<string, any>, requireBio = false) => {
+    const rec = extractInternalBiometricRecord(docId, data);
+    if (
+      requireBio &&
+      !rec.dto.phone &&
+      rec.dto.name === 'Mteja wa PapoPay' &&
+      !rec.dto.isRegistered &&
+      !rec.dto.hasPalmEnrolled
+    ) {
+      return;
+    }
+    if (rec.dto.phone || rec.dto.name !== 'Mteja wa PapoPay' || rec.dto.isRegistered || rec.dto.hasPalmEnrolled) {
+      put(rec);
+      const key = rec.dto.normalizedPhone || rec.dto.id;
+      if (
+        key &&
+        (rec.faceDescriptor ||
+          (rec.faceTemplates && rec.faceTemplates.length > 0) ||
+          rec.palmDescriptor ||
+          (rec.palmTemplates && rec.palmTemplates.length > 0))
+      ) {
+        const merged = byKey.get(key) || rec;
+        serverInternalRecords.set(key, merged);
+        vaultDirty = true;
+      }
+    }
+  };
+
+  if (dbAdmin && isFirebaseAdminSdkReady()) {
     try {
       const [faceSnap, palmSnap, custSnap] = await Promise.all([
         dbAdmin.collection('users').where('hasFaceEnrolled', '==', true).limit(250).get().catch(() => null),
@@ -399,25 +707,7 @@ async function loadInternalBiometricRecords(dbAdmin: any): Promise<InternalBiome
       const ingestSnap = (snap: any, requireBio = false) => {
         if (!snap || snap.empty) return;
         for (const d of snap.docs) {
-          const data = d.data() || {};
-          const rec = extractInternalBiometricRecord(d.id, data);
-          if (
-            requireBio &&
-            !rec.dto.phone &&
-            rec.dto.name === 'Mteja wa PapoPay' &&
-            !rec.dto.isRegistered &&
-            !rec.dto.hasPalmEnrolled
-          ) {
-            continue;
-          }
-          if (rec.dto.phone || rec.dto.name !== 'Mteja wa PapoPay' || rec.dto.isRegistered || rec.dto.hasPalmEnrolled) {
-            put(rec);
-            const key = rec.dto.normalizedPhone || rec.dto.id;
-            if (key && (rec.dto.isRegistered || rec.dto.hasPalmEnrolled)) {
-              const merged = byKey.get(key) || rec;
-              serverInternalRecords.set(key, merged);
-            }
-          }
+          ingestRawDoc(d.id, d.data() || {}, requireBio);
         }
       };
 
@@ -427,6 +717,25 @@ async function loadInternalBiometricRecords(dbAdmin: any): Promise<InternalBiome
     } catch (err) {
       console.warn('[WakalaFaceSync] loadInternalBiometricRecords warning:', err);
     }
+  } else if (opts?.callerIdToken) {
+    // When Admin SDK is absent, use the caller's verified Firebase ID Token over Firestore REST
+    // (always reads caller's own /users/{callerUid} doc, and queries collections if role rules permit).
+    try {
+      const [selfDoc, faceDocs, palmDocs, custDocs] = await Promise.all([
+        opts.callerUid ? fetchFirestoreUserDocWithToken(opts.callerUid, opts.callerIdToken) : Promise.resolve(null),
+        queryFirestoreUsersWithToken(opts.callerIdToken, 'hasFaceEnrolled', 'EQUAL', { booleanValue: true }, 250),
+        queryFirestoreUsersWithToken(opts.callerIdToken, 'hasPalmEnrolled', 'EQUAL', { booleanValue: true }, 250),
+        queryFirestoreUsersWithToken(opts.callerIdToken, 'role', 'EQUAL', { stringValue: 'customer' }, 150),
+      ]);
+      if (selfDoc) ingestRawDoc(selfDoc.id, selfDoc.data, false);
+      for (const d of faceDocs) ingestRawDoc(d.id, d.data, false);
+      for (const d of palmDocs) ingestRawDoc(d.id, d.data, false);
+      for (const d of custDocs) ingestRawDoc(d.id, d.data, true);
+    } catch {}
+  }
+
+  if (vaultDirty) {
+    persistBioVaultSnapshot();
   }
 
   return Array.from(byKey.values()).sort((a, b) => {
@@ -444,15 +753,17 @@ async function loadInternalBiometricRecords(dbAdmin: any): Promise<InternalBiome
  * STRICTLY omits biometric descriptors/templates and customer wallet balances.
  */
 export async function listWakalaFaceCustomers(
-  dbAdmin: any
+  dbAdmin: any,
+  opts?: { callerUid?: string; callerIdToken?: string }
 ): Promise<WakalaFaceCustomerDTO[]> {
-  const internal = await loadInternalBiometricRecords(dbAdmin);
+  const internal = await loadInternalBiometricRecords(dbAdmin, opts);
   return internal.map((r) => r.dto);
 }
 
 export async function getMyBiometricStatus(
   dbAdmin: any,
-  uid: string
+  uid: string,
+  callerIdToken?: string
 ): Promise<{
   ok: boolean;
   hasFaceEnrolled: boolean;
@@ -465,22 +776,55 @@ export async function getMyBiometricStatus(
   faceRegisteredAt?: string;
   palmRegisteredAt?: string;
 }> {
-  if (!dbAdmin || !uid) {
+  if (!uid) {
     return { ok: false, hasFaceEnrolled: false, hasPalmEnrolled: false, dailyLimit: 500000, hasPinSet: false };
   }
-  const snap = await dbAdmin.collection('users').doc(uid).get().catch(() => null);
-  const data = snap?.exists ? snap.data() || {} : {};
+  ensureBioVaultHydrated();
+
+  let data: Record<string, any> = {};
+  if (dbAdmin && isFirebaseAdminSdkReady()) {
+    const snap = await dbAdmin.collection('users').doc(uid).get().catch(() => null);
+    if (snap?.exists) data = snap.data() || {};
+  } else if (callerIdToken) {
+    const restDoc = await fetchFirestoreUserDocWithToken(uid, callerIdToken);
+    if (restDoc) data = restDoc.data;
+  }
+
+  // Merge with local encrypted server vault if present
+  let vaultMatch: InternalBiometricRecord | undefined;
+  for (const rec of serverInternalRecords.values()) {
+    if (rec.dto.id === uid || rec.dto.uid === uid) {
+      vaultMatch = rec;
+      break;
+    }
+  }
+
+  const hasFaceFromDoc = Boolean(
+    data.hasFaceEnrolled ||
+      sanitizeDescriptorServer(data.faceDescriptor) ||
+      sanitizeTemplatesServer(data.faceTemplates)
+  );
+  const hasPalmFromDoc = Boolean(
+    data.hasPalmEnrolled ||
+      sanitizePalmDescriptorServer(data.palmDescriptor) ||
+      sanitizePalmTemplatesServer(data.palmTemplates)
+  );
+
   return {
     ok: true,
-    hasFaceEnrolled: Boolean(data.hasFaceEnrolled),
-    hasPalmEnrolled: Boolean(data.hasPalmEnrolled),
-    faceEmbeddingId: data.faceEmbeddingId ? String(data.faceEmbeddingId) : undefined,
-    palmEmbeddingId: data.palmEmbeddingId ? String(data.palmEmbeddingId) : undefined,
-    palmHandedness: data.palmHandedness || undefined,
-    dailyLimit: Number(data.faceDailyLimit || 500000),
-    hasPinSet: Boolean(data.walletPinHash || data.walletPin || data.pin),
-    faceRegisteredAt: data.faceRegisteredAt ? String(data.faceRegisteredAt) : undefined,
-    palmRegisteredAt: data.palmRegisteredAt ? String(data.palmRegisteredAt) : undefined,
+    hasFaceEnrolled: Boolean(hasFaceFromDoc || vaultMatch?.dto?.hasFaceEnrolled),
+    hasPalmEnrolled: Boolean(hasPalmFromDoc || vaultMatch?.dto?.hasPalmEnrolled),
+    faceEmbeddingId: data.faceEmbeddingId
+      ? String(data.faceEmbeddingId)
+      : vaultMatch?.dto?.faceEmbeddingId !== 'NOT_ENROLLED'
+      ? vaultMatch?.dto?.faceEmbeddingId
+      : undefined,
+    palmEmbeddingId: data.palmEmbeddingId ? String(data.palmEmbeddingId) : vaultMatch?.dto?.palmEmbeddingId,
+    palmHandedness: data.palmHandedness || vaultMatch?.dto?.palmHandedness || undefined,
+    dailyLimit: Number(data.faceDailyLimit || vaultMatch?.dailyLimit || 500000),
+    hasPinSet: Boolean(data.walletPinHash || data.walletPin || data.pin || vaultMatch?.dto?.hasPinSet),
+    faceRegisteredAt: data.faceRegisteredAt ? String(data.faceRegisteredAt) : vaultMatch?.dto?.enrolledAt,
+    palmRegisteredAt: data.palmRegisteredAt ? String(data.palmRegisteredAt) : vaultMatch?.dto?.palmRegisteredAt,
   };
 }
 
@@ -536,6 +880,8 @@ export async function verifyFaceProbeServer(
     terminalId?: string;
     purpose?: string;
     maxDistance?: number;
+    callerUid?: string;
+    callerIdToken?: string;
   }
 ): Promise<{
   ok: boolean;
@@ -547,7 +893,7 @@ export async function verifyFaceProbeServer(
   distance?: number;
   cosineSimilarity?: number;
   secondBestDistance?: number;
-  reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors';
+  reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors' | 'needs_reenroll';
   biometricAssertionToken?: string;
   reason?: string;
 }> {
@@ -557,7 +903,7 @@ export async function verifyFaceProbeServer(
   }
   const probe = l2NormalizeServer(rawProbe);
 
-  const rlKey = `face:${String(params.terminalId || params.customerId || params.targetUid || 'global')}`;
+  const rlKey = `face:${String(params.terminalId || params.customerId || params.targetUid || params.callerUid || 'global')}`;
   if (!checkBioProbeRateLimit(rlKey, 30)) {
     return {
       ok: false,
@@ -567,7 +913,10 @@ export async function verifyFaceProbeServer(
     };
   }
 
-  const allRecords = await loadInternalBiometricRecords(dbAdmin);
+  const allRecords = await loadInternalBiometricRecords(dbAdmin, {
+    callerUid: params.callerUid,
+    callerIdToken: params.callerIdToken,
+  });
   const targetCustomerId = String(params.customerId || params.targetUid || '').trim();
   const targetNormPhone = normalizeTzPhoneServer(params.targetPhone);
   const candidates = allRecords.filter((rec) => {
@@ -578,6 +927,21 @@ export async function verifyFaceProbeServer(
   });
 
   if (candidates.length === 0) {
+    const needsReenrollRec = allRecords.find((rec) => {
+      if (!rec.hasUndecryptableFace) return false;
+      if (targetCustomerId && rec.dto.id !== targetCustomerId && rec.dto.uid !== targetCustomerId) return false;
+      if (targetNormPhone && rec.dto.normalizedPhone !== targetNormPhone) return false;
+      return true;
+    });
+    if (needsReenrollRec) {
+      return {
+        ok: true,
+        matched: false,
+        unregistered: false,
+        reasonCode: 'needs_reenroll',
+        reason: 'Usajili wako wa uso ulihifadhiwa na ufunguo wa zamani. Tafadhali fanya usajili mpya wa uso mara moja kwenye Wasifu au Wakala.',
+      };
+    }
     return {
       ok: true,
       matched: false,
@@ -612,7 +976,7 @@ export async function verifyFaceProbeServer(
   const second = perCandidateBest[1];
 
   const reqMax = Number(params.maxDistance);
-  const MAX_FACE_DIST = Number.isFinite(reqMax) ? Math.min(0.57, Math.max(0.38, reqMax)) : 0.55;
+  const MAX_FACE_DIST = Number.isFinite(reqMax) ? Math.min(0.59, Math.max(0.38, reqMax)) : 0.57;
   const minCosine = 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2;
   const MIN_AMBIGUITY_GAP = 0.025;
 
@@ -683,6 +1047,8 @@ export async function verifyPalmProbeServer(
     terminalId?: string;
     purpose?: string;
     maxDistance?: number;
+    callerUid?: string;
+    callerIdToken?: string;
   }
 ): Promise<{
   ok: boolean;
@@ -696,7 +1062,7 @@ export async function verifyPalmProbeServer(
   anatomicalCosine?: number;
   creaseCosine?: number;
   secondBestDistance?: number;
-  reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors' | 'legacy_template';
+  reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors' | 'legacy_template' | 'needs_reenroll';
   biometricAssertionToken?: string;
   reason?: string;
 }> {
@@ -705,7 +1071,7 @@ export async function verifyPalmProbeServer(
     return { ok: false, matched: false, statusCode: 400, reason: 'Vipimo vya kiganja (96-d descriptor) si sahihi.' };
   }
 
-  const rlKey = `palm:${String(params.terminalId || params.customerId || params.targetUid || 'global')}`;
+  const rlKey = `palm:${String(params.terminalId || params.customerId || params.targetUid || params.callerUid || 'global')}`;
   if (!checkBioProbeRateLimit(rlKey, 30)) {
     return {
       ok: false,
@@ -715,7 +1081,10 @@ export async function verifyPalmProbeServer(
     };
   }
 
-  const allRecords = await loadInternalBiometricRecords(dbAdmin);
+  const allRecords = await loadInternalBiometricRecords(dbAdmin, {
+    callerUid: params.callerUid,
+    callerIdToken: params.callerIdToken,
+  });
   const targetCustomerId = String(params.customerId || params.targetUid || '').trim();
   const targetNormPhone = normalizeTzPhoneServer(params.targetPhone);
   const candidates = allRecords.filter((rec) => {
@@ -726,6 +1095,21 @@ export async function verifyPalmProbeServer(
   });
 
   if (candidates.length === 0) {
+    const needsReenrollRec = allRecords.find((rec) => {
+      if (!rec.hasUndecryptablePalm) return false;
+      if (targetCustomerId && rec.dto.id !== targetCustomerId && rec.dto.uid !== targetCustomerId) return false;
+      if (targetNormPhone && rec.dto.normalizedPhone !== targetNormPhone) return false;
+      return true;
+    });
+    if (needsReenrollRec) {
+      return {
+        ok: true,
+        matched: false,
+        unregistered: false,
+        reasonCode: 'needs_reenroll',
+        reason: 'Usajili wa kiganja ulihifadhiwa na ufunguo wa zamani. Tafadhali fanya usajili mpya wa kiganja mara moja.',
+      };
+    }
     return {
       ok: true,
       matched: false,
@@ -878,8 +1262,9 @@ export async function verifyPalmProbeServer(
 export async function upsertWakalaFaceCustomer(
   dbAdmin: any,
   input: any,
-  _opts?: { preserveExistingBalance?: boolean; callerUid?: string; isPrivilegedCaller?: boolean }
+  _opts?: { preserveExistingBalance?: boolean; callerUid?: string; callerIdToken?: string; isPrivilegedCaller?: boolean }
 ): Promise<{ ok: boolean; customer?: WakalaFaceCustomerDTO; error?: string }> {
+  ensureBioVaultHydrated();
   if (!input || typeof input !== 'object') {
     return { ok: false, error: 'Taarifa za mteja zinahitajika.' };
   }
@@ -909,7 +1294,7 @@ export async function upsertWakalaFaceCustomer(
   let docId = rawId && !rawId.startsWith('cust_') ? rawId : '';
   let existingData: any = null;
 
-  if (dbAdmin) {
+  if (dbAdmin && isFirebaseAdminSdkReady()) {
     try {
       if (docId) {
         const snap = await dbAdmin.collection('users').doc(docId).get().catch(() => null);
@@ -944,6 +1329,9 @@ export async function upsertWakalaFaceCustomer(
     } catch (err) {
       console.warn('[WakalaFaceSync] existing user lookup warning:', err);
     }
+  } else if (docId && _opts?.callerIdToken) {
+    const restDoc = await fetchFirestoreUserDocWithToken(docId, _opts.callerIdToken);
+    if (restDoc) existingData = restDoc.data;
   }
 
   if (!docId) {
@@ -1027,28 +1415,50 @@ export async function upsertWakalaFaceCustomer(
     ? existingData?.biometricProfile
     : input.biometricProfile || existingData?.biometricProfile;
 
-  // Encrypt face and palm descriptors with AES-256-GCM; merge with previously decrypted if updating one modality
+  // Merge with previous vault entry (preserves enrolled face when updating palm, and vice versa)
+  const prevVaultEntry =
+    serverInternalRecords.get(normPhone || docId) ||
+    serverInternalRecords.get(docId);
+
   const prevFaceDec = decryptBiometricPayload<{
     faceDescriptor?: number[];
     faceTemplates?: Array<{ label: string; descriptor: number[] }>;
-  }>(existingData?.encryptedFaceBundle);
-  const nextFaceDesc = descriptor || prevFaceDec?.faceDescriptor || sanitizeDescriptorServer(existingData?.faceDescriptor);
-  const nextFaceTemplates = templates || prevFaceDec?.faceTemplates || sanitizeTemplatesServer(existingData?.faceTemplates);
+  }>(existingData?.encryptedFaceBundle || prevVaultEntry?.encryptedFaceBundle);
+  const nextFaceDesc =
+    descriptor ||
+    prevFaceDec?.faceDescriptor ||
+    prevVaultEntry?.faceDescriptor ||
+    sanitizeDescriptorServer(existingData?.faceDescriptor);
+  const nextFaceTemplates =
+    templates ||
+    prevFaceDec?.faceTemplates ||
+    prevVaultEntry?.faceTemplates ||
+    sanitizeTemplatesServer(existingData?.faceTemplates);
   const encryptedFaceBundle =
     nextFaceDesc || nextFaceTemplates
       ? encryptBiometricPayload({ faceDescriptor: nextFaceDesc, faceTemplates: nextFaceTemplates })
-      : existingData?.encryptedFaceBundle;
+      : existingData?.encryptedFaceBundle || prevVaultEntry?.encryptedFaceBundle;
 
   const prevPalmDec = decryptBiometricPayload<{
     palmDescriptor?: number[];
     palmTemplates?: Array<{ label: string; descriptor: number[]; handedness?: 'Left' | 'Right' | 'Any' }>;
     palmHandedness?: 'Left' | 'Right' | 'Any';
-  }>(existingData?.encryptedPalmBundle);
-  const nextPalmDesc = palmDescriptor || prevPalmDec?.palmDescriptor || sanitizePalmDescriptorServer(existingData?.palmDescriptor);
+  }>(existingData?.encryptedPalmBundle || prevVaultEntry?.encryptedPalmBundle);
+  const nextPalmDesc =
+    palmDescriptor ||
+    prevPalmDec?.palmDescriptor ||
+    prevVaultEntry?.palmDescriptor ||
+    sanitizePalmDescriptorServer(existingData?.palmDescriptor);
   const nextPalmTemplates =
-    palmTemplates || prevPalmDec?.palmTemplates || sanitizePalmTemplatesServer(existingData?.palmTemplates);
+    palmTemplates ||
+    prevPalmDec?.palmTemplates ||
+    prevVaultEntry?.palmTemplates ||
+    sanitizePalmTemplatesServer(existingData?.palmTemplates);
   const nextHandedness =
-    input.palmHandedness || prevPalmDec?.palmHandedness || existingData?.palmHandedness;
+    input.palmHandedness ||
+    prevPalmDec?.palmHandedness ||
+    prevVaultEntry?.palmHandedness ||
+    existingData?.palmHandedness;
   const encryptedPalmBundle =
     nextPalmDesc || nextPalmTemplates
       ? encryptBiometricPayload({
@@ -1056,42 +1466,47 @@ export async function upsertWakalaFaceCustomer(
           palmTemplates: nextPalmTemplates,
           palmHandedness: nextHandedness,
         })
-      : existingData?.encryptedPalmBundle;
+      : existingData?.encryptedPalmBundle || prevVaultEntry?.encryptedPalmBundle;
+
+  const finalHasFaceEnrolled = Boolean(hasFaceEnrolled || prevVaultEntry?.dto?.hasFaceEnrolled || nextFaceDesc || nextFaceTemplates?.length);
+  const finalHasPalmEnrolled = Boolean(hasPalmEnrolled || prevVaultEntry?.dto?.hasPalmEnrolled || nextPalmDesc || nextPalmTemplates?.length);
 
   const firestorePayload: any = cleanUndefined({
     uid: docId,
     fullName: resolvedName,
     displayName: resolvedName,
-    phone: cleanPhone || existingData?.phone || normPhone,
-    phoneNumber: cleanPhone || existingData?.phoneNumber || normPhone,
-    normalizedPhone: normPhone || existingData?.normalizedPhone,
-    hasFaceEnrolled,
+    phone: cleanPhone || existingData?.phone || prevVaultEntry?.dto?.phone || normPhone,
+    phoneNumber: cleanPhone || existingData?.phoneNumber || prevVaultEntry?.dto?.phone || normPhone,
+    normalizedPhone: normPhone || existingData?.normalizedPhone || prevVaultEntry?.dto?.normalizedPhone,
+    hasFaceEnrolled: finalHasFaceEnrolled,
     facePhotoUrl: safePhotoUrl,
-    faceEmbeddingId: embeddingId,
+    faceEmbeddingId: finalHasFaceEnrolled ? (embeddingId || prevVaultEntry?.dto?.faceEmbeddingId) : undefined,
     encryptedFaceBundle,
     // Purge plaintext vectors when encrypted bundle exists
     ...(encryptedFaceBundle ? { faceDescriptor: null, faceTemplates: null } : {}),
-    hasPalmEnrolled,
-    palmEmbeddingId,
+    hasPalmEnrolled: finalHasPalmEnrolled,
+    palmEmbeddingId: finalHasPalmEnrolled ? (palmEmbeddingId || prevVaultEntry?.dto?.palmEmbeddingId) : undefined,
     encryptedPalmBundle,
     ...(encryptedPalmBundle ? { palmDescriptor: null, palmTemplates: null } : {}),
-    palmPhotoUrl: safePalmPhotoUrl,
+    palmPhotoUrl: safePalmPhotoUrl || prevVaultEntry?.dto?.palmPhotoUrl,
     palmHandedness: nextHandedness,
-    palmRegisteredAt: hasPalmEnrolled
-      ? existingData?.palmRegisteredAt || String(input.palmRegisteredAt || nowIso)
+    palmRegisteredAt: finalHasPalmEnrolled
+      ? existingData?.palmRegisteredAt || prevVaultEntry?.dto?.palmRegisteredAt || String(input.palmRegisteredAt || nowIso)
       : existingData?.palmRegisteredAt,
-    biometricProfile: resolvedBiometricProfile,
-    faceDailyLimit: Number(input.dailyLimit || existingData?.faceDailyLimit || 500000),
-    faceRegisteredAt: hasFaceEnrolled ? existingData?.faceRegisteredAt || nowIso : existingData?.faceRegisteredAt,
+    biometricProfile: resolvedBiometricProfile || prevVaultEntry?.dto?.biometricProfile,
+    faceDailyLimit: Number(input.dailyLimit || existingData?.faceDailyLimit || prevVaultEntry?.dailyLimit || 500000),
+    faceRegisteredAt: finalHasFaceEnrolled
+      ? existingData?.faceRegisteredAt || prevVaultEntry?.dto?.enrolledAt || nowIso
+      : existingData?.faceRegisteredAt,
     ...pinFields,
-    nidaNumber: input.nidaNumber || existingData?.nidaNumber,
+    nidaNumber: input.nidaNumber || existingData?.nidaNumber || prevVaultEntry?.dto?.nidaNumber,
     walletBalance: preservedBalance,
     role: existingData?.role || 'customer',
     createdAt: existingData?.createdAt || new Date(),
     updatedAt: new Date(),
   });
 
-  if (dbAdmin) {
+  if (dbAdmin && isFirebaseAdminSdkReady()) {
     try {
       await dbAdmin.collection('users').doc(docId).set(firestorePayload, { merge: true });
     } catch (err) {
@@ -1099,10 +1514,18 @@ export async function upsertWakalaFaceCustomer(
     }
   }
 
-  const internalRec = extractInternalBiometricRecord(docId, { ...existingData, ...firestorePayload });
+  const internalRec = extractInternalBiometricRecord(docId, {
+    ...existingData,
+    ...firestorePayload,
+    hasPinSet: Boolean(existingData?.walletPinHash || existingData?.walletPin || existingData?.pin || pinFields.walletPinHash || prevVaultEntry?.dto?.hasPinSet),
+  });
+  if (pinFields.walletPinHash || prevVaultEntry?.dto?.hasPinSet) {
+    internalRec.dto.hasPinSet = true;
+  }
   const mirrorKey = internalRec.dto.normalizedPhone || internalRec.dto.id;
   if (mirrorKey) {
     serverInternalRecords.set(mirrorKey, internalRec);
+    persistBioVaultSnapshot();
   }
 
   const isBioEnrolledNow = Boolean(
@@ -1486,8 +1909,10 @@ export async function recordWakalaFaceTxServer(
 }
 
 export function clearWakalaFaceMirrorEntry(uidOrPhone: string): void {
+  ensureBioVaultHydrated();
   const cleanId = String(uidOrPhone || '').trim();
   const cleanNorm = normalizeTzPhoneServer(cleanId);
+  let removed = false;
   for (const [key, entry] of serverInternalRecords.entries()) {
     if (
       key === cleanId ||
@@ -1496,13 +1921,17 @@ export function clearWakalaFaceMirrorEntry(uidOrPhone: string): void {
       entry.dto.uid === cleanId
     ) {
       serverInternalRecords.delete(key);
+      removed = true;
     }
   }
+  if (removed) persistBioVaultSnapshot();
 }
 
 export function updateWakalaFaceMirrorLimit(uidOrPhone: string, dailyLimit: number): void {
+  ensureBioVaultHydrated();
   const cleanId = String(uidOrPhone || '').trim();
   const cleanNorm = normalizeTzPhoneServer(cleanId);
+  let updated = false;
   for (const [key, entry] of serverInternalRecords.entries()) {
     if (
       key === cleanId ||
@@ -1515,6 +1944,8 @@ export function updateWakalaFaceMirrorLimit(uidOrPhone: string, dailyLimit: numb
         dailyLimit,
         dto: { ...entry.dto, dailyLimit },
       });
+      updated = true;
     }
   }
+  if (updated) persistBioVaultSnapshot();
 }

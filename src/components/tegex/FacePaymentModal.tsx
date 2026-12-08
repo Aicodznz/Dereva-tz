@@ -246,6 +246,15 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         return;
       }
 
+      if (checkRes.status === 'auth_error') {
+        verifyingLockRef.current = false;
+        setCapturedPhoto(null);
+        setPhase('align_center');
+        setProgress(30);
+        toast.warning(checkRes.message || 'Thibitisha kuingia kwenye akaunti yako kisha skani tena.');
+        return;
+      }
+
       if (checkRes.status === 'no_face' || checkRes.status === 'low_quality') {
         verifyingLockRef.current = false;
         setCapturedPhoto(null);
@@ -256,6 +265,13 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       }
 
       if (checkRes.status !== 'matched' || !checkRes.customer) {
+        if (checkRes.reasonCode === 'needs_reenroll') {
+          verifyingLockRef.current = false;
+          setPhase('unregistered');
+          setErrorMessage(checkRes.message || 'Usajili wa uso unahitaji kusasishwa mara moja.');
+          toast.warning(checkRes.message || 'Tafadhali sasisha usajili wa uso wako kwenye Wasifu au Wakala.');
+          return;
+        }
         triggerUnregisteredFaceTest();
         return;
       }

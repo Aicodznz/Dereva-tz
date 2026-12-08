@@ -259,7 +259,10 @@ export function checkPalmOrientation(
   const crossZ = v1x * v2y - v1y * v2x;
   const areaNorm = Math.max(1e-6, Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y));
   const sinAngle = crossZ / areaNorm; // -1..+1
-  const expectedSign = imageHandedness === 'Right' ? 1 : -1;
+  // MediaPipe Tasks HandLandmarker outputs subject handedness directly for un-flipped images (inverted if mirrored):
+  // On both mirrored and un-flipped images, inner palm facing the camera yields crossZ < 0 (sinAngle < 0)
+  // when imageHandedness === 'Right', and crossZ > 0 (sinAngle > 0) when imageHandedness === 'Left'.
+  const expectedSign = imageHandedness === 'Right' ? -1 : 1;
   const oriented2D = sinAngle * expectedSign;
 
   let facing3D = oriented2D;
@@ -280,7 +283,7 @@ export function checkPalmOrientation(
     const ny = az * bx - ax * bz;
     const nz = ax * by - ay * bx;
     const nMag = Math.max(1e-7, Math.hypot(nx, ny, nz));
-    // On Right hand, (w5-w0)x(w17-w0) points out of dorsal back (+z when palm faces camera)
+    // Match 3D surface normal Z-direction with imageHandedness inner-palm convention
     facing3D = (nz / nMag) * expectedSign;
 
     // Check 3D finger curl Z-direction: fingers naturally bend TOWARD the inner palm (toward -z when palm faces camera).
@@ -986,7 +989,7 @@ export async function extractPalmBiometrics(
       }))
     : null;
 
-  const effectivelyMirrored = Boolean(mirrored || options?.sourceAlreadyMirrored);
+  const effectivelyMirrored = Boolean(mirrored) !== Boolean(options?.sourceAlreadyMirrored);
   const { imageHandedness, anatomicalHandedness, score: handedScore } = resolveHandedness(
     res,
     0,

@@ -837,6 +837,14 @@ export default function WakalaDashboard() {
         setSearchProgress(100);
         isSearchingRef.current = false;
 
+        if (palmRes.status === 'auth_error') {
+          setSearchState('idle_no_face');
+          setMatchedCustomer(null);
+          setActiveSubject(null);
+          toast.warning(palmRes.message || 'Thibitisha akaunti au jaribu tena.');
+          return;
+        }
+
         if (palmRes.status === 'no_hand' || palmRes.status === 'low_quality') {
           setSearchState('idle_no_face');
           setMatchedCustomer(null);
@@ -943,6 +951,14 @@ export default function WakalaDashboard() {
       if (searchRunIdRef.current !== runId) return;
       setSearchProgress(100);
       isSearchingRef.current = false;
+
+      if (result.status === 'auth_error') {
+        setSearchState('idle_no_face');
+        setMatchedCustomer(null);
+        setActiveSubject(null);
+        toast.warning(result.message || 'Thibitisha akaunti au jaribu tena.');
+        return;
+      }
 
       if (result.status === 'no_face' || result.status === 'low_quality') {
         setSearchState('idle_no_face');

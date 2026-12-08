@@ -341,7 +341,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       if (activeMode === 'palm') {
         const palmCandidates = registeredPool.filter((c) => c.hasPalmEnrolled === true && c.source !== 'demo');
         const res = await identifyCustomerByPalm(frozenCanvas, palmCandidates, {
-          mirrored: true,
+          mirrored: false,
           sourceAlreadyMirrored: true,
           maxDistance: 0.70,
           enforceQuality: true,
@@ -353,6 +353,12 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         });
 
         if (searchRunIdRef.current !== runId || biometricModeRef.current !== 'palm') return;
+
+        if (res.status === 'auth_error') {
+          setFaceSystemStatus('scanning');
+          toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+          return;
+        }
 
         if (res.status === 'no_hand' || res.status === 'low_quality') {
           setFaceSystemStatus('scanning');
@@ -423,6 +429,12 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       });
 
       if (searchRunIdRef.current !== runId || biometricModeRef.current !== 'face') return;
+
+      if (res.status === 'auth_error') {
+        setFaceSystemStatus('scanning');
+        toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+        return;
+      }
 
       if (res.status === 'no_face' || res.status === 'low_quality') {
         setFaceSystemStatus('scanning');

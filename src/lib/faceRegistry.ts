@@ -115,6 +115,10 @@ export async function getBiometricRequestHeaders(extra: Record<string, string> =
     ...extra,
   };
   try {
+    const authReady = (auth as any).authStateReady;
+    if (typeof authReady === 'function') {
+      await withTimeout(authReady.call(auth), 1800, undefined);
+    }
     const token = await auth.currentUser?.getIdToken();
     if (token) {
       headers.Authorization = `Bearer ${token}`;
@@ -268,11 +272,11 @@ export async function getMyBiometricStatus(): Promise<{
   faceRegisteredAt?: string;
   palmRegisteredAt?: string;
 }> {
-  if (!auth.currentUser) {
-    return { ok: false, hasFaceEnrolled: false, hasPalmEnrolled: false, dailyLimit: 500000, hasPinSet: false };
-  }
   try {
     const headers = await getBiometricRequestHeaders();
+    if (!headers.Authorization) {
+      return { ok: false, hasFaceEnrolled: false, hasPalmEnrolled: false, dailyLimit: 500000, hasPinSet: false };
+    }
     const res = await fetch('/api/biometrics/me', {
       method: 'GET',
       headers,
@@ -289,11 +293,11 @@ export async function getMyBiometricStatus(): Promise<{
 }
 
 async function fetchServerFaceCustomers(): Promise<RegisteredFaceCustomer[]> {
-  if (!auth.currentUser) return [];
   try {
+    const headers = await getBiometricRequestHeaders();
+    if (!headers.Authorization) return [];
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
-    const headers = await getBiometricRequestHeaders();
     const res = await fetch('/api/wakala/face-customers', {
       method: 'GET',
       headers,
@@ -680,7 +684,7 @@ export async function identifyCustomerFromCamera(
     purpose?: string;
   }
 ): Promise<{
-  status: 'matched' | 'unregistered' | 'no_face' | 'low_quality' | 'spoof_suspected';
+  status: 'matched' | 'unregistered' | 'no_face' | 'low_quality' | 'spoof_suspected' | 'auth_error';
   customer?: RegisteredFaceCustomer;
   match?: FaceMatchResult<RegisteredFaceCustomer>;
   biometricAssertionToken?: string;
@@ -691,6 +695,7 @@ export async function identifyCustomerFromCamera(
   lowLightEnhanced?: boolean;
   cosineSimilarity?: number;
   livenessPassed?: boolean;
+  reasonCode?: string;
   message?: string;
 }> {
   const probe = await extractFaceBiometrics(source, {
@@ -743,7 +748,7 @@ export async function identifyCustomerFromCamera(
     };
   }
 
-  const maxDist = options?.maxDistance ?? 0.55;
+  const maxDist = options?.maxDistance ?? 0.57;
   const waToken = options?.waToken || getWaTokenFromLocation();
   const headers = await getBiometricRequestHeaders();
 
@@ -772,7 +777,8 @@ export async function identifyCustomerFromCamera(
     json?.ok &&
     !json?.matched &&
     json?.reasonCode !== 'ambiguous_match' &&
-    json?.reasonCode !== 'no_enrolled_vectors'
+    json?.reasonCode !== 'no_enrolled_vectors' &&
+    json?.reasonCode !== 'needs_reenroll'
   ) {
     const flippedProbe = await withTimeout(
       extractFaceBiometrics(source, {
@@ -800,13 +806,14 @@ export async function identifyCustomerFromCamera(
 
   if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) {
     return {
-      status: 'unregistered',
+      status: 'auth_error',
       probePhotoUrl: probe.photoUrl,
       probeDescriptor: probe.descriptor,
       quality: probe.quality,
       antiSpoof: probe.antiSpoof,
       lowLightEnhanced: probe.lowLightEnhanced,
       livenessPassed: liveExpressionOk,
+      reasonCode: httpStatus === 429 ? 'rate_limited' : 'unauthorized',
       message: String(json?.error || json?.reason || 'Tafadhali ingia kwenye akaunti yako kuthibitisha uso.')
     };
   }
@@ -843,7 +850,8 @@ export async function identifyCustomerFromCamera(
   }
 
   const dist = Number(json?.distance ?? 999);
-  const reasonCode = (json?.reasonCode || 'below_threshold') as FaceMatchResult<RegisteredFaceCustomer>['reason'];
+  const rawReasonCode = String(json?.reasonCode || 'below_threshold');
+  const reasonCode = rawReasonCode as FaceMatchResult<RegisteredFaceCustomer>['reason'];
   const match: FaceMatchResult<RegisteredFaceCustomer> = {
     matched: false,
     distance: dist,
@@ -856,6 +864,7 @@ export async function identifyCustomerFromCamera(
   return {
     status: 'unregistered',
     match,
+    reasonCode: rawReasonCode,
     probePhotoUrl: probe.photoUrl,
     probeDescriptor: probe.descriptor,
     quality: probe.quality,
@@ -865,7 +874,9 @@ export async function identifyCustomerFromCamera(
     livenessPassed: liveExpressionOk,
     message:
       json?.reason ||
-      (reasonCode === 'ambiguous_match'
+      (rawReasonCode === 'needs_reenroll'
+        ? 'Usajili wako wa uso unahitaji kusasishwa mara moja kwenye Wasifu au Wakala.'
+        : rawReasonCode === 'ambiguous_match'
         ? 'Utambuzi haujawa wazi kabisa. Sogea karibu kwenye mwanga mzuri na skani tena.'
         : dist <= maxDist + 0.06
         ? 'Sura inakaribia kufanana lakini mwanga au pembe haijatosha. Sogea karibu kwenye mwanga mzuri na skani tena.'
@@ -893,7 +904,7 @@ export async function identifyCustomerByPalm(
     purpose?: string;
   }
 ): Promise<{
-  status: 'matched' | 'unregistered' | 'no_hand' | 'low_quality' | 'spoof_suspected';
+  status: 'matched' | 'unregistered' | 'no_hand' | 'low_quality' | 'spoof_suspected' | 'auth_error';
   customer?: RegisteredFaceCustomer;
   match?: PalmMatchResult<RegisteredFaceCustomer>;
   biometricAssertionToken?: string;
@@ -903,6 +914,7 @@ export async function identifyCustomerByPalm(
   quality?: PalmQualityMetrics;
   cosineSimilarity?: number;
   livenessPassed?: boolean;
+  reasonCode?: string;
   message?: string;
 }> {
   const probe = await extractPalmBiometrics(source, {
@@ -966,12 +978,13 @@ export async function identifyCustomerByPalm(
 
   if (res.status === 401 || res.status === 403 || res.status === 429) {
     return {
-      status: 'unregistered',
+      status: 'auth_error',
       probePhotoUrl: probe.photoUrl,
       probeDescriptor: probe.descriptor,
       handedness: probe.handedness,
       quality: probe.quality,
       livenessPassed: livenessOk,
+      reasonCode: res.status === 429 ? 'rate_limited' : 'unauthorized',
       message: String(json?.error || json?.reason || 'Tafadhali ingia kwenye akaunti yako kuthibitisha kiganja.')
     };
   }
@@ -1008,7 +1021,8 @@ export async function identifyCustomerByPalm(
     };
   }
 
-  const reasonCode = (json?.reasonCode || 'below_threshold') as PalmMatchResult<RegisteredFaceCustomer>['reason'];
+  const rawReasonCode = String(json?.reasonCode || 'below_threshold');
+  const reasonCode = rawReasonCode as PalmMatchResult<RegisteredFaceCustomer>['reason'];
   const match: PalmMatchResult<RegisteredFaceCustomer> = {
     matched: false,
     candidate: null,
@@ -1024,6 +1038,7 @@ export async function identifyCustomerByPalm(
   return {
     status: 'unregistered',
     match,
+    reasonCode: rawReasonCode,
     probePhotoUrl: probe.photoUrl,
     probeDescriptor: probe.descriptor,
     handedness: probe.handedness,
@@ -1031,11 +1046,13 @@ export async function identifyCustomerByPalm(
     cosineSimilarity: match.cosineSimilarity,
     livenessPassed: livenessOk,
     message:
-      reasonCode === 'legacy_template'
+      rawReasonCode === 'needs_reenroll'
+        ? json?.reason || 'Usajili wa kiganja unahitaji kusasishwa mara moja.'
+        : rawReasonCode === 'legacy_template'
         ? 'Kiganja kilichopo kilisajiliwa na toleo la zamani. Tafadhali sasisha usajili wa kiganja chako mara moja.'
-        : reasonCode === 'ambiguous_match'
+        : rawReasonCode === 'ambiguous_match'
         ? 'Kiganja hakijatofautishwa wazi. Fumbua vidole vyote kwenye mwanga mzuri na skani tena.'
-        : reasonCode === 'no_enrolled_vectors'
+        : rawReasonCode === 'no_enrolled_vectors'
         ? 'Hakuna kiganja kilichosajiliwa bado. Tafadhali sajili kiganja kwanza.'
         : json?.reason || 'Kiganja hiki hakijasajiliwa kwenye PapoPay Palm Pay.'
   };
