@@ -69,6 +69,7 @@ let adminRealDb: any = null;
 let realDb: any = null;
 let appInstance: any = null;
 let authPromise: Promise<any> | null = null;
+let realDbAuthenticated = false;
 
 try {
   const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
@@ -140,6 +141,7 @@ try {
       authPromise = Promise.race([
         signInWithEmailAndPassword(auth, workerEmail, workerPass)
           .then((userCred) => {
+            realDbAuthenticated = Boolean(userCred?.user?.uid);
             console.log(
               `[getFirestoreDb] Server worker authenticated (UID: ${userCred.user.uid})`
             );
@@ -147,6 +149,7 @@ try {
           }),
         timeoutPromise,
       ]).catch((err) => {
+        realDbAuthenticated = false;
         console.warn('[getFirestoreDb] Server worker auth skipped/timed out:', err?.message || err);
         return null;
       });
@@ -199,12 +202,32 @@ function getStoreCollection(store: Map<string, Map<string, any>>, colPath: strin
   return col;
 }
 
+export function syncInMemoryFirestoreDoc(
+  colPath: string,
+  docId: string,
+  data: Record<string, any>,
+  merge = true
+) {
+  const cleanCol = String(colPath || '').replace(/^\/+|\/+$/g, '');
+  const cleanId = String(docId || '').trim();
+  if (!cleanCol || !cleanId) return;
+  const col = getStoreCollection(memoryStore, cleanCol);
+  const cleanData = cleanUndefined(data);
+  if (merge && col.has(cleanId)) {
+    col.set(cleanId, { ...col.get(cleanId), ...cleanData });
+  } else {
+    col.set(cleanId, { ...cleanData });
+  }
+}
+
 function createDbClient(
   store: Map<string, Map<string, any>>,
   activeRealDb: any,
   activeAuthPromise: Promise<any> | null,
-  isAdminSdk = false
+  isAdminSdk = false,
+  canUseClientRealDb: () => boolean = () => realDbAuthenticated
 ) {
+  const hasRealDbAccess = () => Boolean(activeRealDb && (isAdminSdk || canUseClientRealDb()));
   let txMutex: Promise<void> = Promise.resolve();
 
   const enqueueMutex = <T>(work: () => Promise<T>): Promise<T> => {
@@ -345,7 +368,7 @@ function createDbClient(
             await activeAuthPromise;
           } catch {}
         }
-        if (activeRealDb) {
+        if (hasRealDbAccess()) {
           try {
             if (isAdminSdk) {
               if (isCollection) {
@@ -437,7 +460,7 @@ function createDbClient(
             await activeAuthPromise;
           } catch {}
         }
-        if (activeRealDb) {
+        if (hasRealDbAccess()) {
           try {
             if (isAdminSdk) {
               await withTimeout(
@@ -452,7 +475,7 @@ function createDbClient(
               await withTimeout(firestoreSetDoc(docRef, cleanData, options), 2500, `setDoc(${colPath})`);
             }
           } catch (err: any) {
-            console.warn(`[getFirestoreDb] Real DB set() failed for ${colPath}/${docId}:`, err?.message || err);
+            console.warn(`[getFirestoreDb] Real DB set() failed for ${colPath}:`, err?.message || err);
           }
         }
       },
@@ -470,7 +493,7 @@ function createDbClient(
             await activeAuthPromise;
           } catch {}
         }
-        if (activeRealDb) {
+        if (hasRealDbAccess()) {
           try {
             if (isAdminSdk) {
               await withTimeout(
@@ -483,7 +506,7 @@ function createDbClient(
               await withTimeout(firestoreUpdateDoc(docRef, cleanData), 2500, `updateDoc(${colPath})`);
             }
           } catch (err: any) {
-            console.warn(`[getFirestoreDb] Real DB update() failed for ${colPath}/${docId}:`, err?.message || err);
+            console.warn(`[getFirestoreDb] Real DB update() failed for ${colPath}:`, err?.message || err);
           }
         }
       },
@@ -502,7 +525,7 @@ function createDbClient(
             await activeAuthPromise;
           } catch {}
         }
-        if (activeRealDb) {
+        if (hasRealDbAccess()) {
           try {
             const docRef: any = isAdminSdk
               ? await withTimeout(activeRealDb.collection(colPath).add(cleanData), 3000, `admin.addDoc(${colPath})`)
@@ -539,7 +562,7 @@ function createDbClient(
             await activeAuthPromise;
           } catch {}
         }
-        if (activeRealDb) {
+        if (hasRealDbAccess()) {
           try {
             if (isAdminSdk) {
               await withTimeout(activeRealDb.doc(colPath).delete(), 3000, `admin.deleteDoc(${colPath})`);
@@ -606,7 +629,7 @@ function createDbClient(
           return result;
         };
 
-        if (activeRealDb) {
+        if (hasRealDbAccess()) {
           let latestStagedOps: Array<{ type: 'set' | 'update' | 'delete'; ref: any; data?: any; options?: any }> = [];
           try {
             const txResult = isAdminSdk
@@ -731,7 +754,7 @@ function createDbClient(
               await activeAuthPromise;
             } catch {}
           }
-          if (activeRealDb && ops.length > 0) {
+          if (hasRealDbAccess() && ops.length > 0) {
             try {
               if (isAdminSdk) {
                 const b = activeRealDb.batch();
@@ -836,13 +859,15 @@ export function subscribeCollectionChanges(
         q = q.limit(35);
         const snap = await withTimeout<any>(q.get(), 5000, `admin.poll(${colPath})`);
         snapDocs = snap?.docs || [];
-      } else if (realDb) {
+      } else if (realDb && realDbAuthenticated) {
         const colRef = firestoreCollection(realDb, colPath);
         const queryParams: any[] = whereRules.map((r) => firestoreWhere(r.field, r.op as any, r.value));
         queryParams.push(firestoreLimit(35));
         const q = firestoreQuery(colRef, ...queryParams);
         const snap = await withTimeout(firestoreGetDocs(q), 5000, `poll(${colPath})`);
         snapDocs = snap?.docs || [];
+      } else {
+        return;
       }
       if (cancelled) return;
 

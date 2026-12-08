@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { cleanUndefined, isFirebaseAdminSdkReady } from './getFirestoreDb.js';
+import {
+  cleanUndefined,
+  isFirebaseAdminSdkReady,
+  syncInMemoryFirestoreDoc,
+} from './getFirestoreDb.js';
 import {
   hashTransactionPin,
   validatePinFormat,
@@ -1590,9 +1594,7 @@ export async function upsertWakalaFaceCustomer(
     }
   } else {
     // Sync server memoryStore so subsequent in-process checks/transactions recognize this user immediately
-    if (dbAdmin) {
-      await dbAdmin.collection('users').doc(docId).set(firestorePayload, { merge: true }).catch(() => {});
-    }
+    syncInMemoryFirestoreDoc('users', docId, firestorePayload, true);
     // When owner enrolls themselves without Admin SDK, persist non-protected encrypted biometric bundle
     // & profile fields to Firestore via their verified ID token (allowed by firestore.rules).
     if (_opts?.callerIdToken && callerUid && docId === callerUid && existingData) {
