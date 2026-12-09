@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Wallet, QrCode, CreditCard, ArrowUpRight, ArrowDownLeft, 
   Send, Users, Receipt, Zap, ShieldCheck, History, Bus, 
@@ -287,10 +287,20 @@ export default function PapoPayHome() {
   const [isKycBannerVisible, setIsKycBannerVisible] = useState(true);
 
   const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
+  const [securityPhoneInput, setSecurityPhoneInput] = useState('');
   const [securityUsernameInput, setSecurityUsernameInput] = useState('');
   const [securityNewPin, setSecurityNewPin] = useState('');
   const [securityCurrentPin, setSecurityCurrentPin] = useState('');
   const [isSavingSecurity, setIsSavingSecurity] = useState(false);
+  const serverWalletSyncedRef = useRef<{ uid: string; balance: number; coins: number; ts: number } | null>(null);
+
+  useEffect(() => {
+    if (!isSecurityModalOpen) return;
+    const currentPhone =
+      linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
+    if (currentPhone) setSecurityPhoneInput(currentPhone);
+    if (usernameHandle) setSecurityUsernameInput(usernameHandle.replace(/^@+/, ''));
+  }, [isSecurityModalOpen, linkedWalletInfo?.phone, profile?.phoneNumber, profile?.phone, linkedPhone, usernameHandle]);
 
   // Clear legacy fake demo balance/transactions cache if user is not authenticated
   useEffect(() => {
@@ -363,9 +373,19 @@ export default function PapoPayHome() {
           setHasPinSet(json.hasPinSet);
         }
 
-        if (!uidStr || (Number(json.walletBalance || 0) > 0 && Number(profile?.walletBalance || 0) === 0)) {
-          setBalanceTZS(Number(json.walletBalance || 0));
-          setCoinsBalance(Number(json.points || 0));
+        const serverBal = Number(json.walletBalance || 0);
+        const serverCoins = Number(json.points || 0);
+        if (json.found || serverBal > 0 || serverCoins > 0 || !uidStr) {
+          serverWalletSyncedRef.current = {
+            uid: uidStr || String(json.uid || ''),
+            balance: serverBal,
+            coins: serverCoins,
+            ts: Date.now(),
+          };
+          if (!uidStr || json.found || serverBal > 0 || Number(profile?.walletBalance || 0) === 0) {
+            setBalanceTZS(serverBal);
+            setCoinsBalance(serverCoins);
+          }
         }
 
         // Fetch unified 8-type ledger alongside summary
@@ -383,6 +403,10 @@ export default function PapoPayHome() {
           const mapped: TransactionItem[] = serverRows.map((t: any) => {
             const ms = Number(t.createdAtMs || Date.parse(String(t.createdAt || '')) || 0);
             const dt = ms ? new Date(ms) : new Date();
+            const txTypeStr =
+              t.type && typeof t.type === 'string' && t.type !== 'credit' && t.type !== 'debit'
+                ? t.type
+                : t.txType;
             return {
               id: String(t.id || `tx_${ms}`),
               transactionId: String(t.transactionId || t.refCode || t.id),
@@ -391,9 +415,14 @@ export default function PapoPayHome() {
               amount: Number(t.amount || 0),
               fee: Number(t.fee || 0),
               type: t.direction === 'credit' || t.type === 'credit' ? 'credit' : 'debit',
-              txType: t.type && typeof t.type === 'string' && t.type !== 'credit' && t.type !== 'debit' ? t.type : t.txType,
+              txType: txTypeStr,
               typeLabel: t.typeLabel || undefined,
-              category: t.txType === 'WALLET_DEPOSIT' ? 'deposit' : t.txType?.includes('WITHDRAWAL') ? 'withdraw' : 'transfer',
+              category:
+                txTypeStr === 'WALLET_DEPOSIT'
+                  ? 'deposit'
+                  : String(txTypeStr || '').includes('WITHDRAWAL')
+                  ? 'withdraw'
+                  : 'transfer',
               date: dt.toLocaleDateString(),
               time: dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
               refCode: t.transactionId || t.refCode ? `TRX: ${t.transactionId || t.refCode}` : 'TRX: PAPO',
@@ -413,8 +442,15 @@ export default function PapoPayHome() {
             };
           });
           setTransactions((prev) => {
-            const seen = new Set(mapped.map((r) => r.transactionId || r.id));
-            return [...mapped, ...prev.filter((p) => !seen.has(p.transactionId || p.id))]
+            const seenKeys = new Set<string>();
+            mapped.forEach((r) => {
+              if (r.transactionId) seenKeys.add(r.transactionId);
+              if (r.id) seenKeys.add(r.id);
+            });
+            return [
+              ...mapped,
+              ...prev.filter((p) => !seenKeys.has(p.transactionId || '') && !seenKeys.has(p.id)),
+            ]
               .sort((a, b) => Number(b.meta?.createdMs || 0) - Number(a.meta?.createdMs || 0))
               .slice(0, 80);
           });
@@ -455,6 +491,13 @@ export default function PapoPayHome() {
     }
   }, [user?.uid, linkedPhone, waToken, syncWalletFromServer]);
 
+  // Initial server wallet sync as soon as Firebase Auth uid is available (even before users/{uid} doc exists)
+  useEffect(() => {
+    if (!user?.uid) return;
+    const phoneCandidate = profile?.phoneNumber || profile?.phone || linkedPhone || '';
+    syncWalletFromServer(phoneCandidate, user.uid);
+  }, [user?.uid, profile?.phoneNumber, profile?.phone, linkedPhone, syncWalletFromServer]);
+
   // Live Firestore sync for logged-in user's PapoWallet, reservedBalance, username, PIN & points
   useEffect(() => {
     if (!user?.uid) return;
@@ -464,14 +507,19 @@ export default function PapoPayHome() {
         if (!snap.exists()) return;
         const d = snap.data() as any;
         const bal = typeof d.walletBalance === 'number' ? d.walletBalance : 0;
-        setBalanceTZS(bal);
+        const synced = serverWalletSyncedRef.current;
+        if (bal > 0 || !synced || synced.uid !== user.uid || synced.balance === 0) {
+          setBalanceTZS(bal);
+        }
         setReservedBalanceTZS(typeof d.reservedBalance === 'number' ? d.reservedBalance : 0);
         if (d.username) {
           setUsernameHandle(`@${String(d.username).replace(/^@+/, '')}`);
         }
         setHasPinSet(Boolean(d.walletPinHash || d.walletPin || d.pin));
         if (typeof d.points === 'number') {
-          setCoinsBalance(d.points);
+          if (d.points > 0 || !synced || synced.uid !== user.uid || synced.coins === 0) {
+            setCoinsBalance(d.points);
+          }
         }
         const phoneToCheck = d.phoneNumber || d.phone || linkedPhone;
         syncWalletFromServer(phoneToCheck || '', user.uid);
@@ -1034,65 +1082,18 @@ export default function PapoPayHome() {
   const [showCardCvv, setShowCardCvv] = useState(false);
   const [cardDailyLimit, setCardDailyLimit] = useState(500000);
 
-  // Student Smart Cards State
+  // Student Smart Cards State (user-owned cards only; no hardcoded demo cards)
   const [studentCards, setStudentCards] = useState<StudentCard[]>(() => {
     try {
       const saved = localStorage.getItem('papopay_student_cards');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [
-      {
-        id: 'std_01',
-        studentName: 'Baraka Juma Mkuki',
-        schoolName: 'Shule ya Sekondari Azania (Form 3)',
-        cardNumber: 'TZ-STD-99042',
-        balance: 4200,
-        dailyLimit: 800,
-        status: 'active',
-        avatarColor: 'from-blue-600 to-indigo-700',
-        recentTrips: [
-          {
-            id: 'trip_1',
-            route: 'Mbagala Rangi Tatu ➔ Posta Mpya',
-            busPlate: 'T 342 DFP (Daladala)',
-            fare: 200,
-            time: 'Leo, Saa 07:15 Asubuhi',
-            date: '09 Okt 2026',
-            status: 'completed'
-          },
-          {
-            id: 'trip_2',
-            route: 'Posta Mpya ➔ Mbagala Rangi Tatu',
-            busPlate: 'T 512 EBB (Daladala)',
-            fare: 200,
-            time: 'Jana, Saa 04:30 Jioni',
-            date: '08 Okt 2026',
-            status: 'completed'
-          }
-        ]
-      },
-      {
-        id: 'std_02',
-        studentName: 'Fatma Ally Rashid',
-        schoolName: 'Shule ya Msingi Bunge (Dar)',
-        cardNumber: 'TZ-STD-77819',
-        balance: 2600,
-        dailyLimit: 600,
-        status: 'active',
-        avatarColor: 'from-pink-600 to-rose-700',
-        recentTrips: [
-          {
-            id: 'trip_3',
-            route: 'Kariakoo Gerezani ➔ Buguruni Rozana',
-            busPlate: 'T 119 CSG (Daladala)',
-            fare: 200,
-            time: 'Leo, Saa 06:50 Asubuhi',
-            date: '09 Okt 2026',
-            status: 'completed'
-          }
-        ]
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((c: any) => c?.id !== 'std_01' && c?.id !== 'std_02');
+        }
       }
-    ];
+    } catch {}
+    return [];
   });
 
   useEffect(() => {
@@ -1101,15 +1102,33 @@ export default function PapoPayHome() {
     } catch {}
   }, [studentCards]);
 
-  // Transactions State (live Firestore only; no fake hardcoded demo history)
+  // Transactions State (live Firestore & server ledger only; no fake hardcoded demo history)
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
 
-  // Subscribe to live Firestore payment history for current user (syncs WhatsApp & App top-ups/payments)
+  // Subscribe to live Firestore payment & wallet_transactions history for current user
   useEffect(() => {
     if (!user?.uid) return;
-    const q = query(collection(db, 'payments'), where('uid', '==', user.uid), limit(50));
-    const unsub = onSnapshot(
-      q,
+
+    const mergeIncomingRows = (rows: TransactionItem[]) => {
+      if (rows.length === 0) return;
+      setTransactions((prev) => {
+        const seenKeys = new Set<string>();
+        rows.forEach((r) => {
+          if (r.transactionId) seenKeys.add(r.transactionId);
+          if (r.id) seenKeys.add(r.id);
+        });
+        return [
+          ...rows,
+          ...prev.filter((p) => !seenKeys.has(p.transactionId || '') && !seenKeys.has(p.id)),
+        ]
+          .sort((a, b) => Number(b.meta?.createdMs || 0) - Number(a.meta?.createdMs || 0))
+          .slice(0, 80);
+      });
+    };
+
+    const qPayments = query(collection(db, 'payments'), where('uid', '==', user.uid), limit(50));
+    const unsubPayments = onSnapshot(
+      qPayments,
       (snap) => {
         if (snap.empty) return;
         const dbRows: TransactionItem[] = snap.docs
@@ -1119,31 +1138,88 @@ export default function PapoPayHome() {
               Number(p.createdAtMs || 0) ||
               (typeof p.createdAt?.toMillis === 'function' ? p.createdAt.toMillis() : Date.parse(String(p.createdAt || '')) || 0);
             const dt = createdMs ? new Date(createdMs) : new Date();
+            const isCredit = p.operation === 'deposit' || p.type === 'credit';
             return {
               id: d.id,
-              title: p.title || 'Muamala wa PapoPay',
-              subtitle: p.subtitle || 'PAPOWALLET • COMPLETED',
+              transactionId: String(p.txId || p.refCode || d.id),
+              title: p.title || (p.operation === 'deposit' ? 'Weka Pesa kwa Wakala' : 'Muamala wa PapoPay'),
+              subtitle: p.subtitle || (p.wakalaCode ? `WAKALA ${p.wakalaCode}` : 'PAPOWALLET • COMPLETED'),
               amount: Number(p.amount || 0),
-              type: p.type === 'debit' ? 'debit' : 'credit',
-              category: p.category || 'topup',
+              fee: Number(p.fee || 0),
+              type: isCredit ? 'credit' : 'debit',
+              txType: p.txType || (p.operation === 'deposit' ? 'WALLET_DEPOSIT' : p.operation === 'withdraw' ? 'WALLET_WITHDRAWAL' : undefined),
+              typeLabel: p.typeLabel || undefined,
+              category: p.category || (isCredit ? 'deposit' : 'withdraw'),
               date: dt.toLocaleDateString(),
               time: dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              refCode: p.refCode ? `TRX: ${p.refCode}` : `TRX: ${d.id.slice(-8).toUpperCase()}`,
-              status: p.status === 'pending' ? 'pending' : 'completed',
+              refCode: p.refCode || p.txId ? `TRX: ${p.refCode || p.txId}` : `TRX: ${d.id.slice(-8).toUpperCase()}`,
+              status: p.status === 'pending' ? 'pending' : p.status === 'failed' ? 'failed' : 'completed',
               meta: { createdMs },
             } as TransactionItem;
           })
           .sort((a, b) => Number(b.meta?.createdMs || 0) - Number(a.meta?.createdMs || 0));
-
-        setTransactions((prev) => {
-          const seen = new Set(dbRows.map((r) => r.id));
-          const merged = [...dbRows, ...prev.filter((p) => !seen.has(p.id))];
-          return merged.slice(0, 60);
-        });
+        mergeIncomingRows(dbRows);
       },
       () => {}
     );
-    return () => unsub();
+
+    const qLedger = query(collection(db, 'wallet_transactions'), where('ownerUid', '==', user.uid), limit(50));
+    const unsubLedger = onSnapshot(
+      qLedger,
+      (snap) => {
+        if (snap.empty) return;
+        const dbRows: TransactionItem[] = snap.docs
+          .map((d) => {
+            const p = d.data() as any;
+            const createdMs =
+              Number(p.createdAtMs || 0) ||
+              (typeof p.createdAt?.toMillis === 'function' ? p.createdAt.toMillis() : Date.parse(String(p.createdAt || '')) || 0);
+            const dt = createdMs ? new Date(createdMs) : new Date();
+            const isCredit = p.direction === 'credit' || p.type === 'credit';
+            return {
+              id: d.id,
+              transactionId: String(p.transactionId || p.refCode || d.id),
+              title: p.title || p.typeLabel || 'Muamala wa PapoPay',
+              subtitle: p.subtitle || 'PAPOWALLET • COMPLETED',
+              amount: Number(p.amount || 0),
+              fee: Number(p.fee || 0),
+              type: isCredit ? 'credit' : 'debit',
+              txType: p.type || p.txType,
+              typeLabel: p.typeLabel || undefined,
+              category:
+                p.type === 'WALLET_DEPOSIT'
+                  ? 'deposit'
+                  : String(p.type || '').includes('WITHDRAWAL')
+                  ? 'withdraw'
+                  : 'transfer',
+              date: dt.toLocaleDateString(),
+              time: dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              refCode: p.transactionId || p.refCode ? `TRX: ${p.transactionId || p.refCode}` : `TRX: ${d.id.slice(-8).toUpperCase()}`,
+              status:
+                p.status === 'failed'
+                  ? 'failed'
+                  : p.status === 'processing'
+                  ? 'processing'
+                  : p.status === 'pending'
+                  ? 'pending'
+                  : 'completed',
+              sender: p.sender || undefined,
+              recipient: p.recipient || undefined,
+              paymentMethod: p.paymentMethod || 'PapoPay Wallet',
+              externalReference: p.externalReference || null,
+              meta: { createdMs },
+            } as TransactionItem;
+          })
+          .sort((a, b) => Number(b.meta?.createdMs || 0) - Number(a.meta?.createdMs || 0));
+        mergeIncomingRows(dbRows);
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubPayments();
+      unsubLedger();
+    };
   }, [user?.uid]);
 
   const toggleMenu = (menuKey: string) => {
@@ -1390,12 +1466,18 @@ export default function PapoPayHome() {
     return () => clearTimeout(timer);
   }, [transferRecipient, waToken, profile?.phoneNumber, profile?.phone, linkedPhone, linkedWalletInfo?.phone]);
 
-  // Save @username & Transaction PIN securely on backend
+  // Save @username, linked phone & Transaction PIN securely on backend
   const handleSaveSecurityProfile = async () => {
     setIsSavingSecurity(true);
     try {
       const headers = await getAuthHeaders();
-      const phoneForReq = profile?.phoneNumber || profile?.phone || linkedPhone || linkedWalletInfo?.phone || '';
+      const phoneForReq =
+        securityPhoneInput.trim() ||
+        profile?.phoneNumber ||
+        profile?.phone ||
+        linkedPhone ||
+        linkedWalletInfo?.phone ||
+        '';
       const resp = await fetch('/api/wallet/profile', {
         method: 'POST',
         headers,
@@ -1414,12 +1496,22 @@ export default function PapoPayHome() {
       }
       if (json.username) setUsernameHandle(json.username);
       if (typeof json.hasPinSet === 'boolean') setHasPinSet(json.hasPinSet);
+      const savedPhone = json.phone || phoneForReq;
+      if (savedPhone) {
+        setLinkedWalletInfo((prev) => ({
+          found: prev?.found ?? true,
+          uid: prev?.uid ?? user?.uid ?? null,
+          walletId: prev?.walletId || `PP${String(savedPhone).replace(/\D/g, '').slice(-7)}`,
+          displayName: prev?.displayName || null,
+          phone: savedPhone,
+        }));
+      }
       setSecurityNewPin('');
       setSecurityCurrentPin('');
       setIsSecurityModalOpen(false);
-      toast.success('Mipangilio ya @username na Transaction PIN imehifadhiwa salama!');
-      if (user?.uid || phoneForReq) {
-        syncWalletFromServer(phoneForReq || '', user?.uid);
+      toast.success('Mipangilio ya usalama, namba ya simu na PIN imehifadhiwa salama!');
+      if (user?.uid || savedPhone) {
+        syncWalletFromServer(savedPhone || '', user?.uid);
       }
     } catch (err: any) {
       toast.error(err?.message || 'Hitilafu ya mtandao.');
@@ -1856,7 +1948,21 @@ export default function PapoPayHome() {
     toast.success(`💳 Kadi ya mwanafunzi imeongezewa TZS ${amount.toLocaleString()}!`);
   };
 
-  // User display metadata & real Wallet ID (synced across WhatsApp & Web)
+  // User display metadata, role & real Wallet ID (synced across WhatsApp & Web)
+  const userRoleNormalized = String(profile?.role || '').toLowerCase();
+  const isAdminUser =
+    userRoleNormalized === 'admin' ||
+    user?.email?.toLowerCase() === 'aicodtznation@gmail.com';
+  const isWakalaUser = userRoleNormalized === 'wakala';
+  const isMerchantUser =
+    userRoleNormalized === 'merchant' || userRoleNormalized === 'vendor';
+  const isOperatorUser = isAdminUser || isWakalaUser || isMerchantUser;
+  const isKycVerified = Boolean(
+    profile?.kycVerified ||
+      (profile as any)?.nidaNumber ||
+      (linkedWalletInfo?.found && (isFaceRegistered || isPalmRegistered))
+  );
+
   const resolvedPhoneDigits = String(
     linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || ''
   ).replace(/\D/g, '');
@@ -1875,6 +1981,105 @@ export default function PapoPayHome() {
     user?.email?.split('@')[0] ||
     (resolvedPhoneDigits.length >= 9 ? `Mteja ${resolvedPhoneDigits.slice(-4)}` : 'PapoPay');
   const userInitials = (userDisplayName || 'PP').slice(0, 2).toUpperCase();
+
+  // Compute real user KPIs and 7-day analytics directly from user's live transactions
+  const {
+    totalDepositsTZS,
+    totalWithdrawsTZS,
+    totalP2PTransferTZS,
+    sevenDayDepositsTZS,
+    sevenDaySpendTZS,
+    sevenDayLabels,
+    sevenDayDepositPath,
+    sevenDaySpendPath,
+  } = useMemo(() => {
+    const valid = transactions.filter((t) => t.status !== 'failed');
+    let deposits = 0;
+    let withdraws = 0;
+    let p2p = 0;
+
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    const todayStart = now.getTime();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const swWeekdays = ['Jp', 'Jt', 'Jn', 'Tt', 'Al', 'Ij', 'Jm'];
+    const labels: string[] = [];
+    const depBuckets = [0, 0, 0, 0, 0, 0, 0];
+    const spendBuckets = [0, 0, 0, 0, 0, 0, 0];
+
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(todayStart - i * dayMs);
+      labels.push(swWeekdays[d.getDay()]);
+    }
+
+    for (const tx of valid) {
+      const amt = Math.max(0, Number(tx.amount || 0));
+      const txTypeUpper = String(tx.txType || '').toUpperCase();
+      const catLower = String(tx.category || '').toLowerCase();
+      const titleLower = String(tx.title || '').toLowerCase();
+
+      const isDeposit =
+        txTypeUpper === 'WALLET_DEPOSIT' ||
+        catLower === 'deposit' ||
+        catLower === 'topup' ||
+        (tx.type === 'credit' &&
+          !txTypeUpper.includes('TRANSFER') &&
+          !titleLower.includes('p2p'));
+
+      const isWithdraw =
+        txTypeUpper.includes('WITHDRAWAL') ||
+        txTypeUpper.includes('CASHOUT') ||
+        catLower === 'withdraw' ||
+        titleLower.includes('toa pesa');
+
+      const isP2P =
+        txTypeUpper.includes('TRANSFER') ||
+        txTypeUpper.includes('P2P') ||
+        catLower === 'transfer' ||
+        catLower === 'p2p';
+
+      if (isDeposit) deposits += amt;
+      else if (isWithdraw) withdraws += amt;
+      else if (isP2P) p2p += amt;
+
+      const createdMs = Number(tx.meta?.createdMs || 0);
+      if (createdMs > 0) {
+        const txDay = new Date(createdMs);
+        txDay.setHours(0, 0, 0, 0);
+        const diffDays = Math.round((todayStart - txDay.getTime()) / dayMs);
+        if (diffDays >= 0 && diffDays < 7) {
+          const idx = 6 - diffDays;
+          if (tx.type === 'credit' || isDeposit) {
+            depBuckets[idx] += amt;
+          } else {
+            spendBuckets[idx] += amt;
+          }
+        }
+      }
+    }
+
+    const buildSparklinePath = (values: number[]) => {
+      const maxVal = Math.max(...values, 0);
+      if (maxVal <= 0) return 'M 10 90 L 690 90';
+      const coords = values.map((v, idx) => {
+        const x = 10 + Math.round((idx / 6) * 680);
+        const y = Math.round(90 - (v / maxVal) * 75);
+        return { x, y };
+      });
+      return coords.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
+    };
+
+    return {
+      totalDepositsTZS: deposits,
+      totalWithdrawsTZS: withdraws,
+      totalP2PTransferTZS: p2p,
+      sevenDayDepositsTZS: depBuckets.reduce((a, b) => a + b, 0),
+      sevenDaySpendTZS: spendBuckets.reduce((a, b) => a + b, 0),
+      sevenDayLabels: labels,
+      sevenDayDepositPath: buildSparklinePath(depBuckets),
+      sevenDaySpendPath: buildSparklinePath(spendBuckets),
+    };
+  }, [transactions]);
 
   // Filtered transactions for search
   const filteredTransactions = transactions.filter(t => {
@@ -2136,10 +2341,10 @@ export default function PapoPayHome() {
                   })}
                 </div>
 
-                {/* Group 3: Vituo vya AI & Mawakala */}
+                {/* Group 3: WhatsApp & Usalama (Operator portals shown only to operator roles) */}
                 <div className="space-y-1">
                   <p className="px-2.5 text-[10px] font-black uppercase tracking-wider text-neutral-400">
-                    Vituo vya AI &amp; Biashara
+                    {isOperatorUser ? 'Vituo vya AI & Biashara' : 'WhatsApp & Usalama'}
                   </p>
                   <button
                     type="button"
@@ -2156,72 +2361,79 @@ export default function PapoPayHome() {
                     <ChevronRight className="w-4 h-4 opacity-70 shrink-0" />
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMobileDrawerOpen(false);
-                      setIsKioskModalOpen(true);
-                    }}
-                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <ScanFace className="w-4 h-4 text-cyan-500 shrink-0" />
-                      <span className="truncate text-[13px]">Kiosk &amp; Mageti BRT</span>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300">
-                      KIOSK
-                    </span>
-                  </button>
+                  {isOperatorUser && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMobileDrawerOpen(false);
+                          setIsKioskModalOpen(true);
+                        }}
+                        className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ScanFace className="w-4 h-4 text-cyan-500 shrink-0" />
+                          <span className="truncate text-[13px]">Kiosk &amp; Mageti BRT</span>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300">
+                          KIOSK
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMobileDrawerOpen(false);
+                          setIsVisionCheckoutOpen(true);
+                        }}
+                        className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Scan className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span className="truncate text-[13px]">Kaunta ya Vitu</span>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                          YOLO
+                        </span>
+                      </button>
+
+                      <Link
+                        to="/wakala"
+                        onClick={() => setIsMobileDrawerOpen(false)}
+                        className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Store className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span className="truncate text-[13px]">Portal ya Wakala</span>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                          WAKALA
+                        </span>
+                      </Link>
+
+                      <Link
+                        to="/merchant"
+                        onClick={() => setIsMobileDrawerOpen(false)}
+                        className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ScanFace className="w-4 h-4 text-cyan-500 shrink-0" />
+                          <span className="truncate text-[13px]">Merchant POS</span>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300">
+                          POS
+                        </span>
+                      </Link>
+                    </>
+                  )}
 
                   <button
                     type="button"
                     onClick={() => {
                       setIsMobileDrawerOpen(false);
-                      setIsVisionCheckoutOpen(true);
-                    }}
-                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Scan className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <span className="truncate text-[13px]">Kaunta ya Vitu</span>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                      YOLO
-                    </span>
-                  </button>
-
-                  <Link
-                    to="/wakala"
-                    onClick={() => setIsMobileDrawerOpen(false)}
-                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Store className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <span className="truncate text-[13px]">Portal ya Wakala</span>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                      WAKALA
-                    </span>
-                  </Link>
-
-                  <Link
-                    to="/merchant"
-                    onClick={() => setIsMobileDrawerOpen(false)}
-                    className="w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <ScanFace className="w-4 h-4 text-cyan-500 shrink-0" />
-                      <span className="truncate text-[13px]">Merchant POS</span>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300">
-                      POS
-                    </span>
-                  </Link>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsMobileDrawerOpen(false);
+                      setSecurityPhoneInput(
+                        linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || ''
+                      );
                       setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
                       setIsSecurityModalOpen(true);
                     }}
@@ -2230,7 +2442,7 @@ export default function PapoPayHome() {
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Lock className="w-4 h-4 text-[#3b66f5] shrink-0" />
                       <span className="truncate text-[13px]">
-                        {hasPinSet ? 'Usalama: PIN & @user' : 'Weka Transaction PIN'}
+                        {hasPinSet ? 'Usalama: Simu, PIN & @user' : 'Weka Simu & Transaction PIN'}
                       </span>
                     </div>
                     <ChevronRight className="w-4 h-4 opacity-60 shrink-0" />
@@ -2320,6 +2532,9 @@ export default function PapoPayHome() {
                     </div>
                     <button
                       onClick={() => {
+                        setSecurityPhoneInput(
+                          linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || ''
+                        );
                         setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
                         setIsSecurityModalOpen(true);
                       }}
@@ -2388,6 +2603,39 @@ export default function PapoPayHome() {
                     <span>NFC Tap</span>
                   </button>
                 </div>
+
+                {/* Authenticated Wallet Sync & Phone Link */}
+                {user?.uid && (
+                  <div className="pt-2 border-t border-white/15 flex items-center justify-between gap-2 text-[11px] text-blue-100">
+                    {resolvedPhoneDigits.length >= 9 ? (
+                      <span className="truncate font-mono">
+                        📱 +255{resolvedPhoneDigits.slice(-9)}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSecurityPhoneInput('');
+                          setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
+                          setIsSecurityModalOpen(true);
+                        }}
+                        className="text-left text-[11px] font-bold text-amber-200 hover:text-white underline cursor-pointer truncate"
+                      >
+                        + Unganisha Namba ya Simu
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => syncWalletFromServer(resolvedPhoneDigits || '', user.uid)}
+                      disabled={isSyncingLinkedWallet}
+                      className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-white font-bold transition-colors shrink-0 cursor-pointer flex items-center gap-1"
+                      title="Sasisha Salio na Miamala"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isSyncingLinkedWallet ? 'animate-spin' : ''}`} />
+                      <span className="text-[10px]">Sasisha</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* WhatsApp / Phone Wallet Sync Status when not logged in via Firebase */}
                 {!user?.uid && (
@@ -2596,7 +2844,7 @@ export default function PapoPayHome() {
 
               <div className="space-y-1">
                 <p className="px-3 text-[10px] font-black uppercase tracking-wider text-neutral-400">
-                  Vituo vya AI &amp; Biashara
+                  {isOperatorUser ? 'Vituo vya AI & Biashara' : 'WhatsApp & Usalama'}
                 </p>
                 <button
                   onClick={() => setIsWhatsAppModalOpen(true)}
@@ -2610,56 +2858,78 @@ export default function PapoPayHome() {
                 </button>
 
                 <button
-                  onClick={() => setIsKioskModalOpen(true)}
-                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                  type="button"
+                  onClick={() => {
+                    setSecurityPhoneInput(
+                      linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || ''
+                    );
+                    setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
+                    setIsSecurityModalOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group cursor-pointer"
                 >
                   <div className="flex items-center gap-3">
-                    <ScanFace className="w-4 h-4 text-cyan-500 group-hover:scale-110 transition-transform" />
-                    <span>Kiosk &amp; Mageti BRT</span>
+                    <Lock className="w-4 h-4 text-[#3b66f5] group-hover:scale-110 transition-transform" />
+                    <span>{hasPinSet ? 'Usalama: Simu, PIN & @user' : 'Weka Simu & Transaction PIN'}</span>
                   </div>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
-                    KIOSK
-                  </span>
+                  <ChevronRight className="w-4 h-4 opacity-75" />
                 </button>
 
-                <button
-                  onClick={() => setIsVisionCheckoutOpen(true)}
-                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
-                >
-                  <div className="flex items-center gap-3">
-                    <Scan className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
-                    <span>Kaunta ya Vitu (YOLO)</span>
-                  </div>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30">
-                    YOLO
-                  </span>
-                </button>
+                {isOperatorUser && (
+                  <>
+                    <button
+                      onClick={() => setIsKioskModalOpen(true)}
+                      className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                    >
+                      <div className="flex items-center gap-3">
+                        <ScanFace className="w-4 h-4 text-cyan-500 group-hover:scale-110 transition-transform" />
+                        <span>Kiosk &amp; Mageti BRT</span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
+                        KIOSK
+                      </span>
+                    </button>
 
-                <Link
-                  to="/wakala"
-                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
-                >
-                  <div className="flex items-center gap-3">
-                    <Banknote className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
-                    <span>Portal ya Wakala</span>
-                  </div>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30">
-                    WAKALA
-                  </span>
-                </Link>
+                    <button
+                      onClick={() => setIsVisionCheckoutOpen(true)}
+                      className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                    >
+                      <div className="flex items-center gap-3">
+                        <Scan className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
+                        <span>Kaunta ya Vitu (YOLO)</span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30">
+                        YOLO
+                      </span>
+                    </button>
 
-                <Link
-                  to="/merchant"
-                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
-                >
-                  <div className="flex items-center gap-3">
-                    <ScanFace className="w-4 h-4 text-cyan-500 group-hover:scale-110 transition-transform" />
-                    <span>Merchant POS</span>
-                  </div>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
-                    POS
-                  </span>
-                </Link>
+                    <Link
+                      to="/wakala"
+                      className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                    >
+                      <div className="flex items-center gap-3">
+                        <Banknote className="w-4 h-4 text-emerald-500 group-hover:scale-110 transition-transform" />
+                        <span>Portal ya Wakala</span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30">
+                        WAKALA
+                      </span>
+                    </Link>
+
+                    <Link
+                      to="/merchant"
+                      className="w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 group"
+                    >
+                      <div className="flex items-center gap-3">
+                        <ScanFace className="w-4 h-4 text-cyan-500 group-hover:scale-110 transition-transform" />
+                        <span>Merchant POS</span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 border border-cyan-400/30">
+                        POS
+                      </span>
+                    </Link>
+                  </>
+                )}
               </div>
             </nav>
 
@@ -2713,6 +2983,9 @@ export default function PapoPayHome() {
                   <button
                     type="button"
                     onClick={() => {
+                      setSecurityPhoneInput(
+                        linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || ''
+                      );
                       setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
                       setIsSecurityModalOpen(true);
                     }}
@@ -2786,6 +3059,37 @@ export default function PapoPayHome() {
                   </button>
                 </div>
               </div>
+
+              {user?.uid && (
+                <div className="pt-2 border-t border-white/15 flex items-center justify-between gap-2 text-[11px] text-blue-100">
+                  {resolvedPhoneDigits.length >= 9 ? (
+                    <span className="truncate font-mono">
+                      📱 +255{resolvedPhoneDigits.slice(-9)}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSecurityPhoneInput('');
+                        setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
+                        setIsSecurityModalOpen(true);
+                      }}
+                      className="text-left text-[11px] font-bold text-amber-200 hover:text-white underline cursor-pointer truncate"
+                    >
+                      + Unganisha Namba ya Simu
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => syncWalletFromServer(resolvedPhoneDigits || '', user.uid)}
+                    disabled={isSyncingLinkedWallet}
+                    className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-white font-bold shrink-0 cursor-pointer flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isSyncingLinkedWallet ? 'animate-spin' : ''}`} />
+                    <span className="text-[10px]">Sasisha</span>
+                  </button>
+                </div>
+              )}
 
               {!user?.uid && (
                 <div className="pt-2 border-t border-white/15">
@@ -2902,28 +3206,58 @@ export default function PapoPayHome() {
 
           </div>
 
-          {/* IDENTITY VERIFIED / BOT COMPLIANT ALERT (COMPACT) */}
+          {/* REAL ACCOUNT / KYC STATUS ALERT */}
           {isKycBannerVisible && (
-            <div className="px-3 py-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-emerald-200/80 dark:border-emerald-900/40 shadow-xs flex items-center justify-between gap-2.5">
+            <div className={`px-3 py-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border shadow-xs flex items-center justify-between gap-2.5 ${
+              isKycVerified
+                ? 'border-emerald-200/80 dark:border-emerald-900/40'
+                : 'border-amber-200/80 dark:border-amber-900/40'
+            }`}>
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0">
-                  <Check className="w-4 h-4 stroke-[3]" />
+                <div className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl text-white flex items-center justify-center shrink-0 ${
+                  isKycVerified ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}>
+                  {isKycVerified ? <Check className="w-4 h-4 stroke-[3]" /> : <Shield className="w-4 h-4" />}
                 </div>
                 <div className="min-w-0">
                   <h4 className="text-xs sm:text-sm font-black text-neutral-900 dark:text-white truncate">
-                    NIDA &amp; BOT Imethibitishwa
+                    {isKycVerified
+                      ? 'Akaunti Imethibitishwa (NIDA & Face ID)'
+                      : user?.uid && resolvedPhoneDigits.length < 9
+                      ? 'Unganisha Namba ya Simu ya Mkoba Wako'
+                      : 'Kamilisha Usalama wa Akaunti'}
                   </h4>
                   <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-                    Kikomo cha siku: TZS 10,000,000 • Akaunti salama
+                    {isKycVerified
+                      ? 'Salio na miamala yako inalindwa na usalama wa kiwango cha benki.'
+                      : user?.uid && resolvedPhoneDigits.length < 9
+                      ? 'Weka namba uliyotumia kwa Wakala au WhatsApp ili kuona salio na miamala yote.'
+                      : 'Weka Transaction PIN na sajili Face ID kwa ulinzi kamili wa akaunti.'}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-[11px] font-bold">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Verified</span>
-                </span>
+                {isKycVerified ? (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-[11px] font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Verified</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSecurityPhoneInput(
+                        linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || ''
+                      );
+                      setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
+                      setIsSecurityModalOpen(true);
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-[11px] font-bold cursor-pointer"
+                  >
+                    Kamilisha
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -3053,7 +3387,7 @@ export default function PapoPayHome() {
                       Jumla Deposit
                     </span>
                     <h3 className="text-sm sm:text-lg font-black font-mono tabular-nums text-neutral-900 dark:text-white truncate mt-0.5">
-                      {formatAmount(14102000)}
+                      {formatAmount(totalDepositsTZS)}
                     </h3>
                   </div>
                   <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
@@ -3071,7 +3405,7 @@ export default function PapoPayHome() {
                       Jumla Withdraw
                     </span>
                     <h3 className="text-sm sm:text-lg font-black font-mono tabular-nums text-neutral-900 dark:text-white truncate mt-0.5">
-                      {formatAmount(7956000)}
+                      {formatAmount(totalWithdrawsTZS)}
                     </h3>
                   </div>
                   <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-500 flex items-center justify-center shrink-0">
@@ -3089,7 +3423,7 @@ export default function PapoPayHome() {
                       Sarafu &amp; P2P
                     </span>
                     <h3 className="text-sm sm:text-lg font-black font-mono tabular-nums text-neutral-900 dark:text-white truncate mt-0.5">
-                      {formatAmount(12155120)}
+                      {formatAmount(totalP2PTransferTZS)}
                     </h3>
                   </div>
                   <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center shrink-0">
@@ -3117,59 +3451,61 @@ export default function PapoPayHome() {
 
               </div>
 
-              {/* 3. VITUO VYA BIASHARA & AI (COMPACT 3-TILE ROW ON ALL SCREENS) */}
-              <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsKioskModalOpen(true)}
-                  className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-cyan-300/60 dark:border-cyan-800/60 hover:border-cyan-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-8 h-8 rounded-xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
-                      <Store className="w-4 h-4" />
+              {/* 3. VITUO VYA BIASHARA & AI (OPERATOR ROLES ONLY) */}
+              {isOperatorUser && (
+                <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsKioskModalOpen(true)}
+                    className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-cyan-300/60 dark:border-cyan-800/60 hover:border-cyan-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 flex items-center justify-center shrink-0">
+                        <Store className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Kiosk BRT</p>
+                        <p className="text-[10px] text-cyan-600 dark:text-cyan-400 font-semibold truncate">Mageti AI</p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Kiosk BRT</p>
-                      <p className="text-[10px] text-cyan-600 dark:text-cyan-400 font-semibold truncate">Mageti AI</p>
-                    </div>
-                  </div>
-                  <ArrowUpRight className="hidden sm:block w-4 h-4 text-cyan-500 shrink-0" />
-                </button>
+                    <ArrowUpRight className="hidden sm:block w-4 h-4 text-cyan-500 shrink-0" />
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => setIsVisionCheckoutOpen(true)}
-                  className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-emerald-300/60 dark:border-emerald-800/60 hover:border-emerald-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                      <Scan className="w-4 h-4" />
+                  <button
+                    type="button"
+                    onClick={() => setIsVisionCheckoutOpen(true)}
+                    className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-emerald-300/60 dark:border-emerald-800/60 hover:border-emerald-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                        <Scan className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Kaunta YOLO</p>
+                        <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold truncate">Smart Cart</p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Kaunta YOLO</p>
-                      <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold truncate">Smart Cart</p>
-                    </div>
-                  </div>
-                  <ArrowUpRight className="hidden sm:block w-4 h-4 text-emerald-500 shrink-0" />
-                </button>
+                    <ArrowUpRight className="hidden sm:block w-4 h-4 text-emerald-500 shrink-0" />
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => setIsWakalaModalOpen(true)}
-                  className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-teal-300/60 dark:border-teal-800/60 hover:border-teal-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
-                      <Banknote className="w-4 h-4" />
+                  <button
+                    type="button"
+                    onClick={() => setIsWakalaModalOpen(true)}
+                    className="p-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border border-teal-300/60 dark:border-teal-800/60 hover:border-teal-500 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all active:scale-95 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                        <Banknote className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Wakala POS</p>
+                        <p className="text-[10px] text-teal-600 dark:text-teal-400 font-semibold truncate">Cash-In/Out</p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-black text-neutral-900 dark:text-white truncate">Wakala POS</p>
-                      <p className="text-[10px] text-teal-600 dark:text-teal-400 font-semibold truncate">Cash-In/Out</p>
-                    </div>
-                  </div>
-                  <ArrowUpRight className="hidden sm:block w-4 h-4 text-teal-500 shrink-0" />
-                </button>
-              </div>
+                    <ArrowUpRight className="hidden sm:block w-4 h-4 text-teal-500 shrink-0" />
+                  </button>
+                </div>
+              )}
 
               {/* 4. ANALYTICS SPARKLINE CARDS (SIDE-BY-SIDE EVEN ON MOBILE FOR COMPACTNESS) */}
               <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
@@ -3185,7 +3521,7 @@ export default function PapoPayHome() {
                       <span className="text-[10px] sm:text-xs text-neutral-400">Siku 7</span>
                     </div>
                     <span className="text-sm sm:text-lg font-black font-mono tabular-nums text-emerald-600">
-                      TZS 255,000
+                      {formatAmount(sevenDayDepositsTZS)}
                     </span>
                   </div>
 
@@ -3194,7 +3530,7 @@ export default function PapoPayHome() {
                     <div className="h-14 sm:h-24 w-full flex items-end justify-between border-b border-neutral-100 dark:border-neutral-800 pb-1.5 relative">
                       <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 700 100">
                         <path
-                          d="M 10 80 Q 150 20 300 60 T 690 10"
+                          d={sevenDayDepositPath}
                           fill="none"
                           stroke="#10b981"
                           strokeWidth="4"
@@ -3202,7 +3538,9 @@ export default function PapoPayHome() {
                       </svg>
                     </div>
                     <div className="flex justify-between text-[9px] sm:text-[11px] font-bold text-neutral-400 mt-1.5">
-                      <span>Jp</span><span>Jt</span><span>Jn</span><span>Tt</span><span>Al</span><span>Ij</span><span>Jm</span>
+                      {sevenDayLabels.map((lbl, idx) => (
+                        <span key={`dep-${idx}`}>{lbl}</span>
+                      ))}
                     </div>
                   </div>
                 </div>
@@ -3218,7 +3556,7 @@ export default function PapoPayHome() {
                       <span className="text-[10px] sm:text-xs text-neutral-400">Siku 7</span>
                     </div>
                     <span className="text-sm sm:text-lg font-black font-mono tabular-nums text-rose-500">
-                      TZS 56,100
+                      {formatAmount(sevenDaySpendTZS)}
                     </span>
                   </div>
 
@@ -3227,7 +3565,7 @@ export default function PapoPayHome() {
                     <div className="h-14 sm:h-24 w-full flex items-end justify-between border-b border-neutral-100 dark:border-neutral-800 pb-1.5 relative">
                       <svg className="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 700 100">
                         <path
-                          d="M 10 90 Q 200 40 400 80 T 690 30"
+                          d={sevenDaySpendPath}
                           fill="none"
                           stroke="#f43f5e"
                           strokeWidth="4"
@@ -3235,7 +3573,9 @@ export default function PapoPayHome() {
                       </svg>
                     </div>
                     <div className="flex justify-between text-[9px] sm:text-[11px] font-bold text-neutral-400 mt-1.5">
-                      <span>Jp</span><span>Jt</span><span>Jn</span><span>Tt</span><span>Al</span><span>Ij</span><span>Jm</span>
+                      {sevenDayLabels.map((lbl, idx) => (
+                        <span key={`spend-${idx}`}>{lbl}</span>
+                      ))}
                     </div>
                   </div>
                 </div>
@@ -3741,7 +4081,7 @@ export default function PapoPayHome() {
                     { id: 'transit', label: '🚌 Daladala & BRT' },
                     { id: 'services', label: '🛍️ Maduka & Saluni' },
                     { id: 'face', label: '✨ Lipa kwa Uso (Face Pay)' },
-                    { id: 'vision_checkout', label: '🛒 Kaunta ya Vitu (YOLO)' }
+                    ...(isOperatorUser ? [{ id: 'vision_checkout', label: '🛒 Kaunta ya Vitu (YOLO)' }] : []),
                   ].map((cat) => (
                     <button
                       key={cat.id}
@@ -4145,84 +4485,88 @@ export default function PapoPayHome() {
                     ))}
                   </div>
 
-                  {/* KIOSK TERMINAL LAUNCHER BANNER (MURTAZA'S WORKSHOP) */}
-                  <div className="p-6 rounded-3xl bg-gradient-to-r from-blue-900/40 via-cyan-900/30 to-indigo-900/40 border border-cyan-400/40 flex flex-col md:flex-row items-center justify-between gap-5">
-                    <div className="flex items-center gap-4">
-                      <div className="w-14 h-14 rounded-2xl bg-cyan-500/20 border border-cyan-400 text-cyan-400 flex items-center justify-center shrink-0 shadow-lg shadow-cyan-500/20">
-                        <Store className="w-7 h-7" />
-                      </div>
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <h4 className="text-base font-black text-white">
-                            PapoPay Express Terminal (Kiosk &amp; Mageti ya BRT)
-                          </h4>
-                          <span className="px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 text-[10px] font-bold">
-                            Murtaza AI
-                          </span>
+                  {isOperatorUser && (
+                    <>
+                      {/* KIOSK TERMINAL LAUNCHER BANNER (MURTAZA'S WORKSHOP) */}
+                      <div className="p-6 rounded-3xl bg-gradient-to-r from-blue-900/40 via-cyan-900/30 to-indigo-900/40 border border-cyan-400/40 flex flex-col md:flex-row items-center justify-between gap-5">
+                        <div className="flex items-center gap-4">
+                          <div className="w-14 h-14 rounded-2xl bg-cyan-500/20 border border-cyan-400 text-cyan-400 flex items-center justify-center shrink-0 shadow-lg shadow-cyan-500/20">
+                            <Store className="w-7 h-7" />
+                          </div>
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <h4 className="text-base font-black text-white">
+                                PapoPay Express Terminal (Kiosk &amp; Mageti ya BRT)
+                              </h4>
+                              <span className="px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 text-[10px] font-bold">
+                                Murtaza AI
+                              </span>
+                            </div>
+                            <p className="text-xs text-neutral-300">
+                              Mfumo wa Skrini ya Kaunta, Self-Checkout na Mageti ya Moja kwa Moja ya Treni/BRT (Turnstile Auto Gate Passage).
+                            </p>
+                          </div>
                         </div>
-                        <p className="text-xs text-neutral-300">
-                          Mfumo wa Skrini ya Kaunta, Self-Checkout na Mageti ya Moja kwa Moja ya Treni/BRT (Turnstile Auto Gate Passage).
-                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setIsKioskModalOpen(true)}
+                          className="w-full md:w-auto px-6 py-3.5 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 shrink-0 transition-all active:scale-95"
+                        >
+                          <ScanFace className="w-4 h-4" />
+                          <span>Fungua Kiosk Terminal Hapa</span>
+                        </button>
                       </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsKioskModalOpen(true)}
-                      className="w-full md:w-auto px-6 py-3.5 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 shrink-0 transition-all active:scale-95"
-                    >
-                      <ScanFace className="w-4 h-4" />
-                      <span>Fungua Kiosk Terminal Hapa</span>
-                    </button>
-                  </div>
 
-                  {/* WAKALA & MERCHANT POS BANNER (DEDICATED PANELS) */}
-                  <div className="p-6 rounded-3xl bg-gradient-to-r from-emerald-950/60 via-teal-950/40 to-cyan-950/60 border border-emerald-400/50 flex flex-col lg:flex-row items-center justify-between gap-5 shadow-xl">
-                    <div className="flex items-center gap-4">
-                      <div className="w-14 h-14 rounded-2xl bg-emerald-500/20 border border-emerald-400 text-emerald-400 flex items-center justify-center shrink-0 shadow-lg shadow-emerald-500/20">
-                        <Building2 className="w-7 h-7" />
-                      </div>
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h4 className="text-base font-black text-white">
-                            Portals za Wakala &amp; Merchant POS (Panel Zao Maalum)
-                          </h4>
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 text-[10px] font-bold border border-emerald-400/30">
-                            PANEL ZA KUJITEGEMEA
-                          </span>
+                      {/* WAKALA & MERCHANT POS BANNER (DEDICATED PANELS) */}
+                      <div className="p-6 rounded-3xl bg-gradient-to-r from-emerald-950/60 via-teal-950/40 to-cyan-950/60 border border-emerald-400/50 flex flex-col lg:flex-row items-center justify-between gap-5 shadow-xl">
+                        <div className="flex items-center gap-4">
+                          <div className="w-14 h-14 rounded-2xl bg-emerald-500/20 border border-emerald-400 text-emerald-400 flex items-center justify-center shrink-0 shadow-lg shadow-emerald-500/20">
+                            <Building2 className="w-7 h-7" />
+                          </div>
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-base font-black text-white">
+                                Portals za Wakala &amp; Merchant POS (Panel Zao Maalum)
+                              </h4>
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 text-[10px] font-bold border border-emerald-400/30">
+                                PANEL ZA KUJITEGEMEA
+                              </span>
+                            </div>
+                            <p className="text-xs text-neutral-300">
+                              Mawakala na Wamiliki wa Maduka, Migahawa &amp; Hoteli wana paneli zao maalum za kujisajili, kulogin, na kusimamia malipo ya uso bila kuwa sawa na watumiaji wa kawaida!
+                            </p>
+                          </div>
                         </div>
-                        <p className="text-xs text-neutral-300">
-                          Mawakala na Wamiliki wa Maduka, Migahawa &amp; Hoteli wana paneli zao maalum za kujisajili, kulogin, na kusimamia malipo ya uso bila kuwa sawa na watumiaji wa kawaida!
-                        </p>
+
+                        <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full lg:w-auto">
+                          <Link
+                            to="/wakala"
+                            className="flex-1 lg:flex-initial px-5 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/30 flex items-center justify-center gap-2 transition-all active:scale-95"
+                          >
+                            <Banknote className="w-4 h-4" />
+                            <span>Fungua Panel ya Wakala</span>
+                          </Link>
+
+                          <Link
+                            to="/merchant"
+                            className="flex-1 lg:flex-initial px-5 py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 transition-all active:scale-95"
+                          >
+                            <ScanFace className="w-4 h-4" />
+                            <span>Fungua Merchant POS</span>
+                          </Link>
+
+                          <button
+                            type="button"
+                            onClick={() => setIsWakalaModalOpen(true)}
+                            className="p-3.5 rounded-2xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition-colors"
+                            title="Fungua terminal ya haraka hapa"
+                          >
+                            <Store className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full lg:w-auto">
-                      <Link
-                        to="/wakala"
-                        className="flex-1 lg:flex-initial px-5 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/30 flex items-center justify-center gap-2 transition-all active:scale-95"
-                      >
-                        <Banknote className="w-4 h-4" />
-                        <span>Fungua Panel ya Wakala</span>
-                      </Link>
-
-                      <Link
-                        to="/merchant"
-                        className="flex-1 lg:flex-initial px-5 py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 transition-all active:scale-95"
-                      >
-                        <ScanFace className="w-4 h-4" />
-                        <span>Fungua Merchant POS</span>
-                      </Link>
-
-                      <button
-                        type="button"
-                        onClick={() => setIsWakalaModalOpen(true)}
-                        className="p-3.5 rounded-2xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition-colors"
-                        title="Fungua terminal ya haraka hapa"
-                      >
-                        <Store className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
+                    </>
+                  )}
 
                   {/* BIOMETRIC ENROLLMENT & ANTI-SPOOFING MANAGEMENT (MURTAZA SECURITY ENGINE) */}
                   <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-5">
@@ -4387,8 +4731,8 @@ export default function PapoPayHome() {
                 </div>
               )}
 
-              {/* 5. SMART SHOPPING CART & KAUNTA YA VITU (PYSOURCE YOLO VISION) */}
-              {nfcSubCategory === 'vision_checkout' && (
+              {/* 5. SMART SHOPPING CART & KAUNTA YA VITU (PYSOURCE YOLO VISION — OPERATOR ONLY) */}
+              {isOperatorUser && nfcSubCategory === 'vision_checkout' && (
                 <div className="space-y-6">
                   {/* Hero Showcase Banner */}
                   <div className="p-8 rounded-[36px] bg-gradient-to-br from-[#061817] via-[#092b28] to-[#0c1f2e] text-white border border-emerald-500/40 shadow-2xl relative overflow-hidden">
@@ -6332,52 +6676,56 @@ export default function PapoPayHome() {
         }}
       />
 
-      {/* PapoPay Express Terminal (Murtaza AI Kiosk & Mageti ya BRT) */}
-      <PapoPayKioskTerminal
-        isOpen={isKioskModalOpen}
-        onClose={() => setIsKioskModalOpen(false)}
-        onBalanceDeduct={(amount, description) => {
-          setBalanceTZS(prev => Math.max(0, prev - amount));
-          const newTx: TransactionItem = {
-            id: `tx_${Date.now()}`,
-            title: `Kiosk Terminal - ${description}`,
-            subtitle: `Murtaza AI Face Recognition Pass (TZ-DAR-KIOSK-048)`,
-            amount,
-            type: 'debit',
-            category: 'merchant',
-            date: 'Leo',
-            time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
-            refCode: `KIO-${Math.floor(100000 + Math.random() * 900000)}`,
-            status: 'completed'
-          };
-          setTransactions(prev => [newTx, ...prev]);
-        }}
-      />
+      {/* PapoPay Express Terminal (Murtaza AI Kiosk & Mageti ya BRT — Operator Roles Only) */}
+      {isOperatorUser && (
+        <PapoPayKioskTerminal
+          isOpen={isKioskModalOpen}
+          onClose={() => setIsKioskModalOpen(false)}
+          onBalanceDeduct={(amount, description) => {
+            setBalanceTZS(prev => Math.max(0, prev - amount));
+            const newTx: TransactionItem = {
+              id: `tx_${Date.now()}`,
+              title: `Kiosk Terminal - ${description}`,
+              subtitle: `Murtaza AI Face Recognition Pass (TZ-DAR-KIOSK-048)`,
+              amount,
+              type: 'debit',
+              category: 'merchant',
+              date: 'Leo',
+              time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
+              refCode: `KIO-${Math.floor(100000 + Math.random() * 900000)}`,
+              status: 'completed'
+            };
+            setTransactions(prev => [newTx, ...prev]);
+          }}
+        />
+      )}
 
-      {/* Smart Shopping Cart / Kaunta ya Vitu (Pysource YOLO Vision) */}
-      <PysourceVisionCheckout
-        isOpen={isVisionCheckoutOpen}
-        onClose={() => setIsVisionCheckoutOpen(false)}
-        userBalance={user?.uid || (waToken && linkedWalletInfo?.found) ? balanceTZS : undefined}
-        onPaymentSuccess={(amount, receiptDesc) => {
-          setBalanceTZS(prev => Math.max(0, prev - amount));
-          const newTx: TransactionItem = {
-            id: `tx_${Date.now()}`,
-            title: `Smart Kaunta (YOLO) - ${receiptDesc}`,
-            subtitle: `Pysource Vision Multi-Item Checkout (No Barcode Required)`,
-            amount,
-            type: 'debit',
-            category: 'merchant',
-            date: 'Leo',
-            time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
-            refCode: `YOLO-${Math.floor(100000 + Math.random() * 900000)}`,
-            status: 'completed'
-          };
-          setTransactions(prev => [newTx, ...prev]);
-          setSelectedReceipt(newTx);
-          setIsReceiptModalOpen(true);
-        }}
-      />
+      {/* Smart Shopping Cart / Kaunta ya Vitu (Pysource YOLO Vision — Operator Roles Only) */}
+      {isOperatorUser && (
+        <PysourceVisionCheckout
+          isOpen={isVisionCheckoutOpen}
+          onClose={() => setIsVisionCheckoutOpen(false)}
+          userBalance={user?.uid || (waToken && linkedWalletInfo?.found) ? balanceTZS : undefined}
+          onPaymentSuccess={(amount, receiptDesc) => {
+            setBalanceTZS(prev => Math.max(0, prev - amount));
+            const newTx: TransactionItem = {
+              id: `tx_${Date.now()}`,
+              title: `Smart Kaunta (YOLO) - ${receiptDesc}`,
+              subtitle: `Pysource Vision Multi-Item Checkout (No Barcode Required)`,
+              amount,
+              type: 'debit',
+              category: 'merchant',
+              date: 'Leo',
+              time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
+              refCode: `YOLO-${Math.floor(100000 + Math.random() * 900000)}`,
+              status: 'completed'
+            };
+            setTransactions(prev => [newTx, ...prev]);
+            setSelectedReceipt(newTx);
+            setIsReceiptModalOpen(true);
+          }}
+        />
+      )}
 
       {/* Biometric Face Registration Modal */}
       <FaceRegistrationModal
@@ -6405,49 +6753,51 @@ export default function PapoPayHome() {
         }}
       />
 
-      {/* PapoPay Wakala & Merchant POS (Maduka, Migahawa & Hoteli) */}
-      <PapoPayWakalaPOS
-        isOpen={isWakalaModalOpen}
-        onClose={() => setIsWakalaModalOpen(false)}
-        onBalanceDeposit={(amount, customerName) => {
-          setBalanceTZS(prev => prev + amount);
-          const newTx: TransactionItem = {
-            id: `tx_${Date.now()}`,
-            title: `Kuweka Pesa kwa Wakala (Face Cash-In)`,
-            subtitle: `Wakala Kituo: TZ-WAKALA-0842-DAR • Uso Umethibitishwa (${customerName})`,
-            amount,
-            type: 'credit',
-            category: 'deposit',
-            date: 'Leo',
-            time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
-            refCode: `WAKALA-DEP-${Math.floor(100000 + Math.random() * 900000)}`,
-            status: 'completed'
-          };
-          setTransactions(prev => [newTx, ...prev]);
-          setSelectedReceipt(newTx);
-          setIsReceiptModalOpen(true);
-        }}
-        onBalanceWithdraw={(amount, customerName) => {
-          setBalanceTZS(prev => Math.max(0, prev - amount));
-          const newTx: TransactionItem = {
-            id: `tx_${Date.now()}`,
-            title: `Kutoa Pesa kwa Wakala (Face Cash-Out)`,
-            subtitle: `Wakala Kituo: TZ-WAKALA-0842-DAR • Pesa Taslimu kwa Uso (${customerName})`,
-            amount,
-            type: 'debit',
-            category: 'withdraw',
-            date: 'Leo',
-            time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
-            refCode: `WAKALA-WTH-${Math.floor(100000 + Math.random() * 900000)}`,
-            status: 'completed'
-          };
-          setTransactions(prev => [newTx, ...prev]);
-          setSelectedReceipt(newTx);
-          setIsReceiptModalOpen(true);
-        }}
-      />
+      {/* PapoPay Wakala & Merchant POS (Operator Roles Only) */}
+      {isOperatorUser && (
+        <PapoPayWakalaPOS
+          isOpen={isWakalaModalOpen}
+          onClose={() => setIsWakalaModalOpen(false)}
+          onBalanceDeposit={(amount, customerName) => {
+            setBalanceTZS(prev => prev + amount);
+            const newTx: TransactionItem = {
+              id: `tx_${Date.now()}`,
+              title: `Kuweka Pesa kwa Wakala (Face Cash-In)`,
+              subtitle: `Wakala Kituo: TZ-WAKALA-0842-DAR • Uso Umethibitishwa (${customerName})`,
+              amount,
+              type: 'credit',
+              category: 'deposit',
+              date: 'Leo',
+              time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
+              refCode: `WAKALA-DEP-${Math.floor(100000 + Math.random() * 900000)}`,
+              status: 'completed'
+            };
+            setTransactions(prev => [newTx, ...prev]);
+            setSelectedReceipt(newTx);
+            setIsReceiptModalOpen(true);
+          }}
+          onBalanceWithdraw={(amount, customerName) => {
+            setBalanceTZS(prev => Math.max(0, prev - amount));
+            const newTx: TransactionItem = {
+              id: `tx_${Date.now()}`,
+              title: `Kutoa Pesa kwa Wakala (Face Cash-Out)`,
+              subtitle: `Wakala Kituo: TZ-WAKALA-0842-DAR • Pesa Taslimu kwa Uso (${customerName})`,
+              amount,
+              type: 'debit',
+              category: 'withdraw',
+              date: 'Leo',
+              time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
+              refCode: `WAKALA-WTH-${Math.floor(100000 + Math.random() * 900000)}`,
+              status: 'completed'
+            };
+            setTransactions(prev => [newTx, ...prev]);
+            setSelectedReceipt(newTx);
+            setIsReceiptModalOpen(true);
+          }}
+        />
+      )}
 
-      {/* Security Settings Modal (@username & Transaction PIN) */}
+      {/* Security Settings Modal (@username, Phone Link & Transaction PIN) */}
       <AnimatePresence>
         {isSecurityModalOpen && (
           <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
@@ -6466,7 +6816,7 @@ export default function PapoPayHome() {
                     <h3 className="text-base font-black text-neutral-900 dark:text-white">
                       Usalama wa PapoPay &amp; @username
                     </h3>
-                    <p className="text-[11px] text-neutral-500">Weka @username ya malipo na Transaction PIN</p>
+                    <p className="text-[11px] text-neutral-500">Unganisha namba ya simu, @username na Transaction PIN</p>
                   </div>
                 </div>
                 <button
@@ -6479,6 +6829,21 @@ export default function PapoPayHome() {
               </div>
 
               <div className="space-y-3">
+                {user?.uid && (
+                  <div>
+                    <label className="text-[11px] font-bold uppercase text-neutral-400 block mb-1">
+                      Namba ya Simu ya Mkoba (mf. 0754123456)
+                    </label>
+                    <input
+                      type="tel"
+                      placeholder="0754123456"
+                      value={securityPhoneInput}
+                      onChange={(e) => setSecurityPhoneInput(e.target.value)}
+                      className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold"
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label className="text-[11px] font-bold uppercase text-neutral-400 block mb-1">
                     PapoPay @username (mf. amourrashid)

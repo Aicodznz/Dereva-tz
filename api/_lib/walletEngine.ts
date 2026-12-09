@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import { cleanUndefined } from './getFirestoreDb.js';
+import {
+  cleanUndefined,
+  firestoreRestRunQuery,
+  firestoreRestSetDoc,
+  isFirebaseAdminSdkReady,
+} from './getFirestoreDb.js';
 import {
   hashTransactionPin,
   maskWalletId,
@@ -19,7 +24,11 @@ import {
   PapoPayTreasurySettings,
 } from './payoutProviders.js';
 import { normalizePhoneForDaliPay } from './dalipay.js';
-import { buildSettlementPhoneVariants, findOrEnsureWalletUser } from './papoWalletSettlement.js';
+import {
+  buildSettlementPhoneVariants,
+  findAllLinkedWalletUsers,
+  findOrEnsureWalletUser,
+} from './papoWalletSettlement.js';
 
 export type WalletTransactionType =
   | 'MONEY_RECEIVED'
@@ -404,6 +413,8 @@ export async function updateWalletSecurityProfile(
   params: {
     uid?: string;
     phone?: string;
+    allowPhoneUpdate?: boolean;
+    callerIdToken?: string;
     displayName?: string;
     username?: string;
     newPin?: string;
@@ -416,6 +427,7 @@ export async function updateWalletSecurityProfile(
   username?: string | null;
   walletId?: string;
   hasPinSet?: boolean;
+  phone?: string;
 }> {
   if (!dbAdmin) return { ok: false, error: 'Database unavailable.' };
 
@@ -423,10 +435,24 @@ export async function updateWalletSecurityProfile(
     uid: params.uid,
     phone: params.phone,
     displayName: params.displayName,
+    callerIdToken: params.callerIdToken,
     createIfMissing: Boolean(params.uid || (params.phone && params.phone.replace(/\D/g, '').length >= 9)),
   });
   if (!userRec) {
     return { ok: false, error: 'Akaunti ya PapoPay haikupatikana.' };
+  }
+
+  let normalizedPhoneFields: { phone?: string; phoneNumber?: string; normalizedPhone?: string } = {};
+  if (params.allowPhoneUpdate && params.phone) {
+    const rawDigits = String(params.phone).replace(/\D/g, '');
+    if (rawDigits.length >= 9) {
+      const last9 = rawDigits.slice(-9);
+      normalizedPhoneFields = {
+        phone: `+255${last9}`,
+        phoneNumber: `+255${last9}`,
+        normalizedPhone: `255${last9}`,
+      };
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -495,6 +521,7 @@ export async function updateWalletSecurityProfile(
       const updates: Record<string, any> = {
         walletId: canonicalWalletId,
         updatedAt: nowIso,
+        ...normalizedPhoneFields,
       };
       if (params.displayName && params.displayName.trim()) {
         updates.displayName = params.displayName.trim();
@@ -515,6 +542,11 @@ export async function updateWalletSecurityProfile(
 
       tx.set(userRef, cleanUndefined(updates), { merge: true });
 
+      if (params.uid && params.uid !== userRec.uid) {
+        const authUserRef = dbAdmin.collection('users').doc(params.uid);
+        tx.set(authUserRef, cleanUndefined(updates), { merge: true });
+      }
+
       const finalUsername = nextUsernameObj
         ? nextUsernameObj.handle
         : currentData.username
@@ -526,8 +558,20 @@ export async function updateWalletSecurityProfile(
         username: finalUsername,
         walletId: canonicalWalletId,
         hasPinSet,
+        phone: normalizedPhoneFields.phone || currentData.phoneNumber || currentData.phone || undefined,
       };
     });
+
+    if (params.callerIdToken && params.uid && !isFirebaseAdminSdkReady()) {
+      const ownerSafeRestPatch = cleanUndefined({
+        ...normalizedPhoneFields,
+        ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
+        ...(nextUsernameObj ? { username: nextUsernameObj.lower, usernameLower: nextUsernameObj.lower } : {}),
+        walletId: canonicalWalletId,
+        updatedAt: nowIso,
+      });
+      await firestoreRestSetDoc('users', params.uid, ownerSafeRestPatch, params.callerIdToken, true).catch(() => false);
+    }
 
     return {
       ok: true,
@@ -2034,108 +2078,147 @@ export async function updatePapoPayTreasuryConfig(
  */
 export async function getUserWalletTransactions(
   dbAdmin: any,
-  params: { uid?: string; phone?: string; limit?: number }
+  params: { uid?: string; phone?: string; limit?: number; callerIdToken?: string }
 ): Promise<Array<any>> {
-  if (!dbAdmin) return [];
-  const userRec = await findOrEnsureWalletUser(dbAdmin, {
+  if (!dbAdmin && !params.callerIdToken) return [];
+  const linked = await findAllLinkedWalletUsers(dbAdmin, {
     uid: params.uid,
     phone: params.phone,
-    createIfMissing: false,
+    callerIdToken: params.callerIdToken,
   });
-  if (!userRec) return [];
+  if (!linked) return [];
 
   const maxRows = Math.min(100, Math.max(5, Number(params.limit || 50)));
   const rows: any[] = [];
   const seenKeys = new Set<string>();
+  const seenRefs = new Set<string>();
+  const ownerDisplayName = String(
+    linked.primaryData?.displayName || linked.primaryData?.fullName || 'You'
+  );
 
-  try {
-    const wtSnap = await dbAdmin
-      .collection('wallet_transactions')
-      .where('ownerUid', '==', userRec.uid)
-      .limit(maxRows)
-      .get();
-    for (const d of wtSnap.docs || []) {
-      const w = d.data() || {};
-      const key = String(w.id || d.id);
-      seenKeys.add(key);
-      rows.push({
-        id: d.id,
-        transactionId: String(w.transactionId || w.refCode || d.id),
-        type: (w.type || 'MONEY_SENT') as WalletTransactionType,
-        typeLabel: w.typeLabel || WALLET_TX_TYPE_LABELS[(w.type as WalletTransactionType) || 'MONEY_SENT'] || 'Transaction',
-        direction: w.direction || 'debit',
-        sender: w.senderName || w.senderUsername || w.senderPhone || '-',
-        recipient: w.recipientName || w.recipientUsername || w.recipientPhone || '-',
-        amount: Number(w.amount || 0),
-        fee: Number(w.fee || 0),
-        totalAmount: Number(w.totalAmount || w.amount || 0),
-        status: String(w.status || 'completed'),
-        paymentMethod: String(w.paymentMethod || 'PapoPay Wallet'),
-        network: w.network || null,
-        externalReference: w.externalReference || null,
-        title: w.title || w.typeLabel,
-        subtitle: w.subtitle || '',
-        createdAt: w.createdAt || new Date().toISOString(),
-        createdAtMs: Number(w.createdAtMs || Date.parse(String(w.createdAt || '')) || 0),
-      });
+  const pushWtDoc = (docId: string, w: any) => {
+    const key = String(w.id || docId);
+    const txRef = String(w.transactionId || w.refCode || docId);
+    if (seenKeys.has(`wt:${key}`)) return;
+    seenKeys.add(`wt:${key}`);
+    seenRefs.add(txRef);
+    rows.push({
+      id: docId,
+      transactionId: txRef,
+      type: (w.type || 'MONEY_SENT') as WalletTransactionType,
+      typeLabel:
+        w.typeLabel ||
+        WALLET_TX_TYPE_LABELS[(w.type as WalletTransactionType) || 'MONEY_SENT'] ||
+        'Transaction',
+      direction: w.direction || 'debit',
+      sender: w.senderName || w.senderUsername || w.senderPhone || '-',
+      recipient: w.recipientName || w.recipientUsername || w.recipientPhone || '-',
+      amount: Number(w.amount || 0),
+      fee: Number(w.fee || 0),
+      totalAmount: Number(w.totalAmount || w.amount || 0),
+      status: String(w.status || 'completed'),
+      paymentMethod: String(w.paymentMethod || 'PapoPay Wallet'),
+      network: w.network || null,
+      externalReference: w.externalReference || null,
+      title: w.title || w.typeLabel,
+      subtitle: w.subtitle || '',
+      createdAt: w.createdAt || new Date().toISOString(),
+      createdAtMs: Number(w.createdAtMs || Date.parse(String(w.createdAt || '')) || 0),
+    });
+  };
+
+  const pushPayDoc = (docId: string, p: any) => {
+    if (seenKeys.has(`pay:${docId}`)) return;
+    seenKeys.add(`pay:${docId}`);
+    const txRef = String(p.refCode || p.txId || docId);
+    if (seenRefs.has(txRef)) return;
+    seenRefs.add(txRef);
+
+    let mappedType: WalletTransactionType = 'MONEY_SENT';
+    if (p.txType && WALLET_TX_TYPE_LABELS[p.txType as WalletTransactionType]) {
+      mappedType = p.txType as WalletTransactionType;
+    } else if (p.category === 'topup' || p.operation === 'deposit') {
+      mappedType = 'WALLET_DEPOSIT';
+    } else if (p.category === 'refund') {
+      mappedType = 'REVERSAL';
+    } else if (p.category === 'withdraw' || p.operation === 'withdraw') {
+      mappedType =
+        p.status === 'pending'
+          ? 'PENDING_WITHDRAWAL'
+          : p.status === 'failed'
+          ? 'FAILED_WITHDRAWAL'
+          : 'MOBILE_MONEY_WITHDRAWAL';
+    } else if (p.type === 'credit') {
+      mappedType = 'MONEY_RECEIVED';
+    } else {
+      mappedType = 'MONEY_SENT';
     }
-  } catch {}
 
-  try {
-    const pSnap = await dbAdmin
-      .collection('payments')
-      .where('uid', '==', userRec.uid)
-      .limit(maxRows)
-      .get();
-    for (const d of pSnap.docs || []) {
-      if (seenKeys.has(d.id)) continue;
-      const p = d.data() || {};
-      const txRef = String(p.refCode || d.id);
-      if (rows.some((r) => r.transactionId === txRef)) continue;
+    const isCredit = p.type === 'credit' || p.operation === 'deposit';
+    const ms = Number(p.createdAtMs || Date.parse(String(p.createdAt || '')) || 0);
+    const defaultSub = p.wakalaName ? `${p.wakalaName} • ${p.securityMethod || 'Wakala'}` : '';
+    rows.push({
+      id: docId,
+      transactionId: txRef,
+      type: mappedType,
+      typeLabel: p.typeLabel || WALLET_TX_TYPE_LABELS[mappedType],
+      direction: isCredit ? 'credit' : 'debit',
+      sender:
+        p.senderName ||
+        (isCredit ? p.wakalaName || p.title || '-' : ownerDisplayName),
+      recipient:
+        p.recipientName ||
+        (isCredit ? ownerDisplayName : p.wakalaName || p.title || '-'),
+      amount: Number(p.amount || 0),
+      fee: Number(p.fee || 0),
+      totalAmount: Number(p.amount || 0),
+      status: String(p.status || 'completed'),
+      paymentMethod: String(p.paymentMethod || p.securityMethod || 'PapoPay Wallet'),
+      network: p.network || null,
+      externalReference: p.gatewayRef || null,
+      title: String(p.title || p.typeLabel || WALLET_TX_TYPE_LABELS[mappedType]),
+      subtitle: String(p.subtitle || defaultSub),
+      createdAt: p.createdAt || (ms ? new Date(ms).toISOString() : new Date().toISOString()),
+      createdAtMs: ms,
+    });
+  };
 
-      let mappedType: WalletTransactionType = 'MONEY_SENT';
-      if (p.txType && WALLET_TX_TYPE_LABELS[p.txType as WalletTransactionType]) {
-        mappedType = p.txType as WalletTransactionType;
-      } else if (p.category === 'topup') {
-        mappedType = 'WALLET_DEPOSIT';
-      } else if (p.category === 'refund') {
-        mappedType = 'REVERSAL';
-      } else if (p.category === 'withdraw') {
-        mappedType =
-          p.status === 'pending'
-            ? 'PENDING_WITHDRAWAL'
-            : p.status === 'failed'
-            ? 'FAILED_WITHDRAWAL'
-            : 'MOBILE_MONEY_WITHDRAWAL';
-      } else if (p.type === 'credit') {
-        mappedType = 'MONEY_RECEIVED';
-      } else {
-        mappedType = 'MONEY_SENT';
-      }
+  if (dbAdmin) {
+    for (const targetUid of linked.linkedUids) {
+      try {
+        const wtSnap = await dbAdmin
+          .collection('wallet_transactions')
+          .where('ownerUid', '==', targetUid)
+          .limit(maxRows)
+          .get();
+        for (const d of wtSnap.docs || []) {
+          pushWtDoc(d.id, d.data() || {});
+        }
+      } catch {}
 
-      const ms = Number(p.createdAtMs || Date.parse(String(p.createdAt || '')) || 0);
-      rows.push({
-        id: d.id,
-        transactionId: txRef,
-        type: mappedType,
-        typeLabel: WALLET_TX_TYPE_LABELS[mappedType],
-        direction: p.type === 'credit' ? 'credit' : 'debit',
-        sender: p.senderName || (p.type === 'debit' ? userRec.data?.displayName || 'You' : p.title || '-'),
-        recipient: p.recipientName || (p.type === 'credit' ? userRec.data?.displayName || 'You' : p.title || '-'),
-        amount: Number(p.amount || 0),
-        fee: Number(p.fee || 0),
-        totalAmount: Number(p.amount || 0),
-        status: String(p.status || 'completed'),
-        paymentMethod: String(p.paymentMethod || 'PapoPay Wallet'),
-        network: p.network || null,
-        externalReference: p.gatewayRef || null,
-        title: String(p.title || WALLET_TX_TYPE_LABELS[mappedType]),
-        subtitle: String(p.subtitle || ''),
-        createdAt: p.createdAt || (ms ? new Date(ms).toISOString() : new Date().toISOString()),
-        createdAtMs: ms,
-      });
+      try {
+        const pSnap = await dbAdmin
+          .collection('payments')
+          .where('uid', '==', targetUid)
+          .limit(maxRows)
+          .get();
+        for (const d of pSnap.docs || []) {
+          pushPayDoc(d.id, d.data() || {});
+        }
+      } catch {}
     }
-  } catch {}
+  }
+
+  if (params.callerIdToken && params.uid) {
+    try {
+      const [restWt, restPay] = await Promise.all([
+        firestoreRestRunQuery('wallet_transactions', 'ownerUid', 'EQUAL', params.uid, params.callerIdToken, maxRows),
+        firestoreRestRunQuery('payments', 'uid', 'EQUAL', params.uid, params.callerIdToken, maxRows),
+      ]);
+      for (const r of restWt) pushWtDoc(r.id, r.data);
+      for (const r of restPay) pushPayDoc(r.id, r.data);
+    } catch {}
+  }
 
   return rows.sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0)).slice(0, maxRows);
 }

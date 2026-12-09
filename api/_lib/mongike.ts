@@ -1,4 +1,10 @@
-import { cleanUndefined } from './getFirestoreDb.js';
+import {
+  cleanUndefined,
+  firestoreRestGetDoc,
+  firestoreRestSetDoc,
+  isFirebaseAdminSdkReady,
+  syncInMemoryFirestoreDoc,
+} from './getFirestoreDb.js';
 import { settlePaidMongikeOrder } from './papoWalletSettlement.js';
 import { initiateDaliPayCollection, isDaliPayConfigured } from './dalipay.js';
 
@@ -549,6 +555,7 @@ export async function confirmManualOrderPayment(
     collection?: 'orders' | 'rides';
     adminUid: string;
     adminEmail?: string;
+    callerIdToken?: string;
     transactionRef?: string;
     note?: string;
     onConfirmedPaid?: (info: {
@@ -568,18 +575,25 @@ export async function confirmManualOrderPayment(
   gatewayRef?: string;
   newWalletBalance?: number;
 }> {
-  const { orderId, collection = 'orders', adminUid, adminEmail, transactionRef, note, onConfirmedPaid } = params;
+  const { orderId, collection = 'orders', adminUid, adminEmail, callerIdToken, transactionRef, note, onConfirmedPaid } = params;
   if (!dbAdmin || !orderId) {
     return { ok: false, statusCode: 400, error: 'Order ID au kanzidata haikupatikana.' };
   }
 
   const docRef = dbAdmin.collection(collection).doc(String(orderId));
   const snap = await docRef.get().catch(() => null);
-  if (!snap?.exists) {
+  let rec: any = snap?.exists ? snap.data() || {} : null;
+  if (!rec && callerIdToken) {
+    const restOrder = await firestoreRestGetDoc(collection, String(orderId), callerIdToken).catch(() => null);
+    if (restOrder) {
+      rec = restOrder;
+      syncInMemoryFirestoreDoc(collection, String(orderId), restOrder, true);
+    }
+  }
+  if (!rec) {
     return { ok: false, statusCode: 404, error: 'Oda haikupatikana kwenye mfumo.' };
   }
 
-  const rec = snap.data() || {};
   const amount = Math.max(0, Math.round(Number(rec.totalAmount || rec.total || rec.fare || 0)));
   const cleanRef = String(
     transactionRef || rec.lipaNambaRef || rec.gatewayRef || `LIPA-${PAPO_LIPA_NAMBA}-${String(orderId).slice(-6).toUpperCase()}`
@@ -591,6 +605,7 @@ export async function confirmManualOrderPayment(
       targetType: collection,
       amount,
       gatewayRef: cleanRef,
+      callerIdToken,
     }).catch(() => null);
     return {
       ok: true,
@@ -603,24 +618,25 @@ export async function confirmManualOrderPayment(
   }
 
   const nowIso = new Date().toISOString();
-  await docRef.set(
-    cleanUndefined({
-      paymentStatus: 'paid',
-      paymentPushStatus: 'confirmed_by_admin',
-      paymentError: null,
-      paymentMethod: rec.paymentMethod || 'lipanamba',
-      paymentMethodLabel: rec.paymentMethodLabel || `Lipa Namba ${PAPO_LIPA_NAMBA} (${PAPO_LIPA_NAMBA_NAME})`,
-      lipaNambaNumber: rec.lipaNambaNumber || PAPO_LIPA_NAMBA,
-      lipaNambaRef: cleanRef,
-      gatewayRef: cleanRef,
-      confirmedByAdminUid: adminUid,
-      confirmedByAdminEmail: adminEmail || null,
-      adminConfirmNote: note || null,
-      paidAt: nowIso,
-      updatedAt: nowIso,
-    }),
-    { merge: true }
-  );
+  const paidOrderPatch = cleanUndefined({
+    paymentStatus: 'paid',
+    paymentPushStatus: 'confirmed_by_admin',
+    paymentError: null,
+    paymentMethod: rec.paymentMethod || 'lipanamba',
+    paymentMethodLabel: rec.paymentMethodLabel || `Lipa Namba ${PAPO_LIPA_NAMBA} (${PAPO_LIPA_NAMBA_NAME})`,
+    lipaNambaNumber: rec.lipaNambaNumber || PAPO_LIPA_NAMBA,
+    lipaNambaRef: cleanRef,
+    gatewayRef: cleanRef,
+    confirmedByAdminUid: adminUid,
+    confirmedByAdminEmail: adminEmail || null,
+    adminConfirmNote: note || null,
+    paidAt: nowIso,
+    updatedAt: nowIso,
+  });
+  await docRef.set(paidOrderPatch, { merge: true });
+  if (callerIdToken && !isFirebaseAdminSdkReady()) {
+    await firestoreRestSetDoc(collection, String(orderId), paidOrderPatch, callerIdToken, true).catch(() => false);
+  }
 
   await dbAdmin.collection('payment_callbacks').doc(String(orderId)).set(
     cleanUndefined({
@@ -643,6 +659,7 @@ export async function confirmManualOrderPayment(
     targetType: collection,
     amount,
     gatewayRef: cleanRef,
+    callerIdToken,
   }).catch((err) => {
     console.warn('[Confirm Manual Payment] Settlement warning:', err);
     return null;

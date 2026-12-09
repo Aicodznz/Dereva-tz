@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getFirebaseAdminAuth } from './getFirestoreDb.js';
+import { firestoreRestGetDoc, getFirebaseAdminAuth, syncInMemoryFirestoreDoc } from './getFirestoreDb.js';
 
 export interface VerifiedFirebaseUser {
   uid: string;
@@ -631,10 +631,22 @@ export async function authorizeWalletOwnerOrAdmin(
     return { ok: true, via: 'bearer', callerUid: caller.uid };
   }
 
-  if (dbAdmin) {
+  const idToken = rawHeader.replace(/^Bearer\s+/i, '').trim();
+
+  if (dbAdmin || idToken) {
     try {
-      const callerSnap = await dbAdmin.collection('users').doc(caller.uid).get().catch(() => null);
-      const callerData = callerSnap?.exists ? callerSnap.data() || {} : null;
+      const callerSnap = dbAdmin
+        ? await dbAdmin.collection('users').doc(caller.uid).get().catch(() => null)
+        : null;
+      let callerData: Record<string, any> | null = callerSnap?.exists ? callerSnap.data() || {} : null;
+
+      if (!callerData && idToken) {
+        const restUser = await firestoreRestGetDoc('users', caller.uid, idToken);
+        if (restUser) {
+          callerData = restUser;
+          syncInMemoryFirestoreDoc('users', caller.uid, restUser, true);
+        }
+      }
 
       if (targetPhone9 && callerData) {
         const callerPhones = [
@@ -653,13 +665,22 @@ export async function authorizeWalletOwnerOrAdmin(
       if (isPrimaryAdmin || String(callerData?.role || '').toLowerCase() === 'admin') {
         return { ok: true, via: 'admin', callerUid: caller.uid };
       }
-      const adminSnap = await dbAdmin.collection('admins').doc(caller.uid).get().catch(() => null);
+
+      const adminSnap = dbAdmin
+        ? await dbAdmin.collection('admins').doc(caller.uid).get().catch(() => null)
+        : null;
       if (adminSnap?.exists) {
         return { ok: true, via: 'admin', callerUid: caller.uid };
       }
+
+      if (idToken) {
+        const restAdmin = await firestoreRestGetDoc('admins', caller.uid, idToken);
+        if (restAdmin) {
+          syncInMemoryFirestoreDoc('admins', caller.uid, restAdmin, true);
+          return { ok: true, via: 'admin', callerUid: caller.uid };
+        }
+      }
     } catch {}
-  } else if (String(caller.email || '').toLowerCase() === DEFAULT_PRIMARY_ADMIN_EMAIL) {
-    return { ok: true, via: 'admin', callerUid: caller.uid };
   }
 
   return {

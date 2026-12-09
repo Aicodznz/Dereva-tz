@@ -2359,11 +2359,13 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(400).json({ ok: false, error: "Kitambulisho cha oda hakipo au si sahihi." });
       }
       const colName: "orders" | "rides" = collection === "rides" ? "rides" : "orders";
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim() || undefined;
       const result = await confirmManualOrderPayment(dbAdmin, {
         orderId: cleanOrderId,
         collection: colName,
         adminUid: authRes.admin.uid,
         adminEmail: authRes.admin.email,
+        callerIdToken,
         transactionRef: typeof transactionRef === "string" ? transactionRef.trim().slice(0, 80) : undefined,
         note: typeof note === "string" ? note.trim().slice(0, 200) : undefined,
         onConfirmedPaid: (info) => notifyMongikePaymentPaidToWhatsApp(info, dbAdmin),
@@ -2382,9 +2384,21 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
   app.get("/api/payments/papopay-wallet-balance", async (req, res) => {
     try {
       const phone = String(req.query.phone || "").trim();
-      const uid = String(req.query.uid || "").trim();
+      const reqUid = String(req.query.uid || "").trim();
       const waToken = String(req.query.wt || "").trim();
-      if (phone.replace(/\D/g, "").length < 9 && !uid) {
+      const rawAuth = String(req.headers.authorization || "");
+      const callerIdToken = rawAuth.replace(/^Bearer\s+/i, "").trim() || undefined;
+
+      let boundUid = "";
+      if (callerIdToken) {
+        const bearerCheck = await verifyUserBearerToken(req.headers.authorization).catch(() => null);
+        if (bearerCheck?.ok && bearerCheck.user?.uid) {
+          boundUid = bearerCheck.user.uid;
+        }
+      }
+
+      const effectiveUid = reqUid || boundUid;
+      if (phone.replace(/\D/g, "").length < 9 && !effectiveUid) {
         return res.json({
           found: false,
           walletId: "",
@@ -2397,7 +2411,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       }
 
       const auth = await authorizeWalletOwnerOrAdmin(req.headers.authorization, dbAdmin, {
-        uid: uid || undefined,
+        uid: effectiveUid || undefined,
         phone: phone || undefined,
         waToken: waToken || undefined,
       });
@@ -2415,7 +2429,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         });
       }
 
-      const summary = await getPapoWalletSummaryAndStatement(dbAdmin, phone, uid || undefined);
+      const summary = await getPapoWalletSummaryAndStatement(
+        dbAdmin,
+        phone,
+        effectiveUid || undefined,
+        callerIdToken
+      );
       return res.json({
         found: summary.found,
         uid: summary.uid || null,
@@ -2626,6 +2645,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const phone = typeof body.phone === "string" ? body.phone.trim() : undefined;
       const waToken = typeof body.waToken === "string" ? body.waToken.trim() : typeof body.wt === "string" ? body.wt.trim() : "";
       const hasValidWaToken = Boolean(phone && waToken && verifyWhatsAppWalletToken(waToken, phone));
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim() || undefined;
 
       if (!boundUid && !hasValidWaToken) {
         return res.status(401).json({ ok: false, error: "Ingia kwenye akaunti au fungua kupitia kiungo salama cha WhatsApp." });
@@ -2633,7 +2653,9 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
       const result = await updateWalletSecurityProfile(dbAdmin, {
         uid: boundUid,
-        phone: hasValidWaToken ? phone : undefined,
+        phone: hasValidWaToken || boundUid ? phone : undefined,
+        allowPhoneUpdate: Boolean(boundUid && phone && phone.replace(/\D/g, "").length >= 9),
+        callerIdToken,
         displayName: typeof body.displayName === "string" ? body.displayName : undefined,
         username: typeof body.username === "string" ? body.username : undefined,
         newPin: typeof body.newPin === "string" ? body.newPin : undefined,
@@ -2820,7 +2842,13 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         });
       }
 
-      const transactions = await getUserWalletTransactions(dbAdmin, { uid, phone, limit: limitNum });
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim() || undefined;
+      const transactions = await getUserWalletTransactions(dbAdmin, {
+        uid,
+        phone,
+        limit: limitNum,
+        callerIdToken,
+      });
       return res.json({ ok: true, transactions });
     } catch (err: any) {
       return res.status(500).json({ ok: false, transactions: [], error: err?.message || "Failed to load transactions" });

@@ -1,4 +1,11 @@
-import { cleanUndefined } from './getFirestoreDb.js';
+import {
+  cleanUndefined,
+  firestoreRestGetDoc,
+  firestoreRestRunQuery,
+  firestoreRestSetDoc,
+  isFirebaseAdminSdkReady,
+  syncInMemoryFirestoreDoc,
+} from './getFirestoreDb.js';
 
 export function buildSettlementPhoneVariants(rawPhone?: string): {
   digits: string;
@@ -23,36 +30,84 @@ export function buildSettlementPhoneVariants(rawPhone?: string): {
   return { digits, phoneVariants };
 }
 
-export async function findOrEnsureWalletUser(
+function mergeUserDocRecords(existing: Record<string, any> | undefined, incoming: Record<string, any> | undefined): Record<string, any> {
+  if (!existing) return { ...(incoming || {}) };
+  if (!incoming) return { ...existing };
+  const balA = Number(existing.walletBalance || 0);
+  const balB = Number(incoming.walletBalance || 0);
+  const resA = Number(existing.reservedBalance || 0);
+  const resB = Number(incoming.reservedBalance || 0);
+  const ptsA = Number(existing.points || 0);
+  const ptsB = Number(incoming.points || 0);
+  const updA = Date.parse(String(existing.updatedAt || '')) || 0;
+  const updB = Date.parse(String(incoming.updatedAt || '')) || 0;
+  const newer = updB >= updA ? { ...existing, ...incoming } : { ...incoming, ...existing };
+  return {
+    ...newer,
+    walletBalance: Math.max(balA, balB),
+    reservedBalance: Math.max(resA, resB),
+    points: Math.max(ptsA, ptsB),
+  };
+}
+
+export async function findAllLinkedWalletUsers(
   dbAdmin: any,
-  opts: { uid?: string; phone?: string; displayName?: string; createIfMissing?: boolean }
-): Promise<{ uid: string; data: any } | null> {
-  if (!dbAdmin) return null;
+  opts: { uid?: string; phone?: string; callerIdToken?: string }
+): Promise<{
+  primaryUid: string;
+  primaryData: any;
+  linkedUids: string[];
+  candidates: Map<string, any>;
+  totalWalletBalance: number;
+  totalReservedBalance: number;
+  totalPoints: number;
+  discoveredPhone: string;
+} | null> {
+  if (!dbAdmin && !opts.callerIdToken) return null;
 
   const candidates = new Map<string, any>();
+  const rawUid = String(opts.uid || '').trim();
 
-  if (opts.uid) {
-    try {
-      const snap = await dbAdmin.collection('users').doc(String(opts.uid)).get();
-      if (snap?.exists) {
-        candidates.set(snap.id, snap.data() || {});
+  if (rawUid) {
+    if (dbAdmin) {
+      try {
+        const snap = await dbAdmin.collection('users').doc(rawUid).get();
+        if (snap?.exists) {
+          candidates.set(snap.id, snap.data() || {});
+        }
+      } catch {}
+    }
+    if (opts.callerIdToken) {
+      const restDoc = await firestoreRestGetDoc('users', rawUid, opts.callerIdToken).catch(() => null);
+      if (restDoc) {
+        const merged = mergeUserDocRecords(candidates.get(rawUid), restDoc);
+        candidates.set(rawUid, merged);
+        syncInMemoryFirestoreDoc('users', rawUid, merged, true);
       }
-    } catch {}
+    }
   }
 
-  const { digits, phoneVariants } = buildSettlementPhoneVariants(opts.phone);
-  if (phoneVariants.length > 0) {
+  const uidData = rawUid ? candidates.get(rawUid) : undefined;
+  const discoveredPhone = String(
+    opts.phone ||
+      uidData?.phoneNumber ||
+      uidData?.phone ||
+      uidData?.normalizedPhone ||
+      ''
+  ).trim();
+
+  const { digits, phoneVariants } = buildSettlementPhoneVariants(discoveredPhone);
+  if (phoneVariants.length > 0 && dbAdmin) {
     for (const field of ['phone', 'phoneNumber', 'normalizedPhone']) {
       try {
         const qSnap = await dbAdmin
           .collection('users')
           .where(field, 'in', phoneVariants.slice(0, 10))
-          .limit(5)
+          .limit(8)
           .get();
         for (const docSnap of qSnap.docs || []) {
-          if (!candidates.has(docSnap.id)) {
-            candidates.set(docSnap.id, docSnap.data() || {});
-          }
+          const existing = candidates.get(docSnap.id);
+          candidates.set(docSnap.id, mergeUserDocRecords(existing, docSnap.data() || {}));
         }
       } catch {}
     }
@@ -66,36 +121,79 @@ export async function findOrEnsureWalletUser(
           last9 ? `meta-whatsapp-0${last9}` : '',
           last9 ? `web-255${last9}` : '',
           last9 ? `web-0${last9}` : '',
+          last9 ? `face_0${last9}` : '',
+          last9 ? `face_255${last9}` : '',
+          digits ? `face_${digits}` : '',
         ].filter(Boolean)
       )
     );
-    for (const waDocId of deterministicIds) {
-      if (candidates.has(waDocId)) continue;
+    for (const linkedDocId of deterministicIds) {
+      if (candidates.has(linkedDocId)) continue;
       try {
-        const waSnap = await dbAdmin.collection('users').doc(waDocId).get();
-        if (waSnap?.exists) {
-          candidates.set(waSnap.id, waSnap.data() || {});
+        const linkedSnap = await dbAdmin.collection('users').doc(linkedDocId).get();
+        if (linkedSnap?.exists) {
+          candidates.set(linkedSnap.id, linkedSnap.data() || {});
         }
       } catch {}
     }
   }
 
-  if (candidates.size > 0) {
-    const ranked = Array.from(candidates.entries()).sort((a, b) => {
-      const [idA, dataA] = a;
-      const [idB, dataB] = b;
-      const balA = Number(dataA?.walletBalance || 0);
-      const balB = Number(dataB?.walletBalance || 0);
-      if (balA !== balB) return balB - balA;
-      const isStubA = idA.startsWith('meta-whatsapp-') || idA.startsWith('web-');
-      const isStubB = idB.startsWith('meta-whatsapp-') || idB.startsWith('web-');
-      if (isStubA !== isStubB) return isStubA ? 1 : -1;
-      const ptsA = Number(dataA?.points || 0);
-      const ptsB = Number(dataB?.points || 0);
-      return ptsB - ptsA;
-    });
-    return { uid: ranked[0][0], data: ranked[0][1] };
+  if (candidates.size === 0) return null;
+
+  const ranked = Array.from(candidates.entries()).sort((a, b) => {
+    const [idA, dataA] = a;
+    const [idB, dataB] = b;
+    const balA = Number(dataA?.walletBalance || 0);
+    const balB = Number(dataB?.walletBalance || 0);
+    if (balA !== balB) return balB - balA;
+    const isStubA =
+      idA.startsWith('meta-whatsapp-') || idA.startsWith('web-') || idA.startsWith('face_');
+    const isStubB =
+      idB.startsWith('meta-whatsapp-') || idB.startsWith('web-') || idB.startsWith('face_');
+    if (isStubA !== isStubB) return isStubA ? 1 : -1;
+    const ptsA = Number(dataA?.points || 0);
+    const ptsB = Number(dataB?.points || 0);
+    return ptsB - ptsA;
+  });
+
+  let totalWalletBalance = 0;
+  let totalReservedBalance = 0;
+  let totalPoints = 0;
+  for (const [, data] of candidates.entries()) {
+    totalWalletBalance += Math.max(0, Number(data?.walletBalance || 0));
+    totalReservedBalance += Math.max(0, Number(data?.reservedBalance || 0));
+    totalPoints += Math.max(0, Number(data?.points || 0));
   }
+
+  return {
+    primaryUid: ranked[0][0],
+    primaryData: ranked[0][1],
+    linkedUids: Array.from(candidates.keys()),
+    candidates,
+    totalWalletBalance,
+    totalReservedBalance,
+    totalPoints,
+    discoveredPhone,
+  };
+}
+
+export async function findOrEnsureWalletUser(
+  dbAdmin: any,
+  opts: { uid?: string; phone?: string; displayName?: string; createIfMissing?: boolean; callerIdToken?: string }
+): Promise<{ uid: string; data: any } | null> {
+  if (!dbAdmin) return null;
+
+  const linked = await findAllLinkedWalletUsers(dbAdmin, {
+    uid: opts.uid,
+    phone: opts.phone,
+    callerIdToken: opts.callerIdToken,
+  });
+
+  if (linked) {
+    return { uid: linked.primaryUid, data: linked.primaryData };
+  }
+
+  const { digits, phoneVariants } = buildSettlementPhoneVariants(opts.phone);
 
   if (phoneVariants.length > 0 && opts.createIfMissing && digits.length >= 9) {
     const last9 = digits.slice(-9);
@@ -282,9 +380,9 @@ const inFlightSettlements = new Set<string>();
  */
 export async function settlePaidMongikeOrder(
   dbAdmin: any,
-  params: { targetId: string; targetType?: 'orders' | 'rides'; amount?: number; gatewayRef?: string }
+  params: { targetId: string; targetType?: 'orders' | 'rides'; amount?: number; gatewayRef?: string; callerIdToken?: string }
 ): Promise<SettlementOutcome | null> {
-  const { targetId, targetType = 'orders', amount, gatewayRef } = params;
+  const { targetId, targetType = 'orders', amount, gatewayRef, callerIdToken } = params;
   if (!dbAdmin || !targetId) return null;
 
   const lockKey = `${targetType}:${targetId}`;
@@ -294,9 +392,16 @@ export async function settlePaidMongikeOrder(
   inFlightSettlements.add(lockKey);
 
   try {
-    const docSnap = await dbAdmin.collection(targetType).doc(String(targetId)).get().catch(() => null);
-    if (!docSnap?.exists) return null;
-    const rec = docSnap.data() || {};
+    let docSnap = await dbAdmin.collection(targetType).doc(String(targetId)).get().catch(() => null);
+    let rec = docSnap?.exists ? docSnap.data() || {} : null;
+    if (!rec && callerIdToken) {
+      const restOrder = await firestoreRestGetDoc(targetType, String(targetId), callerIdToken).catch(() => null);
+      if (restOrder) {
+        rec = restOrder;
+        syncInMemoryFirestoreDoc(targetType, String(targetId), restOrder, true);
+      }
+    }
+    if (!rec) return null;
 
     const purpose = String(rec.paymentPurpose || '');
     const paidAmount = Math.max(
@@ -331,6 +436,7 @@ export async function settlePaidMongikeOrder(
         phone: rec.customerPhone || rec.customerInfo?.phone,
         displayName: rec.customerName || rec.customerInfo?.name,
         createIfMissing: true,
+        callerIdToken,
       });
 
       if (!userRec) {
@@ -342,35 +448,39 @@ export async function settlePaidMongikeOrder(
       const earnedPts = Math.floor(paidAmount / 1000) * 5;
       const newBalance = currentBal + paidAmount;
 
-      await dbAdmin.collection('users').doc(userRec.uid).set(
-        cleanUndefined({
-          walletBalance: newBalance,
-          points: currentPts + earnedPts,
-          updatedAt: new Date().toISOString(),
-        }),
-        { merge: true }
-      );
+      const userUpdatePayload = cleanUndefined({
+        walletBalance: newBalance,
+        points: currentPts + earnedPts,
+        updatedAt: new Date().toISOString(),
+      });
+      await dbAdmin.collection('users').doc(userRec.uid).set(userUpdatePayload, { merge: true });
+      if (callerIdToken && !isFirebaseAdminSdkReady()) {
+        await firestoreRestSetDoc('users', userRec.uid, userUpdatePayload, callerIdToken, true).catch(() => false);
+      }
 
       const depRef = gatewayRef || rec.bookingCode || targetId;
+      const payDocId = `PAY-DEP-${targetId}`;
+      const payPayload = cleanUndefined({
+        uid: userRec.uid,
+        phone: rec.customerPhone || userRec.data?.phone || '',
+        title: `Weka Pesa PapoWallet (${String(rec.paymentMethod || 'Mongike').toUpperCase()})`,
+        subtitle: `MONGIKE USSD PUSH • COMPLETED`,
+        amount: paidAmount,
+        type: 'credit',
+        txType: 'WALLET_DEPOSIT',
+        category: 'topup',
+        status: 'completed',
+        refCode: depRef,
+        orderId: targetId,
+        paymentMethod: String(rec.paymentMethod || 'Mobile Money Deposit').toUpperCase(),
+        createdAt: new Date().toISOString(),
+        createdAtMs: Date.now(),
+      });
       await Promise.allSettled([
-        dbAdmin.collection('payments').add(
-          cleanUndefined({
-            uid: userRec.uid,
-            phone: rec.customerPhone || userRec.data?.phone || '',
-            title: `Weka Pesa PapoWallet (${String(rec.paymentMethod || 'Mongike').toUpperCase()})`,
-            subtitle: `MONGIKE USSD PUSH • COMPLETED`,
-            amount: paidAmount,
-            type: 'credit',
-            txType: 'WALLET_DEPOSIT',
-            category: 'topup',
-            status: 'completed',
-            refCode: depRef,
-            orderId: targetId,
-            paymentMethod: String(rec.paymentMethod || 'Mobile Money Deposit').toUpperCase(),
-            createdAt: new Date().toISOString(),
-            createdAtMs: Date.now(),
-          })
-        ),
+        dbAdmin.collection('payments').doc(payDocId).set(payPayload, { merge: true }),
+        ...(callerIdToken && !isFirebaseAdminSdkReady()
+          ? [firestoreRestSetDoc('payments', payDocId, payPayload, callerIdToken, true)]
+          : []),
         dbAdmin.collection('wallet_transactions').doc(`DEP-${targetId}`).set(
           cleanUndefined({
             id: `DEP-${targetId}`,
@@ -398,18 +508,19 @@ export async function settlePaidMongikeOrder(
         ),
       ]);
 
-      await dbAdmin.collection(targetType).doc(String(targetId)).set(
-        cleanUndefined({
-          walletSettled: true,
-          walletSettledAt: new Date().toISOString(),
-          payerUid: userRec.uid,
-          newWalletBalance: newBalance,
-          status: 'completed',
-          paymentStatus: 'paid',
-          gatewayRef: gatewayRef || rec.gatewayRef || null,
-        }),
-        { merge: true }
-      );
+      const settledOrderPayload = cleanUndefined({
+        walletSettled: true,
+        walletSettledAt: new Date().toISOString(),
+        payerUid: userRec.uid,
+        newWalletBalance: newBalance,
+        status: 'completed',
+        paymentStatus: 'paid',
+        gatewayRef: gatewayRef || rec.gatewayRef || null,
+      });
+      await dbAdmin.collection(targetType).doc(String(targetId)).set(settledOrderPayload, { merge: true });
+      if (callerIdToken && !isFirebaseAdminSdkReady()) {
+        await firestoreRestSetDoc(targetType, String(targetId), settledOrderPayload, callerIdToken, true).catch(() => false);
+      }
 
       return {
         settled: true,
@@ -1123,7 +1234,8 @@ export async function executePapoWalletWithdrawal(
 export async function getPapoWalletSummaryAndStatement(
   dbAdmin: any,
   phone: string,
-  uid?: string
+  uid?: string,
+  callerIdToken?: string
 ): Promise<{
   found: boolean;
   uid?: string;
@@ -1154,12 +1266,12 @@ export async function getPapoWalletSummaryAndStatement(
   }>;
 }> {
   const digits = String(phone || '').replace(/\D/g, '');
-  const userRec =
+  const linked =
     phone || uid
-      ? await findOrEnsureWalletUser(dbAdmin, { phone, uid, createIfMissing: false })
+      ? await findAllLinkedWalletUsers(dbAdmin, { phone, uid, callerIdToken })
       : null;
 
-  if (!userRec || !dbAdmin) {
+  if (!linked || !dbAdmin) {
     return {
       found: false,
       walletId: digits.length >= 9 ? `PP${digits.slice(-7)}` : '',
@@ -1176,118 +1288,177 @@ export async function getPapoWalletSummaryAndStatement(
     };
   }
 
+  const primaryUid = linked.primaryUid;
+  const primaryData = linked.primaryData || {};
+  const linkedUids = linked.linkedUids;
+  const allProfiles = Array.from(linked.candidates.values());
+
   let txs: any[] = [];
   const seenRef = new Set<string>();
-  try {
-    const wtSnap = await dbAdmin
-      .collection('wallet_transactions')
-      .where('ownerUid', '==', userRec.uid)
-      .limit(20)
-      .get();
-    for (const d of wtSnap.docs || []) {
-      const w = d.data() || {};
-      const ms = Number(w.createdAtMs || Date.parse(String(w.createdAt || '')) || 0);
-      const refCode = String(w.transactionId || w.refCode || d.id.slice(-8).toUpperCase());
-      seenRef.add(refCode);
-      txs.push({
-        id: d.id,
-        title: String(w.title || w.typeLabel || 'PapoPay Transaction'),
-        subtitle: String(w.subtitle || ''),
-        amount: Number(w.amount || 0),
-        fee: Number(w.fee || 0),
-        type: (w.direction === 'credit' ? 'credit' : 'debit') as 'credit' | 'debit',
-        txType: String(w.type || ''),
-        status: String(w.status || 'completed'),
-        paymentMethod: String(w.paymentMethod || 'PapoPay Wallet'),
-        sender: String(w.senderName || w.senderUsername || ''),
-        recipient: String(w.recipientName || w.recipientUsername || ''),
-        refCode,
-        createdAtMs: ms,
-      });
-    }
-  } catch {}
+  const seenIds = new Set<string>();
 
-  try {
-    const pSnap = await dbAdmin
-      .collection('payments')
-      .where('uid', '==', userRec.uid)
-      .limit(25)
-      .get();
-    for (const d of pSnap.docs || []) {
-      const p = d.data() || {};
-      const refCode = String(p.refCode || d.id.slice(-8).toUpperCase());
-      if (seenRef.has(refCode)) continue;
-      const ms =
-        Number(p.createdAtMs || 0) ||
-        (typeof p.createdAt?.toMillis === 'function'
-          ? p.createdAt.toMillis()
-          : Date.parse(String(p.createdAt || '')) || 0);
-      txs.push({
-        id: d.id,
-        title: String(p.title || 'Muamala wa PapoPay'),
-        subtitle: String(p.subtitle || ''),
-        amount: Number(p.amount || 0),
-        fee: Number(p.fee || 0),
-        type: (p.type === 'debit' ? 'debit' : 'credit') as 'credit' | 'debit',
-        txType: String(p.txType || ''),
-        status: String(p.status || 'completed'),
-        paymentMethod: String(p.paymentMethod || 'PapoPay Wallet'),
-        sender: String(p.senderName || ''),
-        recipient: String(p.recipientName || ''),
-        refCode,
-        createdAtMs: ms,
-      });
-    }
-  } catch {}
+  const pushWtDoc = (docId: string, w: any) => {
+    if (seenIds.has(`wt:${docId}`)) return;
+    seenIds.add(`wt:${docId}`);
+    const ms = Number(w.createdAtMs || Date.parse(String(w.createdAt || '')) || 0);
+    const refCode = String(w.transactionId || w.refCode || docId.slice(-8).toUpperCase());
+    seenRef.add(refCode);
+    txs.push({
+      id: docId,
+      title: String(w.title || w.typeLabel || 'PapoPay Transaction'),
+      subtitle: String(w.subtitle || ''),
+      amount: Number(w.amount || 0),
+      fee: Number(w.fee || 0),
+      type: (w.direction === 'credit' ? 'credit' : 'debit') as 'credit' | 'debit',
+      txType: String(w.type || ''),
+      status: String(w.status || 'completed'),
+      paymentMethod: String(w.paymentMethod || 'PapoPay Wallet'),
+      sender: String(w.senderName || w.senderUsername || ''),
+      recipient: String(w.recipientName || w.recipientUsername || ''),
+      refCode,
+      createdAtMs: ms,
+    });
+  };
 
-  txs = txs.sort((a: any, b: any) => b.createdAtMs - a.createdAtMs).slice(0, 12);
+  const pushPayDoc = (docId: string, p: any) => {
+    if (seenIds.has(`pay:${docId}`)) return;
+    seenIds.add(`pay:${docId}`);
+    const refCode = String(p.refCode || p.txId || docId.slice(-8).toUpperCase());
+    if (seenRef.has(refCode)) return;
+    seenRef.add(refCode);
+    const ms =
+      Number(p.createdAtMs || 0) ||
+      (typeof p.createdAt?.toMillis === 'function'
+        ? p.createdAt.toMillis()
+        : Date.parse(String(p.createdAt || '')) || 0);
+    const isCredit = p.type === 'credit' || p.operation === 'deposit';
+    const derivedTxType =
+      p.txType ||
+      (p.operation === 'deposit' || p.category === 'topup'
+        ? 'WALLET_DEPOSIT'
+        : p.operation === 'withdraw' || p.category === 'withdraw'
+        ? 'MOBILE_MONEY_WITHDRAWAL'
+        : isCredit
+        ? 'MONEY_RECEIVED'
+        : 'MONEY_SENT');
+    txs.push({
+      id: docId,
+      title: String(p.title || p.typeLabel || 'Muamala wa PapoPay'),
+      subtitle: String(
+        p.subtitle || (p.wakalaName ? `${p.wakalaName} • ${p.securityMethod || 'Wakala'}` : '')
+      ),
+      amount: Number(p.amount || 0),
+      fee: Number(p.fee || 0),
+      type: (isCredit ? 'credit' : 'debit') as 'credit' | 'debit',
+      txType: String(derivedTxType),
+      status: String(p.status || 'completed'),
+      paymentMethod: String(p.paymentMethod || p.securityMethod || 'PapoPay Wallet'),
+      sender: String(p.senderName || ''),
+      recipient: String(p.recipientName || ''),
+      refCode,
+      createdAtMs: ms,
+    });
+  };
 
-  const userPhoneDigits = String(
-    userRec.data?.phoneNumber || userRec.data?.phone || phone || ''
-  ).replace(/\D/g, '');
+  for (const targetId of linkedUids) {
+    try {
+      const wtSnap = await dbAdmin
+        .collection('wallet_transactions')
+        .where('ownerUid', '==', targetId)
+        .limit(30)
+        .get();
+      for (const d of wtSnap.docs || []) {
+        pushWtDoc(d.id, d.data() || {});
+      }
+    } catch {}
+
+    try {
+      const pSnap = await dbAdmin
+        .collection('payments')
+        .where('uid', '==', targetId)
+        .limit(30)
+        .get();
+      for (const d of pSnap.docs || []) {
+        pushPayDoc(d.id, d.data() || {});
+      }
+    } catch {}
+  }
+
+  if (callerIdToken && uid) {
+    try {
+      const [restWt, restPay] = await Promise.all([
+        firestoreRestRunQuery('wallet_transactions', 'ownerUid', 'EQUAL', uid, callerIdToken, 30),
+        firestoreRestRunQuery('payments', 'uid', 'EQUAL', uid, callerIdToken, 30),
+      ]);
+      for (const row of restWt) pushWtDoc(row.id, row.data);
+      for (const row of restPay) pushPayDoc(row.id, row.data);
+    } catch {}
+  }
+
+  txs = txs.sort((a: any, b: any) => b.createdAtMs - a.createdAtMs).slice(0, 40);
+
+  const resolvedPhone = String(
+    primaryData?.phoneNumber ||
+      primaryData?.phone ||
+      linked.discoveredPhone ||
+      allProfiles.find((p) => p?.phoneNumber || p?.phone)?.phoneNumber ||
+      allProfiles.find((p) => p?.phone)?.phone ||
+      phone ||
+      ''
+  ).trim();
+  const userPhoneDigits = resolvedPhone.replace(/\D/g, '');
   const idSourceDigits = userPhoneDigits.length >= 9 ? userPhoneDigits : digits;
   const derivedWalletId = String(
-    userRec.data?.walletId ||
+    primaryData?.walletId ||
+      allProfiles.find((p) => p?.walletId)?.walletId ||
       (idSourceDigits.length >= 9
         ? `PP${idSourceDigits.slice(-7)}`
-        : `PP${userRec.uid.slice(-7).toUpperCase()}`)
+        : `PP${primaryUid.slice(-7).toUpperCase()}`)
   ).toUpperCase();
 
-  if (!userRec.data?.walletId) {
+  if (!primaryData?.walletId) {
     Promise.allSettled([
-      dbAdmin.collection('users').doc(userRec.uid).set({ walletId: derivedWalletId }, { merge: true }),
+      dbAdmin.collection('users').doc(primaryUid).set({ walletId: derivedWalletId }, { merge: true }),
       dbAdmin.collection('wallet_ids').doc(derivedWalletId).set(
-        { uid: userRec.uid, walletId: derivedWalletId, updatedAt: new Date().toISOString() },
+        { uid: primaryUid, walletId: derivedWalletId, updatedAt: new Date().toISOString() },
         { merge: true }
       ),
     ]).catch(() => {});
   }
 
+  const mergedUsername =
+    primaryData?.username || allProfiles.find((p) => p?.username)?.username || null;
+  const mergedUsernameLower =
+    primaryData?.usernameLower || allProfiles.find((p) => p?.usernameLower)?.usernameLower || null;
+  const mergedHasPin = allProfiles.some((p) =>
+    Boolean(p?.walletPinHash || p?.walletPin || p?.pin)
+  );
+  const mergedVerified = allProfiles.some((p) =>
+    Boolean(p?.kycVerified || p?.nidaNumber || p?.hasFaceEnrolled || p?.hasPalmEnrolled)
+  );
+
   return {
     found: true,
-    uid: userRec.uid,
+    uid: primaryUid,
     walletId: derivedWalletId,
-    walletBalance: Number(userRec.data?.walletBalance || 0),
-    reservedBalance: Number(userRec.data?.reservedBalance || 0),
-    points: Number(userRec.data?.points || 0),
-    isCardFrozen: Boolean(userRec.data?.virtualCardFrozen),
-    displayName: userRec.data?.displayName || userRec.data?.fullName || undefined,
-    username: userRec.data?.username
-      ? `@${String(userRec.data.username).replace(/^@+/, '')}`
-      : userRec.data?.usernameLower
-      ? `@${userRec.data.usernameLower}`
+    walletBalance: linked.totalWalletBalance,
+    reservedBalance: linked.totalReservedBalance,
+    points: linked.totalPoints,
+    isCardFrozen: Boolean(primaryData?.virtualCardFrozen),
+    displayName:
+      primaryData?.displayName ||
+      primaryData?.fullName ||
+      allProfiles.find((p) => p?.displayName || p?.fullName)?.displayName ||
+      undefined,
+    username: mergedUsername
+      ? `@${String(mergedUsername).replace(/^@+/, '')}`
+      : mergedUsernameLower
+      ? `@${mergedUsernameLower}`
       : null,
-    hasPinSet: Boolean(userRec.data?.walletPinHash || userRec.data?.walletPin || userRec.data?.pin),
-    verified: Boolean(
-      userRec.data?.kycVerified ||
-        userRec.data?.status === 'active' ||
-        userRec.data?.walletPinHash ||
-        userRec.data?.phoneNumber ||
-        userRec.data?.phone
-    ),
+    hasPinSet: mergedHasPin,
+    verified: mergedVerified,
     phone:
-      userRec.data?.phoneNumber ||
-      userRec.data?.phone ||
+      resolvedPhone ||
       (idSourceDigits.length >= 9 ? `+255${idSourceDigits.slice(-9)}` : undefined),
     transactions: txs,
   };

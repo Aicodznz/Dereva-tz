@@ -31,8 +31,88 @@ import {
 } from 'firebase/firestore';
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 
-// Fallback in-memory store
+// Fallback in-memory store + disk persistence for wallet & ledger collections
 const memoryStore = new Map<string, Map<string, any>>();
+const LEDGER_STORE_PATH = path.join(process.cwd(), '.papopay-ledger-store.json');
+const PERSISTENT_LEDGER_COLLECTIONS = new Set<string>([
+  'users',
+  'wallet_transactions',
+  'payments',
+  'orders',
+  'rides',
+  'disbursements',
+  'wallet_ids',
+  'usernames',
+  'wakalas',
+  'payment_links',
+  'config',
+  'admin_audit_logs',
+  'payment_callbacks',
+  'idempotency_keys',
+  'incentive_claims',
+  'notifications',
+]);
+
+let cachedFirebaseClientConfig: { projectId?: string; firestoreDatabaseId?: string } | null = null;
+let ledgerPersistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function hydratePersistentLedgerStore() {
+  if (process.env.TEST_FORCE_MEMORY_DB === '1') return;
+  try {
+    if (!fs.existsSync(LEDGER_STORE_PATH)) return;
+    const raw = fs.readFileSync(LEDGER_STORE_PATH, 'utf8');
+    if (!raw.trim()) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return;
+    for (const [colPath, entries] of Object.entries(parsed)) {
+      if (!PERSISTENT_LEDGER_COLLECTIONS.has(colPath) || !entries || typeof entries !== 'object') continue;
+      let col = memoryStore.get(colPath);
+      if (!col) {
+        col = new Map<string, any>();
+        memoryStore.set(colPath, col);
+      }
+      for (const [docId, docVal] of Object.entries(entries as Record<string, any>)) {
+        if (docId && docVal && typeof docVal === 'object') {
+          col.set(docId, docVal);
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('[getFirestoreDb] Ledger store hydration skipped:', err?.message || err);
+  }
+}
+
+function flushPersistentLedgerStoreNow() {
+  if (process.env.TEST_FORCE_MEMORY_DB === '1') return;
+  try {
+    const out: Record<string, Record<string, any>> = {};
+    for (const [colPath, colMap] of memoryStore.entries()) {
+      if (!PERSISTENT_LEDGER_COLLECTIONS.has(colPath) || colMap.size === 0) continue;
+      const obj: Record<string, any> = {};
+      for (const [docId, docData] of colMap.entries()) {
+        obj[docId] = docData;
+      }
+      out[colPath] = obj;
+    }
+    const tmpPath = `${LEDGER_STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(out), 'utf8');
+    fs.renameSync(tmpPath, LEDGER_STORE_PATH);
+  } catch (err: any) {
+    console.warn('[getFirestoreDb] Ledger store save warning:', err?.message || err);
+  }
+}
+
+function schedulePersistLedgerStore(colPath?: string) {
+  if (process.env.TEST_FORCE_MEMORY_DB === '1') return;
+  if (colPath && !PERSISTENT_LEDGER_COLLECTIONS.has(colPath)) return;
+  if (ledgerPersistTimer) clearTimeout(ledgerPersistTimer);
+  ledgerPersistTimer = setTimeout(() => {
+    ledgerPersistTimer = null;
+    flushPersistentLedgerStoreNow();
+  }, 60);
+}
+
+hydratePersistentLedgerStore();
 
 export function cleanUndefined(obj: any): any {
   if (obj === null || obj === undefined || typeof obj !== 'object') {
@@ -76,6 +156,7 @@ try {
   const firebaseConfig = fs.existsSync(configPath)
     ? JSON.parse(fs.readFileSync(configPath, 'utf8'))
     : null;
+  cachedFirebaseClientConfig = firebaseConfig;
 
   // 1. Prefer Firebase Admin SDK whenever Service Account JSON or ADC is configured
   const rawSaJson = String(process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
@@ -218,6 +299,7 @@ export function syncInMemoryFirestoreDoc(
   } else {
     col.set(cleanId, { ...cleanData });
   }
+  schedulePersistLedgerStore(cleanCol);
 }
 
 export function deleteInMemoryFirestoreDoc(colPath: string, docId: string) {
@@ -227,6 +309,217 @@ export function deleteInMemoryFirestoreDoc(colPath: string, docId: string) {
   const col = memoryStore.get(cleanCol);
   if (col) {
     col.delete(cleanId);
+    schedulePersistLedgerStore(cleanCol);
+  }
+}
+
+function getFirebaseRestTargetConfig(): { projectId: string; databaseId: string } | null {
+  try {
+    if (cachedFirebaseClientConfig?.projectId) {
+      return {
+        projectId: String(cachedFirebaseClientConfig.projectId),
+        databaseId: String(cachedFirebaseClientConfig.firestoreDatabaseId || '(default)'),
+      };
+    }
+    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+      cachedFirebaseClientConfig = cfg;
+      if (cfg?.projectId) {
+        return {
+          projectId: String(cfg.projectId),
+          databaseId: String(cfg.firestoreDatabaseId || '(default)'),
+        };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('nullValue' in val) return null;
+  if ('booleanValue' in val) return Boolean(val.booleanValue);
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('stringValue' in val) return String(val.stringValue);
+  if ('timestampValue' in val) return String(val.timestampValue);
+  if ('arrayValue' in val) {
+    const values = Array.isArray(val.arrayValue?.values) ? val.arrayValue.values : [];
+    return values.map(decodeFirestoreRestValue).filter((x: any) => x !== undefined);
+  }
+  if ('mapValue' in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      const dec = decodeFirestoreRestValue(v);
+      if (dec !== undefined) out[k] = dec;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function encodeFirestoreRestValue(val: any): any {
+  if (val === undefined) return undefined;
+  if (val === null) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { nullValue: null };
+    if (Number.isInteger(val)) return { integerValue: String(val) };
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (val instanceof Date) return { timestampValue: val.toISOString() };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map(encodeFirestoreRestValue).filter((v) => v !== undefined) } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      const enc = encodeFirestoreRestValue(v);
+      if (enc !== undefined) fields[k] = enc;
+    }
+    return { mapValue: { fields } };
+  }
+  return undefined;
+}
+
+export async function firestoreRestGetDoc(
+  collectionName: string,
+  docId: string,
+  idToken?: string
+): Promise<Record<string, any> | null> {
+  const token = String(idToken || '').trim();
+  const target = getFirebaseRestTargetConfig();
+  if (!token || !docId || !target) return null;
+  const cleanCol = String(collectionName || '').replace(/^\/+|\/+$/g, '');
+  const cleanId = String(docId || '').trim();
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents/${encodeURIComponent(cleanCol)}/${encodeURIComponent(cleanId)}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return null;
+    const json = (await res.json().catch(() => null)) as any;
+    if (!json || typeof json !== 'object' || !json.fields) return null;
+    const data: Record<string, any> = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      const dec = decodeFirestoreRestValue(v);
+      if (dec !== undefined) data[k] = dec;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function firestoreRestSetDoc(
+  collectionName: string,
+  docId: string,
+  data: Record<string, any>,
+  idToken?: string,
+  merge = true
+): Promise<boolean> {
+  const token = String(idToken || '').trim();
+  const target = getFirebaseRestTargetConfig();
+  if (!token || !docId || !target) return false;
+  const cleanCol = String(collectionName || '').replace(/^\/+|\/+$/g, '');
+  const cleanId = String(docId || '').trim();
+  const encodedFields: Record<string, any> = {};
+  const fieldPaths: string[] = [];
+  for (const [k, v] of Object.entries(cleanUndefined(data) || {})) {
+    const enc = encodeFirestoreRestValue(v);
+    if (enc !== undefined) {
+      encodedFields[k] = enc;
+      fieldPaths.push(k);
+    }
+  }
+  if (fieldPaths.length === 0) return false;
+  const maskQuery = merge
+    ? `?${fieldPaths.map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join('&')}`
+    : '';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents/${encodeURIComponent(cleanCol)}/${encodeURIComponent(cleanId)}${maskQuery}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fields: encodedFields }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function firestoreRestRunQuery(
+  collectionName: string,
+  fieldPath: string,
+  op: 'EQUAL' | 'IN',
+  value: any,
+  idToken?: string,
+  limitCount = 50
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const token = String(idToken || '').trim();
+  const target = getFirebaseRestTargetConfig();
+  if (!token || !collectionName || !fieldPath || !target) return [];
+  const cleanCol = String(collectionName || '').replace(/^\/+|\/+$/g, '');
+  const encodedVal = encodeFirestoreRestValue(value);
+  if (!encodedVal) return [];
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents:runQuery`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: cleanCol }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath },
+              op,
+              value: encodedVal,
+            },
+          },
+          limit: Math.min(100, Math.max(1, limitCount)),
+        },
+      }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return [];
+    const rows = (await res.json().catch(() => null)) as any;
+    if (!Array.isArray(rows)) return [];
+    const out: Array<{ id: string; data: Record<string, any> }> = [];
+    for (const row of rows) {
+      const docObj = row?.document;
+      if (!docObj?.name || !docObj?.fields) continue;
+      const docId = String(docObj.name).split('/').pop() || '';
+      if (!docId) continue;
+      const data: Record<string, any> = {};
+      for (const [k, v] of Object.entries(docObj.fields)) {
+        const dec = decodeFirestoreRestValue(v);
+        if (dec !== undefined) data[k] = dec;
+      }
+      out.push({ id: docId, data });
+    }
+    return out;
+  } catch {
+    return [];
   }
 }
 
@@ -235,7 +528,8 @@ function createDbClient(
   activeRealDb: any,
   activeAuthPromise: Promise<any> | null,
   isAdminSdk = false,
-  canUseClientRealDb: () => boolean = () => realDbAuthenticated
+  canUseClientRealDb: () => boolean = () => realDbAuthenticated,
+  persistStoreChanges = true
 ) {
   const hasRealDbAccess = () => Boolean(activeRealDb && (isAdminSdk || canUseClientRealDb()));
   let txMutex: Promise<void> = Promise.resolve();
@@ -270,6 +564,9 @@ function createDbClient(
     } else if (op.type === 'update') {
       const cleanData = cleanUndefined(op.data);
       col.set(docId, { ...(col.get(docId) || {}), ...cleanData });
+    }
+    if (persistStoreChanges) {
+      schedulePersistLedgerStore(parentColPath);
     }
   };
 
@@ -464,6 +761,7 @@ function createDbClient(
         } else {
           col.set(docId, { ...cleanData });
         }
+        if (persistStoreChanges) schedulePersistLedgerStore(parentColPath);
 
         if (activeAuthPromise) {
           try {
@@ -497,6 +795,7 @@ function createDbClient(
         const col = getStoreCollection(store, parentColPath);
         const current = col.get(docId) || {};
         col.set(docId, { ...current, ...cleanData });
+        if (persistStoreChanges) schedulePersistLedgerStore(parentColPath);
 
         if (activeAuthPromise) {
           try {
@@ -527,6 +826,7 @@ function createDbClient(
 
         const col = getStoreCollection(store, colPath);
         col.set(autoId, { id: autoId, ...cleanData });
+        if (persistStoreChanges) schedulePersistLedgerStore(colPath);
 
         let finalId = autoId;
 
@@ -543,6 +843,7 @@ function createDbClient(
             finalId = docRef.id;
             col.delete(autoId);
             col.set(finalId, { id: finalId, ...cleanData });
+            if (persistStoreChanges) schedulePersistLedgerStore(colPath);
           } catch (err: any) {
             console.warn(`[getFirestoreDb] Real DB add() failed for ${colPath}:`, err?.message || err);
           }
@@ -566,6 +867,7 @@ function createDbClient(
         const parentColPath = pathSegments.slice(0, -1).join('/');
         const col = getStoreCollection(store, parentColPath);
         col.delete(docId);
+        if (persistStoreChanges) schedulePersistLedgerStore(parentColPath);
 
         if (activeAuthPromise) {
           try {
@@ -804,22 +1106,22 @@ let cachedDefaultClient: any = null;
 export function getFirestoreDb() {
   if (process.env.TEST_FORCE_MEMORY_DB === '1') {
     if (!cachedDefaultClient) {
-      cachedDefaultClient = createDbClient(memoryStore, null, null, false);
+      cachedDefaultClient = createDbClient(memoryStore, null, null, false, () => false, false);
     }
     return cachedDefaultClient;
   }
   if (!cachedDefaultClient) {
     if (adminRealDb) {
-      cachedDefaultClient = createDbClient(memoryStore, adminRealDb, null, true);
+      cachedDefaultClient = createDbClient(memoryStore, adminRealDb, null, true, () => realDbAuthenticated, true);
     } else {
-      cachedDefaultClient = createDbClient(memoryStore, realDb, authPromise, false);
+      cachedDefaultClient = createDbClient(memoryStore, realDb, authPromise, false, () => realDbAuthenticated, true);
     }
   }
   return cachedDefaultClient;
 }
 
 export function createIsolatedMemoryDb() {
-  return createDbClient(new Map<string, Map<string, any>>(), null, null, false);
+  return createDbClient(new Map<string, Map<string, any>>(), null, null, false, () => false, false);
 }
 
 export function subscribeCollectionChanges(
