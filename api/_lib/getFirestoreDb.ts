@@ -220,6 +220,16 @@ export function syncInMemoryFirestoreDoc(
   }
 }
 
+export function deleteInMemoryFirestoreDoc(colPath: string, docId: string) {
+  const cleanCol = String(colPath || '').replace(/^\/+|\/+$/g, '');
+  const cleanId = String(docId || '').trim();
+  if (!cleanCol || !cleanId) return;
+  const col = memoryStore.get(cleanCol);
+  if (col) {
+    col.delete(cleanId);
+  }
+}
+
 function createDbClient(
   store: Map<string, Map<string, any>>,
   activeRealDb: any,

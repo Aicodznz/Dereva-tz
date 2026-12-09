@@ -14,6 +14,7 @@ import { processPapoPayWhatsAppCheckout } from "./api/_lib/papopayWhatsAppChecko
 import { processWhatsAppFaceCheckoutFromWeb } from "./api/_lib/whatsappFacePay";
 import {
   listWakalaFaceCustomers,
+  listPortalTransactions,
   getMyBiometricStatus,
   verifyFaceProbeServer,
   verifyPalmProbeServer,
@@ -1832,6 +1833,37 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
+  app.get("/api/wakala/my-transactions", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, transactions: [], error: roleCheck.error || "Unauthorized" });
+      }
+      const rawScope = String(req.query.scope || "wakala").toLowerCase();
+      const scope: "wakala" | "merchant" | "all" =
+        rawScope === "merchant" ? "merchant" : rawScope === "all" && roleCheck.user.role === "admin" ? "all" : "wakala";
+      const wakalaId = req.query.wakalaId ? String(req.query.wakalaId).trim() : undefined;
+      const isAdmin = roleCheck.user.role === "admin";
+      const transactions = await listPortalTransactions(dbAdmin, {
+        scope,
+        wakalaUid: isAdmin && !wakalaId ? undefined : roleCheck.user.uid,
+        wakalaId,
+        limit: Number(req.query.limit || 80),
+      });
+      return res.json({ ok: true, transactions });
+    } catch (err: any) {
+      console.error("[Portal Transactions] Error:", err);
+      return res.status(500).json({ ok: false, transactions: [], error: err?.message || "Imeshindwa kusoma miamala." });
+    }
+  });
+
   app.post("/api/wakala/face-enroll", async (req, res) => {
     try {
       const body = req.body || {};
@@ -1884,7 +1916,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         { callerUid, callerIdToken, isPrivilegedCaller }
       );
       if (!result.ok) {
-        return res.status(400).json(result);
+        return res.status(result.statusCode || 400).json(result);
       }
       return res.json(result);
     } catch (err: any) {
@@ -1946,7 +1978,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         { callerUid, callerIdToken, isPrivilegedCaller }
       );
       if (!result.ok) {
-        return res.status(400).json(result);
+        return res.status(result.statusCode || 400).json(result);
       }
       return res.json(result);
     } catch (err: any) {
@@ -1996,6 +2028,8 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       }
       const result = await recordWakalaFaceTxServer(dbAdmin, {
         ...body,
+        wakalaUid: body.wakalaUid || roleCheck.user.uid,
+        terminalScope: body.terminalScope || (body.type === "merchant_pos" ? "merchant" : "wakala"),
         authenticatedCallerUid: roleCheck.user.uid,
         isPrivilegedWakalaCaller: true,
       });
@@ -2974,7 +3008,11 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if ('error' in authRes) {
         return res.status(authRes.status).json({ ok: false, error: authRes.error });
       }
-      const data = await getPapoPayAdminOverview(dbAdmin);
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+      const data = await getPapoPayAdminOverview(dbAdmin, {
+        callerUid: authRes.admin.uid,
+        callerIdToken,
+      });
       return res.json({ ok: true, ...data });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to load PapoPay admin data" });
@@ -3080,6 +3118,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if ('error' in authRes) {
         return res.status(authRes.status).json({ ok: false, error: authRes.error });
       }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
       const result = await adminManageFaceProfile(dbAdmin, {
         uid: body.uid,
@@ -3088,6 +3127,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         reason: body.reason,
         actorUid: authRes.admin.uid,
         actorEmail: authRes.admin.email,
+        callerIdToken,
       });
       if (!result.ok) {
         return res.status(400).json(result);

@@ -144,9 +144,11 @@ export function PapoPayAdminCenter({
   const [wakalaCommissionInput, setWakalaCommissionInput] = useState('1.2');
   const [wakalaReasonInput, setWakalaReasonInput] = useState('');
 
-  // FacePay Limit / Revoke State
+  // FacePay Limit / Block / Delete State
   const [faceLimitDrafts, setFaceLimitDrafts] = useState<Record<string, string>>({});
   const [faceToRevoke, setFaceToRevoke] = useState<any | null>(null);
+  const [faceModalAction, setFaceModalAction] = useState<'delete_face' | 'revoke_face'>('delete_face');
+  const [faceModalReason, setFaceModalReason] = useState('');
 
   // Payment Link Create Modal & Inline Paid Ref
   const [isCreateLinkOpen, setIsCreateLinkOpen] = useState(false);
@@ -344,8 +346,9 @@ export function PapoPayAdminCenter({
 
   const handleFaceAction = async (
     uid: string,
-    action: 'update_daily_limit' | 'revoke_face',
-    dailyLimit?: number
+    action: 'update_daily_limit' | 'block_face' | 'unblock_face' | 'revoke_face' | 'delete_face',
+    dailyLimit?: number,
+    reason?: string
   ) => {
     setBusyKey(`face-${uid}`);
     try {
@@ -353,7 +356,7 @@ export function PapoPayAdminCenter({
       const resp = await fetch('/api/admin/papopay/face-action', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ uid, action, dailyLimit }),
+        body: JSON.stringify({ uid, action, dailyLimit, reason }),
       });
       const json = await resp.json().catch(() => ({}));
       if (!resp.ok || !json?.ok) {
@@ -362,6 +365,7 @@ export function PapoPayAdminCenter({
       }
       toast.success(json.message || 'FacePay imesasishwa.');
       setFaceToRevoke(null);
+      setFaceModalReason('');
       await fetchOverview(true);
     } catch (err: any) {
       toast.error(err?.message || 'Hitilafu ya mtandao.');
@@ -496,6 +500,8 @@ export function PapoPayAdminCenter({
         String(f.displayName || '').toLowerCase().includes(q) ||
         String(f.phone || '').toLowerCase().includes(q) ||
         String(f.faceEmbeddingId || '').toLowerCase().includes(q) ||
+        String(f.palmEmbeddingId || '').toLowerCase().includes(q) ||
+        String(f.enrolledByWakalaName || '').toLowerCase().includes(q) ||
         String(f.walletId || '').toLowerCase().includes(q)
     );
   }, [data?.faceProfiles, faceSearch]);
@@ -1177,10 +1183,10 @@ export function PapoPayAdminCenter({
           <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
-                Usajili wa Nyuso za FacePay (128-D Biometrics)
+                Usajili wa Nyuso &amp; Viganja (FacePay / PalmPay Biometrics)
               </h4>
               <p className="text-xs text-neutral-500 mt-0.5">
-                Simamia ukomo wa matumizi kwa siku (Daily Limit) au ondoa usajili wa uso kama mteja akipoteza ufikiaji.
+                Simamia ukomo kwa siku, bloku/fungua matumizi ya uso na kiganja, au futa kabisa wasifu wa mteja.
               </p>
             </div>
             <div className="relative w-full sm:w-72">
@@ -1188,7 +1194,7 @@ export function PapoPayAdminCenter({
               <Input
                 value={faceSearch}
                 onChange={(e) => setFaceSearch(e.target.value)}
-                placeholder="Tafuta jina, simu au Embedding ID..."
+                placeholder="Tafuta jina, simu, wakala au ID..."
                 className="pl-9 h-9 rounded-xl text-xs"
               />
             </div>
@@ -1198,18 +1204,19 @@ export function PapoPayAdminCenter({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 bg-neutral-50/70 dark:bg-neutral-800/40">
-                  <th className="py-3 px-4 font-semibold">Mteja</th>
-                  <th className="py-3 px-4 font-semibold">Embedding ID &amp; 128-D</th>
+                  <th className="py-3 px-4 font-semibold">Mteja &amp; Aliyemsajili</th>
+                  <th className="py-3 px-4 font-semibold">Face / Palm ID</th>
                   <th className="py-3 px-4 font-semibold text-right">Salio (TZS)</th>
                   <th className="py-3 px-4 font-semibold">Kikomo kwa Siku (TZS)</th>
-                  <th className="py-3 px-4 font-semibold text-right">Hatua</th>
+                  <th className="py-3 px-4 font-semibold text-right">Hatua (Bloku / Futa)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
                 {filteredFaces.map((f) => {
                   const draftLim = faceLimitDrafts[f.uid] ?? String(f.dailyLimit || 500000);
+                  const isBlocked = Boolean(f.biometricBlocked);
                   return (
-                    <tr key={f.uid} className="hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30">
+                    <tr key={f.uid} className={`hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30 ${isBlocked ? 'bg-red-50/40 dark:bg-red-950/15' : ''}`}>
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
                           <img
@@ -1218,18 +1225,44 @@ export function PapoPayAdminCenter({
                             className="w-9 h-9 rounded-lg object-cover border border-neutral-200 dark:border-neutral-700 bg-neutral-100"
                           />
                           <div>
-                            <div className="font-semibold text-neutral-900 dark:text-white">{f.displayName}</div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-neutral-900 dark:text-white">{f.displayName}</span>
+                              {isBlocked && (
+                                <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold uppercase tracking-wide">
+                                  IMEBLOKWA
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[11px] font-mono text-neutral-500">
                               {f.phone || '-'} · {f.walletId}
                             </div>
+                            {f.enrolledByWakalaName && (
+                              <div className="text-[10px] text-neutral-500 mt-0.5">
+                                Alisajiliwa na: <span className="font-semibold text-neutral-700 dark:text-neutral-300">{f.enrolledByWakalaName}</span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
                       <td className="py-3 px-4 font-mono">
-                        <div className="text-neutral-800 dark:text-neutral-200">{f.faceEmbeddingId}</div>
-                        <div className={`text-[11px] ${f.hasDescriptor ? 'text-emerald-600' : 'text-amber-600'}`}>
-                          {f.hasDescriptor ? `128-D OK (${f.templateCount || 1} angles)` : '128-D Pending Re-scan'}
-                        </div>
+                        {f.hasFaceEnrolled && (
+                          <div>
+                            <div className="text-neutral-800 dark:text-neutral-200">{f.faceEmbeddingId}</div>
+                            <div className={`text-[11px] ${f.hasDescriptor ? 'text-emerald-600' : 'text-amber-600'}`}>
+                              {f.hasDescriptor ? `Face 128-D OK (${f.templateCount || 1} angles)` : 'Face Pending Re-scan'}
+                            </div>
+                          </div>
+                        )}
+                        {f.hasPalmEnrolled && (
+                          <div className="mt-1 text-[11px] text-teal-600 dark:text-teal-400">
+                            PalmPay: {f.palmEmbeddingId || 'Enrolled'} ({f.palmTemplateCount || 1}x)
+                          </div>
+                        )}
+                        {isBlocked && (
+                          <div className="mt-1 text-[10px] text-red-600 dark:text-red-400 font-sans">
+                            {f.biometricBlockedReason || 'Matumizi ya uso/kiganja yamezuiwa'}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums font-bold">
                         {Number(f.walletBalance || 0).toLocaleString()}
@@ -1240,7 +1273,7 @@ export function PapoPayAdminCenter({
                             type="number"
                             value={draftLim}
                             onChange={(e) => setFaceLimitDrafts((prev) => ({ ...prev, [f.uid]: e.target.value }))}
-                            className="h-8 w-32 rounded-lg text-xs font-mono tabular-nums"
+                            className="h-8 w-28 rounded-lg text-xs font-mono tabular-nums"
                           />
                           <Button
                             size="sm"
@@ -1256,15 +1289,43 @@ export function PapoPayAdminCenter({
                         </div>
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={busyKey === `face-${f.uid}`}
-                          onClick={() => setFaceToRevoke(f)}
-                          className="h-8 px-2.5 rounded-lg text-xs text-red-600 border-red-200 hover:bg-red-50 whitespace-nowrap cursor-pointer"
-                        >
-                          Ondoa Uso
-                        </Button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busyKey === `face-${f.uid}`}
+                            onClick={() =>
+                              handleFaceAction(
+                                f.uid,
+                                isBlocked ? 'unblock_face' : 'block_face',
+                                undefined,
+                                isBlocked ? 'Admin amefungua akaunti' : 'Imeblokwa na Admin'
+                              )
+                            }
+                            className={`h-8 px-2.5 rounded-lg text-xs whitespace-nowrap cursor-pointer gap-1 ${
+                              isBlocked
+                                ? 'text-emerald-700 border-emerald-200 hover:bg-emerald-50'
+                                : 'text-amber-700 border-amber-200 hover:bg-amber-50'
+                            }`}
+                          >
+                            {isBlocked ? <Unlock className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+                            <span>{isBlocked ? 'Fungua' : 'Bloku'}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busyKey === `face-${f.uid}`}
+                            onClick={() => {
+                              setFaceModalAction('delete_face');
+                              setFaceModalReason('');
+                              setFaceToRevoke(f);
+                            }}
+                            className="h-8 px-2.5 rounded-lg text-xs text-red-600 border-red-200 hover:bg-red-50 whitespace-nowrap cursor-pointer gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Futa</span>
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -2115,25 +2176,64 @@ export function PapoPayAdminCenter({
       )}
 
       {/* ============================================================ */}
-      {/* MODAL: CONFIRM REVOKE FACE BIOMETRICS                        */}
+      {/* MODAL: CONFIRM DELETE / REVOKE FACE & PALM BIOMETRICS        */}
       {/* ============================================================ */}
       {faceToRevoke && (
         <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 shadow-2xl">
-            <h4 className="text-base font-bold text-red-600">Ondoa Usajili wa FacePay?</h4>
+            <h4 className="text-base font-bold text-red-600">
+              {faceModalAction === 'delete_face'
+                ? 'Futa Kabisa Usajili wa Mteja?'
+                : 'Ondoa Usajili wa Uso & Kiganja Tu?'}
+            </h4>
             <p className="text-xs text-neutral-600 dark:text-neutral-300">
-              Unakaribia kufuta data za uso za <strong>{faceToRevoke.displayName}</strong> ({faceToRevoke.faceEmbeddingId}). Ataweza kujisajili tena upya kwa kamera baadaye.
+              Unachagua hatua kwa <strong>{faceToRevoke.displayName}</strong> ({faceToRevoke.phone || faceToRevoke.faceEmbeddingId}).
             </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setFaceModalAction('delete_face')}
+                className={`p-2.5 rounded-xl border text-left text-xs transition-all cursor-pointer ${
+                  faceModalAction === 'delete_face'
+                    ? 'border-red-500 bg-red-50 text-red-700 font-semibold'
+                    : 'border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                <div>Futa Kabisa</div>
+                <div className="text-[10px] font-normal opacity-80">Ondoa kabisa kwenye orodha ya FacePay/PalmPay</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFaceModalAction('revoke_face')}
+                className={`p-2.5 rounded-xl border text-left text-xs transition-all cursor-pointer ${
+                  faceModalAction === 'revoke_face'
+                    ? 'border-amber-500 bg-amber-50 text-amber-800 font-semibold'
+                    : 'border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                <div>Ondoa Uso Tu</div>
+                <div className="text-[10px] font-normal opacity-80">Futa bayometriki ili aweze kusajili upya</div>
+              </button>
+            </div>
+            <div>
+              <Label className="text-xs text-neutral-500">Sababu (Hiari)</Label>
+              <Input
+                value={faceModalReason}
+                onChange={(e) => setFaceModalReason(e.target.value)}
+                placeholder="Mfano: Usajili wa uso ulifanyika kimakosa"
+                className="mt-1 h-9 rounded-xl text-xs"
+              />
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setFaceToRevoke(null)} className="h-9 rounded-xl text-xs">
                 Ghairi
               </Button>
               <Button
                 disabled={busyKey === `face-${faceToRevoke.uid}`}
-                onClick={() => handleFaceAction(faceToRevoke.uid, 'revoke_face')}
+                onClick={() => handleFaceAction(faceToRevoke.uid, faceModalAction, undefined, faceModalReason.trim() || undefined)}
                 className="h-9 px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
               >
-                Ndio, Ondoa Uso
+                {faceModalAction === 'delete_face' ? 'Ndio, Futa Kabisa' : 'Ndio, Ondoa Uso'}
               </Button>
             </div>
           </div>

@@ -6,7 +6,7 @@ import {
   VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, 
   Clock, Coins, Plus, Trash2, ArrowRight, User, LogOut, 
-  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown
+  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
@@ -23,6 +23,8 @@ import {
   subscribeEnrolledFaceCustomers,
   identifyCustomerFromCamera,
   identifyCustomerByPalm,
+  loadPortalTransactions,
+  PortalTransactionDTO,
   recordWakalaFaceTransaction,
   RegisteredFaceCustomer,
   BiometricEnrollmentMeta
@@ -82,29 +84,37 @@ interface SimulatedCustomer {
   biometricProfile?: BiometricEnrollmentMeta;
   avatar: string;
   isRegistered: boolean;
+  enrolledAt?: string;
+  biometricBlocked?: boolean;
+  biometricBlockedReason?: string;
+  enrolledByWakalaUid?: string;
+  enrolledByWakalaName?: string;
+  enrolledAtStationId?: string;
   matchConfidence?: number;
   source?: 'firestore' | 'local' | 'demo';
 }
-
-const POS_CLIENTS_DB: SimulatedCustomer[] = [];
 
 export default function MerchantPOSDashboard() {
   const navigate = useNavigate();
   const { user, profile, loading: authLoading, logout } = useAuth();
 
-  // Derive merchant profile from authenticated user profile (no hardcoded demo identity/sales)
+  // Derive merchant profile from authenticated user profile (UID-scoped, zero cross-user leakage)
   const [merchantProfile, setMerchantProfile] = useState(() => {
     try {
       const saved = localStorage.getItem('papopay_current_merchant');
       if (saved) {
         const parsed = JSON.parse(saved);
-        return {
-          ...parsed,
-          location: formatLocationText(parsed?.location, ''),
-        };
+        if (!parsed?.ownerUid || !user?.uid || parsed.ownerUid === user.uid) {
+          return {
+            ...parsed,
+            ownerUid: parsed?.ownerUid || user?.uid || '',
+            location: formatLocationText(parsed?.location, ''),
+          };
+        }
       }
     } catch {}
     return {
+      ownerUid: user?.uid || '',
       posTerminalId: (profile as any)?.posTerminalId || user?.uid?.slice(0, 12).toUpperCase() || '',
       merchantStoreName: (profile as any)?.merchantStoreName || (profile as any)?.businessName || 'Merchant POS',
       businessName: (profile as any)?.businessName || (profile as any)?.merchantStoreName || 'Merchant POS',
@@ -120,26 +130,47 @@ export default function MerchantPOSDashboard() {
   });
 
   useEffect(() => {
-    if (!profile) return;
-    setMerchantProfile((prev: any) => ({
-      ...prev,
-      posTerminalId: (profile as any)?.posTerminalId || prev.posTerminalId || user?.uid?.slice(0, 12).toUpperCase() || '',
-      merchantStoreName: (profile as any)?.merchantStoreName || (profile as any)?.businessName || prev.merchantStoreName || 'Merchant POS',
-      businessName: (profile as any)?.businessName || (profile as any)?.merchantStoreName || prev.businessName || 'Merchant POS',
-      merchantCategory: ((profile as any)?.merchantCategory || prev.merchantCategory || 'duka') as MerchantCategory,
-      ownerName: (profile as any)?.ownerName || profile?.fullName || profile?.displayName || prev.ownerName || 'Mmiliki',
-      phone: profile?.phoneNumber || profile?.phone || prev.phone || '',
-      location: formatLocationText(
-        (profile as any)?.location,
-        formatLocationText(prev.location, (profile as any)?.address || (profile as any)?.city || '')
-      ),
-      settlementAccount: (profile as any)?.settlementAccount || prev.settlementAccount || '',
-    }));
+    if (!profile && !user) return;
+    setMerchantProfile((prev: any) => {
+      const sameOwner = !prev?.ownerUid || !user?.uid || prev.ownerUid === user.uid;
+      const base = sameOwner ? prev : {};
+      return {
+        ...base,
+        ownerUid: user?.uid || base.ownerUid || '',
+        posTerminalId: (profile as any)?.posTerminalId || base.posTerminalId || user?.uid?.slice(0, 12).toUpperCase() || '',
+        merchantStoreName: (profile as any)?.merchantStoreName || (profile as any)?.businessName || base.merchantStoreName || 'Merchant POS',
+        businessName: (profile as any)?.businessName || (profile as any)?.merchantStoreName || base.businessName || 'Merchant POS',
+        merchantCategory: ((profile as any)?.merchantCategory || base.merchantCategory || 'duka') as MerchantCategory,
+        ownerName: (profile as any)?.ownerName || profile?.fullName || profile?.displayName || base.ownerName || 'Mmiliki',
+        phone: profile?.phoneNumber || profile?.phone || base.phone || '',
+        location: formatLocationText(
+          (profile as any)?.location,
+          formatLocationText(base.location, (profile as any)?.address || (profile as any)?.city || '')
+        ),
+        settlementAccount: (profile as any)?.settlementAccount || base.settlementAccount || '',
+      };
+    });
   }, [profile, user?.uid]);
 
+  const [merchantTab, setMerchantTab] = useState<'pos' | 'customers' | 'transactions'>('pos');
+  const [merchantQueueScope, setMerchantQueueScope] = useState<'mine' | 'all'>('mine');
+  const [merchantCustQuery, setMerchantCustQuery] = useState<string>('');
   const [activeCategory, setActiveCategory] = useState<MerchantCategory>(merchantProfile.merchantCategory || 'duka');
   const [todaySales, setTodaySales] = useState<number>(Number(merchantProfile.todaySales || 0));
   const [todayCustomers, setTodayCustomers] = useState<number>(Number(merchantProfile.todayCustomers || 0));
+
+  const merchantTxCacheKey = `papo_merchant_tx_${user?.uid || 'anon'}`;
+  const [merchantTransactions, setMerchantTransactions] = useState<PortalTransactionDTO[]>(() => {
+    try {
+      const raw = localStorage.getItem(`papo_merchant_tx_${user?.uid || 'anon'}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [isLoadingMerchantTxs, setIsLoadingMerchantTxs] = useState<boolean>(false);
 
   // Cart state
   const [cartItems, setCartItems] = useState<{ id: string; name: string; price: number; qty: number; icon: string }[]>([]);
@@ -280,6 +311,12 @@ export default function MerchantPOSDashboard() {
           biometricProfile: c.biometricProfile,
           avatar: c.photoUrl || c.palmPhotoUrl || '',
           isRegistered: c.isRegistered,
+          enrolledAt: c.enrolledAt,
+          biometricBlocked: Boolean(c.biometricBlocked),
+          biometricBlockedReason: c.biometricBlockedReason,
+          enrolledByWakalaUid: c.enrolledByWakalaUid,
+          enrolledByWakalaName: c.enrolledByWakalaName,
+          enrolledAtStationId: c.enrolledAtStationId,
           source: c.source || 'firestore'
         }));
       setCustomers(liveMapped);
@@ -291,18 +328,59 @@ export default function MerchantPOSDashboard() {
     };
   }, []);
 
-  // Sync to local storage
+  // Sync merchant profile to UID-scoped storage
   useEffect(() => {
     try {
       const updated = {
         ...merchantProfile,
+        ownerUid: user?.uid || merchantProfile.ownerUid || '',
         todaySales,
         todayCustomers,
         merchantCategory: activeCategory
       };
       localStorage.setItem('papopay_current_merchant', JSON.stringify(updated));
     } catch {}
-  }, [todaySales, todayCustomers, activeCategory]);
+  }, [todaySales, todayCustomers, activeCategory, user?.uid]);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    try {
+      localStorage.setItem(merchantTxCacheKey, JSON.stringify(merchantTransactions.slice(0, 120)));
+    } catch {}
+  }, [merchantTransactions, merchantTxCacheKey, user?.uid]);
+
+  const syncMerchantTransactions = async () => {
+    if (!user?.uid) return;
+    setIsLoadingMerchantTxs(true);
+    const serverTxs = await loadPortalTransactions('merchant', merchantProfile.posTerminalId);
+    setIsLoadingMerchantTxs(false);
+    if (serverTxs.length > 0) {
+      setMerchantTransactions((prev) => {
+        const seen = new Set(serverTxs.map((m) => m.txId || m.id));
+        const merged = [...serverTxs, ...prev.filter((p) => !seen.has(p.txId || p.id))].slice(0, 150);
+        const todayStr = new Date().toDateString();
+        const todaysList = merged.filter((t) => new Date(t.createdAt).toDateString() === todayStr);
+        if (todaysList.length > 0) {
+          setTodaySales(todaysList.reduce((acc, cur) => acc + Number(cur.amount || 0), 0));
+          setTodayCustomers(todaysList.length);
+        }
+        return merged;
+      });
+    }
+  };
+
+  useEffect(() => {
+    syncMerchantTransactions();
+  }, [user?.uid, merchantProfile.posTerminalId]);
+
+  const myRegisteredCustomers = customers.filter((c) => {
+    if (c.source === 'demo') return false;
+    const matchesUid = Boolean(user?.uid && c.enrolledByWakalaUid === user.uid);
+    const matchesPos = Boolean(merchantProfile.posTerminalId && c.enrolledAtStationId === merchantProfile.posTerminalId);
+    return matchesUid || matchesPos;
+  });
+
+  const queueCustomers = merchantQueueScope === 'mine' ? myRegisteredCustomers : customers;
 
   const cartTotal = cartItems.reduce((sum, item) => sum + (item.price * item.qty), 0);
 
@@ -417,7 +495,12 @@ export default function MerchantPOSDashboard() {
           });
 
           if (res.status === 'auth_error') {
-            toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+            if (res.reasonCode === 'biometric_blocked') {
+              toast.error(res.message || 'Bayometriki ya mteja huyu imezuiwa na Admin.', { icon: '🚫' });
+              speak('Akaunti ya bayometriki ya mteja huyu imezuiwa na msimamizi.');
+            } else {
+              toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+            }
             setVerificationPhase('idle');
             setIsVerifying(false);
             return;
@@ -496,7 +579,12 @@ export default function MerchantPOSDashboard() {
           });
 
           if (res.status === 'auth_error') {
-            toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+            if (res.reasonCode === 'biometric_blocked') {
+              toast.error(res.message || 'Bayometriki ya mteja huyu imezuiwa na Admin.', { icon: '🚫' });
+              speak('Akaunti ya bayometriki ya mteja huyu imezuiwa na msimamizi.');
+            } else {
+              toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+            }
             setVerificationPhase('idle');
             setIsVerifying(false);
             return;
@@ -545,6 +633,15 @@ export default function MerchantPOSDashboard() {
           };
         }
       } else {
+        if (payer?.biometricBlocked) {
+          toast.error(`Akaunti ya ${payer.name} imezuiwa na Admin.`, {
+            description: payer.biometricBlockedReason || 'Mteja hawezi kufanya malipo kwa sasa.',
+            icon: '🚫'
+          });
+          setVerificationPhase('idle');
+          setIsVerifying(false);
+          return;
+        }
         const isTargetEnrolled =
           biometricMode === 'palm'
             ? payer && payer.hasPalmEnrolled !== false && payer.isRegistered !== false
@@ -594,6 +691,7 @@ export default function MerchantPOSDashboard() {
             commission: 0,
             wakalaId: merchantProfile.posTerminalId,
             wakalaName: merchantProfile.merchantStoreName,
+            terminalScope: 'merchant',
             securityMethod: biometricMode === 'palm' ? 'Merchant POS Palm Pay 1:N' : 'Merchant POS Face ID 1:N',
             faceConfidence: payer!.matchConfidence || 99.0
           });
@@ -613,6 +711,27 @@ export default function MerchantPOSDashboard() {
 
       setTodaySales(prev => prev + cartTotal);
       setTodayCustomers(prev => prev + 1);
+
+      const newPortalTx: PortalTransactionDTO = {
+        id: txId,
+        txId,
+        type: 'merchant_pos',
+        typeLabel: `POS Checkout (${merchantProfile.merchantStoreName})`,
+        amount: cartTotal,
+        commission: 0,
+        customerId: payer!.uid || payer!.id,
+        customerName: payer!.name,
+        customerPhone: payer!.phone,
+        wakalaUid: user?.uid,
+        wakalaId: merchantProfile.posTerminalId,
+        wakalaName: merchantProfile.merchantStoreName,
+        terminalScope: 'merchant',
+        securityMethod: biometricMode === 'palm' ? 'Merchant POS Palm Pay 1:N' : 'Merchant POS Face ID 1:N',
+        faceConfidence: payer!.matchConfidence || 99.0,
+        status: 'completed',
+        createdAt: new Date().toISOString()
+      };
+      setMerchantTransactions(prev => [newPortalTx, ...prev.filter(p => p.txId !== txId)]);
 
       setCustomers(prev => prev.map(c => c.id === payer!.id ? payer! : c));
       setSelectedCustomer(payer);
@@ -693,13 +812,15 @@ export default function MerchantPOSDashboard() {
               {soundEnabled ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4" />}
             </button>
 
-            <Link
-              to="/wakala/dashboard"
-              className="hidden sm:flex px-3 py-2 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-emerald-400 items-center gap-1.5 transition-colors"
-            >
-              <Store className="w-3.5 h-3.5" />
-              <span>Portal ya Wakala</span>
-            </Link>
+            {profile?.role === 'admin' && (
+              <Link
+                to="/wakala/dashboard"
+                className="hidden sm:flex px-3 py-2 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-emerald-400 items-center gap-1.5 transition-colors"
+              >
+                <Store className="w-3.5 h-3.5" />
+                <span>Portal ya Wakala</span>
+              </Link>
+            )}
 
             <button
               type="button"
@@ -814,7 +935,211 @@ export default function MerchantPOSDashboard() {
           </div>
         </div>
 
+        {/* MERCHANT NAVIGATION TABS (SEPARATE FROM WAKALA) */}
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => { setMerchantTab('pos'); triggerHapticTap(); }}
+              className={`px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer ${
+                merchantTab === 'pos'
+                  ? 'bg-cyan-500 text-neutral-950 shadow-lg shadow-cyan-500/25'
+                  : 'bg-white/5 text-neutral-400 hover:text-white'
+              }`}
+            >
+              <ShoppingBag className="w-4 h-4" />
+              <span>1. Kaunta ya Mauzo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => { setMerchantTab('customers'); triggerHapticTap(); }}
+              className={`px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer ${
+                merchantTab === 'customers'
+                  ? 'bg-emerald-500 text-neutral-950 shadow-lg shadow-emerald-500/25'
+                  : 'bg-white/5 text-neutral-400 hover:text-white'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              <span>2. Wateja Niliowasajili ({myRegisteredCustomers.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => { setMerchantTab('transactions'); triggerHapticTap(); }}
+              className={`px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer ${
+                merchantTab === 'transactions'
+                  ? 'bg-amber-500 text-neutral-950 shadow-lg shadow-amber-500/25'
+                  : 'bg-white/5 text-neutral-400 hover:text-white'
+              }`}
+            >
+              <Receipt className="w-4 h-4" />
+              <span>3. Miamala ya Duka ({merchantTransactions.length})</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsEnrollOpen(true)}
+              className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-cyan-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>+ Sajili Uso</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsPalmEnrollOpen(true)}
+              className="px-3 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-xs font-bold text-teal-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Hand className="w-3.5 h-3.5" />
+              <span>+ Sajili Kiganja</span>
+            </button>
+          </div>
+        </div>
+
+        {/* TAB 2: WATEJA WALIOSAJILIWA KWENYE DUKA HILI */}
+        {merchantTab === 'customers' && (
+          <div className="mt-6 bg-[#0a1120] border border-white/10 rounded-3xl p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-white/10">
+              <div>
+                <h2 className="text-base sm:text-lg font-black text-white">Wateja Niliowasajili Duka Hili ({myRegisteredCustomers.length})</h2>
+                <p className="text-xs text-neutral-400">
+                  Wateja waliosajiliwa uso au kiganja kwenye kituo cha POS ({merchantProfile.posTerminalId})
+                </p>
+              </div>
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Tafuta kwa jina au simu..."
+                  value={merchantCustQuery}
+                  onChange={(e) => setMerchantCustQuery(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 bg-black/60 border border-white/10 rounded-xl text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+            </div>
+
+            {myRegisteredCustomers.length === 0 ? (
+              <div className="py-10 text-center rounded-2xl bg-black/30 border border-dashed border-white/10 space-y-2">
+                <p className="text-sm font-bold text-white">Bado hujasajili mteja yeyote kwenye kaunta hii</p>
+                <p className="text-xs text-neutral-400">Bofya &quot;+ Sajili Uso&quot; au &quot;+ Sajili Kiganja&quot; ili kusajili mteja wako wa kwanza.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {myRegisteredCustomers
+                  .filter((c) => {
+                    const q = merchantCustQuery.toLowerCase().trim();
+                    return !q || c.name.toLowerCase().includes(q) || c.phone.includes(q);
+                  })
+                  .map((c) => (
+                    <div
+                      key={c.id}
+                      className={`p-3.5 rounded-2xl bg-black/45 border flex items-center justify-between gap-3 ${
+                        c.biometricBlocked ? 'border-rose-500/40' : 'border-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img src={c.avatar} alt={c.name} className="w-11 h-11 rounded-xl object-cover border border-white/15 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="text-xs font-black text-white truncate">{c.name}</p>
+                            {c.biometricBlocked && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[9px] font-mono font-bold">
+                                IMEBLOKWA
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] font-mono text-neutral-400 truncate">{c.phone}</p>
+                          <div className="flex items-center gap-1 mt-1">
+                            {c.isRegistered && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">Face ✓</span>
+                            )}
+                            {c.hasPalmEnrolled && (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-300 text-[9px] font-mono">Palm ✓</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(c.biometricBlocked)}
+                        onClick={() => {
+                          setScanMode('demo');
+                          setSelectedCustomer(c);
+                          setMerchantTab('pos');
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500 text-cyan-300 hover:text-neutral-950 disabled:opacity-40 text-[11px] font-bold cursor-pointer shrink-0"
+                      >
+                        Lipa Bili
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: MIAMALA YA DUKA (MERCHANT POS TRANSACTIONS) */}
+        {merchantTab === 'transactions' && (
+          <div className="mt-6 bg-[#0a1120] border border-white/10 rounded-3xl p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-white/10">
+              <div>
+                <h2 className="text-base sm:text-lg font-black text-white">Miamala ya Duka ({merchantProfile.merchantStoreName})</h2>
+                <p className="text-xs text-neutral-400">
+                  Mauzo halisi yaliyolipwa kupitia kaunta yako ({merchantProfile.posTerminalId})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={syncMerchantTransactions}
+                className="self-start sm:self-auto px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-cyan-300 flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoadingMerchantTxs ? 'animate-spin' : ''}`} />
+                <span>Onyesha Upya</span>
+              </button>
+            </div>
+
+            {merchantTransactions.length === 0 ? (
+              <div className="py-10 text-center text-xs text-neutral-500 font-mono">
+                Hakuna mauzo yaliyorekodiwa kwenye kaunta hii bado.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {merchantTransactions.map((tx) => (
+                  <div
+                    key={tx.txId || tx.id}
+                    className="p-3.5 rounded-2xl bg-black/45 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-bold text-cyan-300">{tx.txId || tx.id}</span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                          {tx.securityMethod}
+                        </span>
+                      </div>
+                      <p className="text-xs font-bold text-white mt-1">
+                        {tx.customerName} {tx.customerPhone ? `(${tx.customerPhone})` : ''}
+                      </p>
+                      <p className="text-[10px] text-neutral-400 font-mono">
+                        {new Date(tx.createdAt).toLocaleString('sw-TZ')}
+                      </p>
+                    </div>
+                    <div className="text-left sm:text-right">
+                      <p className="text-base font-black font-mono text-cyan-300">
+                        TZS {Number(tx.amount || 0).toLocaleString()}
+                      </p>
+                      <span className="text-[10px] text-emerald-400 font-mono">✓ Imelipwa</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* MAIN POS VIEW: CAMERA SCANNER (LEFT) & BILLING CART (RIGHT) */}
+        {merchantTab === 'pos' && (
         <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* LEFT: CUSTOMER CAMERA SCANNER & SIMULATOR (6 COLS) */}
           <div className="lg:col-span-6 flex flex-col items-center space-y-3">
@@ -1035,7 +1360,7 @@ export default function MerchantPOSDashboard() {
 
             {/* Customer Switcher & Live Switch */}
             <div className="w-full bg-[#0a1120] p-3.5 rounded-2xl border border-white/10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-bold text-neutral-400">
                   Njia ya Kutambua Mteja Kaunta:
                 </span>
@@ -1047,18 +1372,45 @@ export default function MerchantPOSDashboard() {
                       setSelectedCustomer(null);
                       setVerificationPhase('idle');
                     }}
-                    className="px-2.5 py-1 rounded-lg font-bold bg-cyan-500 text-neutral-950"
+                    className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                      scanMode === 'live' ? 'bg-cyan-500 text-neutral-950' : 'text-neutral-300'
+                    }`}
                   >
                     Kamera Halisi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMerchantQueueScope('mine')}
+                    className={`px-2 py-1 rounded-lg font-bold cursor-pointer ${
+                      merchantQueueScope === 'mine' ? 'bg-emerald-500 text-neutral-950' : 'text-neutral-400'
+                    }`}
+                  >
+                    Wangu ({myRegisteredCustomers.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMerchantQueueScope('all')}
+                    className={`px-2 py-1 rounded-lg font-bold cursor-pointer ${
+                      merchantQueueScope === 'all' ? 'bg-purple-500 text-white' : 'text-neutral-400'
+                    }`}
+                  >
+                    Wote ({customers.length})
                   </button>
                 </div>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {customers.slice(0, 8).map((c) => (
+                {queueCustomers.slice(0, 8).map((c) => (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => {
+                      if (c.biometricBlocked) {
+                        toast.error(`Akaunti ya ${c.name} imezuiwa na Admin.`, {
+                          description: c.biometricBlockedReason || 'Hawezi kulipa kwa sasa.',
+                          icon: '🚫'
+                        });
+                        return;
+                      }
                       setScanMode('demo');
                       setSelectedCustomer(c);
                       setVerificationPhase('idle');
@@ -1066,7 +1418,9 @@ export default function MerchantPOSDashboard() {
                       speak(`Mteja aliyechaguliwa: ${c.name.split(' ')[0]}`);
                     }}
                     className={`p-2 rounded-xl border text-left flex items-center gap-2 transition-all ${
-                      selectedCustomer?.id === c.id
+                      c.biometricBlocked
+                        ? 'bg-rose-500/10 border-rose-500/40 text-rose-300 opacity-75 cursor-not-allowed'
+                        : selectedCustomer?.id === c.id
                         ? c.isRegistered
                           ? 'bg-cyan-500/20 border-cyan-400 text-white shadow-xs'
                           : 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-xs'
@@ -1077,7 +1431,7 @@ export default function MerchantPOSDashboard() {
                     <div className="overflow-hidden">
                       <p className="text-[11px] font-bold truncate">{c.name.split(' ')[0]}</p>
                       <p className="text-[9px] font-mono opacity-80">
-                        {c.isRegistered ? '✓ Registered' : '⚠️ Unregistered'}
+                        {c.biometricBlocked ? '🚫 IMEBLOKWA' : c.isRegistered ? '✓ Registered' : '⚠️ Unregistered'}
                       </p>
                     </div>
                   </button>
@@ -1238,6 +1592,7 @@ export default function MerchantPOSDashboard() {
             </div>
           </div>
         </div>
+        )}
       </div>
 
       {/* SETTLEMENT MODAL */}
@@ -1358,6 +1713,9 @@ export default function MerchantPOSDashboard() {
         onClose={() => setIsEnrollOpen(false)}
         initialName=""
         initialPhone=""
+        enrolledByWakalaUid={user?.uid}
+        enrolledByWakalaName={merchantProfile.merchantStoreName || merchantProfile.businessName}
+        enrolledAtStationId={merchantProfile.posTerminalId}
         setAsCurrentDeviceProfile={false}
         onSuccess={(regData) => {
           const c = regData.customer;
@@ -1375,6 +1733,10 @@ export default function MerchantPOSDashboard() {
             palmEmbeddingId: c?.palmEmbeddingId,
             avatar: c?.photoUrl || regData.photoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
             isRegistered: true,
+            enrolledAt: c?.enrolledAt || new Date().toISOString(),
+            enrolledByWakalaUid: c?.enrolledByWakalaUid || user?.uid,
+            enrolledByWakalaName: c?.enrolledByWakalaName || merchantProfile.merchantStoreName,
+            enrolledAtStationId: c?.enrolledAtStationId || merchantProfile.posTerminalId,
             matchConfidence: 99.6,
             source: 'firestore'
           };
@@ -1392,6 +1754,9 @@ export default function MerchantPOSDashboard() {
         onClose={() => setIsPalmEnrollOpen(false)}
         initialName=""
         initialPhone=""
+        enrolledByWakalaUid={user?.uid}
+        enrolledByWakalaName={merchantProfile.merchantStoreName || merchantProfile.businessName}
+        enrolledAtStationId={merchantProfile.posTerminalId}
         setAsCurrentDeviceProfile={false}
         onSuccess={(regData) => {
           const c = regData.customer;
@@ -1412,6 +1777,10 @@ export default function MerchantPOSDashboard() {
             biometricProfile: c?.biometricProfile,
             avatar: c?.palmPhotoUrl || c?.photoUrl || regData.palmPhotoUrl || '',
             isRegistered: true,
+            enrolledAt: c?.enrolledAt || new Date().toISOString(),
+            enrolledByWakalaUid: c?.enrolledByWakalaUid || user?.uid,
+            enrolledByWakalaName: c?.enrolledByWakalaName || merchantProfile.merchantStoreName,
+            enrolledAtStationId: c?.enrolledAtStationId || merchantProfile.posTerminalId,
             matchConfidence: 99.4,
             source: 'firestore'
           };

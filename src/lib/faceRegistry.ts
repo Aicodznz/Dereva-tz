@@ -51,6 +51,12 @@ export interface RegisteredFaceCustomer {
   nidaNumber?: string;
   dailyLimit?: number;
   enrolledAt?: string;
+  biometricBlocked?: boolean;
+  biometricBlockedAt?: string;
+  biometricBlockedReason?: string;
+  enrolledByWakalaUid?: string;
+  enrolledByWakalaName?: string;
+  enrolledAtStationId?: string;
   biometricAssertionToken?: string;
   source?: 'firestore' | 'local' | 'demo';
 }
@@ -68,6 +74,9 @@ export interface SaveFaceCustomerInput {
   nidaNumber?: string;
   pin?: string;
   setAsCurrentDeviceProfile?: boolean;
+  enrolledByWakalaUid?: string;
+  enrolledByWakalaName?: string;
+  enrolledAtStationId?: string;
 }
 
 export interface SavePalmCustomerInput {
@@ -84,6 +93,9 @@ export interface SavePalmCustomerInput {
   nidaNumber?: string;
   pin?: string;
   setAsCurrentDeviceProfile?: boolean;
+  enrolledByWakalaUid?: string;
+  enrolledByWakalaName?: string;
+  enrolledAtStationId?: string;
 }
 
 const LOCAL_FACES_KEY = 'papopay_registered_faces';
@@ -206,6 +218,7 @@ export function readLocalRegisteredCustomers(): RegisteredFaceCustomer[] {
 
   const upsert = (raw: any, fallbackSource: 'local' = 'local') => {
     if (!raw || typeof raw !== 'object') return;
+    if (raw.biometricDeleted === true) return;
     const norm = normalizeTzPhone(raw.normalizedPhone || raw.phone || raw.phoneNumber);
     const key = norm || raw.uid || raw.id;
     if (!key) return;
@@ -237,6 +250,12 @@ export function readLocalRegisteredCustomers(): RegisteredFaceCustomer[] {
       nidaNumber: raw.nidaNumber || prev?.nidaNumber,
       dailyLimit: raw.dailyLimit || raw.faceDailyLimit || prev?.dailyLimit || 500000,
       enrolledAt: raw.enrolledAt || raw.faceRegisteredAt || raw.palmRegisteredAt || prev?.enrolledAt,
+      biometricBlocked: Boolean(raw.biometricBlocked ?? prev?.biometricBlocked),
+      biometricBlockedAt: raw.biometricBlockedAt || prev?.biometricBlockedAt,
+      biometricBlockedReason: raw.biometricBlockedReason || prev?.biometricBlockedReason,
+      enrolledByWakalaUid: raw.enrolledByWakalaUid || prev?.enrolledByWakalaUid,
+      enrolledByWakalaName: raw.enrolledByWakalaName || prev?.enrolledByWakalaName,
+      enrolledAtStationId: raw.enrolledAtStationId || prev?.enrolledAtStationId,
       source: fallbackSource
     };
 
@@ -292,10 +311,13 @@ export async function getMyBiometricStatus(): Promise<{
   }
 }
 
-async function fetchServerFaceCustomers(): Promise<RegisteredFaceCustomer[]> {
+async function fetchServerFaceCustomers(): Promise<{
+  ok: boolean;
+  customers: RegisteredFaceCustomer[];
+}> {
   try {
     const headers = await getBiometricRequestHeaders();
-    if (!headers.Authorization) return [];
+    if (!headers.Authorization) return { ok: false, customers: [] };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
     const res = await fetch('/api/wakala/face-customers', {
@@ -304,15 +326,18 @@ async function fetchServerFaceCustomers(): Promise<RegisteredFaceCustomer[]> {
       cache: 'no-store',
       signal: controller.signal
     }).finally(() => clearTimeout(timer));
-    if (!res.ok) return [];
+    if (!res.ok) return { ok: false, customers: [] };
     const data = await res.json();
-    if (!data?.ok || !Array.isArray(data.customers)) return [];
-    return data.customers.map((c: any) => ({
-      ...scrubPrivateCustomerKeys(c),
-      source: 'firestore' as const
-    }));
+    if (!data?.ok || !Array.isArray(data.customers)) return { ok: false, customers: [] };
+    return {
+      ok: true,
+      customers: data.customers.map((c: any) => ({
+        ...scrubPrivateCustomerKeys(c),
+        source: 'firestore' as const
+      }))
+    };
   } catch {
-    return [];
+    return { ok: false, customers: [] };
   }
 }
 
@@ -355,23 +380,54 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
       biometricProfile: clean.biometricProfile || prev.biometricProfile,
       photoUrl: clean.photoUrl && clean.photoUrl !== DEFAULT_AVATAR ? clean.photoUrl : prev.photoUrl,
       hasPinSet: Boolean(clean.hasPinSet || prev.hasPinSet),
+      biometricBlocked: clean.source === 'firestore' ? Boolean(clean.biometricBlocked) : Boolean(clean.biometricBlocked ?? prev.biometricBlocked),
+      biometricBlockedAt: clean.biometricBlockedAt || prev.biometricBlockedAt,
+      biometricBlockedReason: clean.biometricBlockedReason || prev.biometricBlockedReason,
+      enrolledByWakalaUid: clean.enrolledByWakalaUid || prev.enrolledByWakalaUid,
+      enrolledByWakalaName: clean.enrolledByWakalaName || prev.enrolledByWakalaName,
+      enrolledAtStationId: clean.enrolledAtStationId || prev.enrolledAtStationId,
       source: clean.source === 'firestore' || prev.source === 'firestore' ? 'firestore' : clean.source,
       isRegistered: clean.isRegistered || prev.isRegistered,
       hasAccountButNoFace: !(clean.isRegistered || prev.isRegistered)
     });
   };
 
-  readLocalRegisteredCustomers().forEach(put);
-  cachedCustomersPool.forEach(put);
-
+  let serverRes: { ok: boolean; customers: RegisteredFaceCustomer[] } = { ok: false, customers: [] };
   try {
-    const serverCustomers = await fetchServerFaceCustomers();
-    for (const sc of serverCustomers) {
-      put(sc);
-    }
+    serverRes = await fetchServerFaceCustomers();
   } catch (err) {
     console.warn('[FaceRegistry] Cloud sync warning:', err);
   }
+
+  if (serverRes.ok) {
+    for (const sc of serverRes.customers) {
+      put(sc);
+    }
+    const serverList = Array.from(byKey.values());
+    try {
+      const sanitizedCache = serverList.map((c) => scrubPrivateCustomerKeys(c));
+      localStorage.setItem(LOCAL_FACES_KEY, JSON.stringify(sanitizedCache));
+      localStorage.setItem(LOCAL_REGISTRY_KEY, JSON.stringify(sanitizedCache));
+      const primaryRaw = localStorage.getItem(LOCAL_PRIMARY_FACE_KEY);
+      if (primaryRaw) {
+        const primaryObj = JSON.parse(primaryRaw);
+        const primaryNorm = normalizeTzPhone(primaryObj?.normalizedPhone || primaryObj?.phone || '');
+        const matchingServer = serverList.find(
+          (c) => (primaryNorm && c.normalizedPhone === primaryNorm) || (primaryObj?.uid && c.uid === primaryObj.uid)
+        );
+        if (!matchingServer || (!matchingServer.isRegistered && !matchingServer.hasFaceEnrolled && !matchingServer.hasPalmEnrolled)) {
+          localStorage.removeItem(LOCAL_PRIMARY_FACE_KEY);
+        } else {
+          localStorage.setItem(LOCAL_PRIMARY_FACE_KEY, JSON.stringify(scrubPrivateCustomerKeys(matchingServer)));
+        }
+      }
+    } catch {}
+    cachedCustomersPool = serverList;
+    return serverList;
+  }
+
+  readLocalRegisteredCustomers().forEach(put);
+  cachedCustomersPool.forEach(put);
 
   const resultList = Array.from(byKey.values());
   cachedCustomersPool = resultList;
@@ -453,7 +509,13 @@ function persistSanitizedLocalMeta(finalRecord: RegisteredFaceCustomer, setAsPri
       hasPinSet: Boolean(finalRecord.hasPinSet),
       dailyLimit: finalRecord.dailyLimit || 500000,
       nidaNumber: finalRecord.nidaNumber,
-      enrolledAt: finalRecord.enrolledAt || new Date().toISOString()
+      enrolledAt: finalRecord.enrolledAt || new Date().toISOString(),
+      biometricBlocked: Boolean(finalRecord.biometricBlocked),
+      biometricBlockedAt: finalRecord.biometricBlockedAt,
+      biometricBlockedReason: finalRecord.biometricBlockedReason,
+      enrolledByWakalaUid: finalRecord.enrolledByWakalaUid,
+      enrolledByWakalaName: finalRecord.enrolledByWakalaName,
+      enrolledAtStationId: finalRecord.enrolledAtStationId
     });
 
     const matchExisting = (f: any) =>
@@ -542,6 +604,9 @@ export async function saveEnrolledFaceCustomer(
       nidaNumber: input.nidaNumber,
       pin: input.pin,
       enrolledAt: nowIso,
+      enrolledByWakalaUid: input.enrolledByWakalaUid,
+      enrolledByWakalaName: input.enrolledByWakalaName,
+      enrolledAtStationId: input.enrolledAtStationId,
       ...(waToken ? { waToken } : {})
     })
   });
@@ -630,6 +695,9 @@ export async function saveEnrolledPalmCustomer(
       pin: input.pin,
       palmRegisteredAt: nowIso,
       enrolledAt: nowIso,
+      enrolledByWakalaUid: input.enrolledByWakalaUid,
+      enrolledByWakalaName: input.enrolledByWakalaName,
+      enrolledAtStationId: input.enrolledAtStationId,
       ...(waToken ? { waToken } : {})
     })
   });
@@ -852,7 +920,12 @@ export async function identifyCustomerFromCamera(
       antiSpoof: probe.antiSpoof,
       lowLightEnhanced: probe.lowLightEnhanced,
       livenessPassed: liveExpressionOk,
-      reasonCode: httpStatus === 429 ? 'rate_limited' : 'unauthorized',
+      reasonCode:
+        httpStatus === 429
+          ? 'rate_limited'
+          : json?.reasonCode === 'biometric_blocked'
+          ? 'biometric_blocked'
+          : 'unauthorized',
       message: String(json?.error || json?.reason || 'Tafadhali ingia kwenye akaunti yako kuthibitisha uso.')
     };
   }
@@ -1023,7 +1096,12 @@ export async function identifyCustomerByPalm(
       handedness: probe.handedness,
       quality: probe.quality,
       livenessPassed: livenessOk,
-      reasonCode: res.status === 429 ? 'rate_limited' : 'unauthorized',
+      reasonCode:
+        res.status === 429
+          ? 'rate_limited'
+          : json?.reasonCode === 'biometric_blocked'
+          ? 'biometric_blocked'
+          : 'unauthorized',
       message: String(json?.error || json?.reason || 'Tafadhali ingia kwenye akaunti yako kuthibitisha kiganja.')
     };
   }
@@ -1097,6 +1175,49 @@ export async function identifyCustomerByPalm(
   };
 }
 
+export interface PortalTransactionDTO {
+  id: string;
+  txId: string;
+  type: string;
+  typeLabel: string;
+  amount: number;
+  commission: number;
+  customerId?: string;
+  customerName: string;
+  customerPhone: string;
+  wakalaUid?: string;
+  wakalaId?: string;
+  wakalaName?: string;
+  terminalScope: 'wakala' | 'merchant' | 'customer';
+  securityMethod: string;
+  faceConfidence?: number;
+  extraNote?: string;
+  status: string;
+  createdAt: string;
+}
+
+export async function loadPortalTransactions(
+  scope: 'wakala' | 'merchant' | 'all',
+  stationId?: string
+): Promise<PortalTransactionDTO[]> {
+  try {
+    const headers = await getBiometricRequestHeaders();
+    if (!headers.Authorization) return [];
+    const qs = new URLSearchParams({ scope });
+    if (stationId) qs.set('wakalaId', stationId);
+    const res = await fetch(`/api/wakala/my-transactions?${qs.toString()}`, {
+      method: 'GET',
+      headers,
+      cache: 'no-store'
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    return Array.isArray(data?.transactions) ? data.transactions : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Execute an atomic server-authoritative Wakala / POS / Kiosk transaction.
  * Server verifies Bearer role, Biometric HMAC assertion token, customer balance & scrypt PIN atomically,
@@ -1114,6 +1235,7 @@ export async function recordWakalaFaceTransaction(params: {
   biometricAssertionToken?: string;
   wakalaId: string;
   wakalaName: string;
+  terminalScope?: 'wakala' | 'merchant' | 'customer';
   securityMethod: string;
   faceConfidence?: number;
   extraNote?: string;
@@ -1130,6 +1252,7 @@ export async function recordWakalaFaceTransaction(params: {
     biometricAssertionToken,
     wakalaId,
     wakalaName,
+    terminalScope,
     securityMethod,
     faceConfidence,
     extraNote
@@ -1163,6 +1286,7 @@ export async function recordWakalaFaceTransaction(params: {
       biometricAssertionToken: biometricAssertionToken || customer.biometricAssertionToken,
       wakalaId,
       wakalaName,
+      terminalScope: terminalScope || (type === 'merchant_pos' ? 'merchant' : 'wakala'),
       securityMethod,
       faceConfidence,
       extraNote

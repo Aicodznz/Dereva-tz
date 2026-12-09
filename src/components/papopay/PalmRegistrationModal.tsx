@@ -54,6 +54,9 @@ interface PalmRegistrationModalProps {
   initialName?: string;
   initialPhone?: string;
   uid?: string;
+  enrolledByWakalaUid?: string;
+  enrolledByWakalaName?: string;
+  enrolledAtStationId?: string;
   setAsCurrentDeviceProfile?: boolean;
 }
 
@@ -90,6 +93,9 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   initialName = '',
   initialPhone = '',
   uid,
+  enrolledByWakalaUid,
+  enrolledByWakalaName,
+  enrolledAtStationId,
   setAsCurrentDeviceProfile = true,
 }) => {
   const [step, setStep] = useState<Step>('info_form');
@@ -354,6 +360,9 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
         },
         dailyLimit,
         pin: pin.trim(),
+        enrolledByWakalaUid,
+        enrolledByWakalaName,
+        enrolledAtStationId,
         setAsCurrentDeviceProfile,
       });
 

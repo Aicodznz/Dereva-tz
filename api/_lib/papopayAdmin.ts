@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
-import { cleanUndefined } from './getFirestoreDb.js';
+import { cleanUndefined, deleteInMemoryFirestoreDoc, isFirebaseAdminSdkReady } from './getFirestoreDb.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
 import { deriveCanonicalWalletId } from './walletEngine.js';
 import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
 import { normalizeUsername } from './userAuth.js';
 import {
+  adminPatchOrDeleteFirestoreUserRest,
   clearWakalaFaceMirrorEntry,
+  deleteWakalaFaceMirrorUser,
   listWakalaFaceCustomers,
   normalizeTzPhoneServer,
+  setWakalaFaceMirrorBlocked,
   updateWakalaFaceMirrorLimit,
 } from './wakalaFaceSync.js';
 import { createEnhancedPaymentLink, markEnhancedPaymentLinkPaid } from './whatsappFlows.js';
@@ -71,7 +74,10 @@ async function writeAuditLog(
     .catch(() => {});
 }
 
-export async function getPapoPayAdminOverview(dbAdmin: any) {
+export async function getPapoPayAdminOverview(
+  dbAdmin: any,
+  opts?: { callerUid?: string; callerIdToken?: string }
+) {
   if (!dbAdmin) {
     throw new Error('Database unavailable');
   }
@@ -95,7 +101,7 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
     dbAdmin.collection('payments').limit(150).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('orders').limit(120).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('admin_audit_logs').limit(100).get().catch(() => ({ docs: [] })),
-    listWakalaFaceCustomers(dbAdmin).catch(() => []),
+    listWakalaFaceCustomers(dbAdmin, opts).catch(() => []),
   ]);
 
   const wallets: any[] = [];
@@ -111,12 +117,22 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
       phone: fc.phone || fc.normalizedPhone || '',
       walletBalance: 0,
       faceEmbeddingId: fc.faceEmbeddingId || 'NOT_ENROLLED',
-      hasFaceEnrolled: Boolean(fc.isRegistered),
-      hasDescriptor: Boolean(fc.hasFaceEnrolled),
+      hasFaceEnrolled: Boolean(fc.isRegistered || fc.hasFaceEnrolled),
+      hasPalmEnrolled: Boolean(fc.hasPalmEnrolled),
+      palmEmbeddingId: fc.palmEmbeddingId || null,
+      palmTemplateCount: Number(fc.palmTemplateCount || 0),
+      palmHandedness: fc.palmHandedness || null,
+      hasDescriptor: Boolean(fc.hasFaceEnrolled || Number(fc.faceTemplateCount || 0) > 0),
       templateCount: Number(fc.faceTemplateCount || 0),
       dailyLimit: Number(fc.dailyLimit || settings.facePayDefaultDailyLimit || 500000),
       photoUrl: fc.photoUrl || null,
       enrolledAt: fc.enrolledAt || null,
+      biometricBlocked: Boolean(fc.biometricBlocked),
+      biometricBlockedAt: fc.biometricBlockedAt || null,
+      biometricBlockedReason: fc.biometricBlockedReason || null,
+      enrolledByWakalaUid: fc.enrolledByWakalaUid || null,
+      enrolledByWakalaName: fc.enrolledByWakalaName || null,
+      enrolledAtStationId: fc.enrolledAtStationId || null,
     });
   }
 
@@ -210,20 +226,31 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
       });
     }
 
-    if (hasFaceEnrolled || u.faceEmbeddingId) {
+    if ((hasFaceEnrolled || u.faceEmbeddingId || u.hasPalmEnrolled || u.palmEmbeddingId) && u.biometricDeleted !== true) {
+      const existingEntry = faceMap.get(uid);
       faceMap.set(uid, {
         uid,
         walletId,
         displayName,
         phone,
         walletBalance,
-        faceEmbeddingId: String(u.faceEmbeddingId || `EMB-FS-${uid.slice(0, 6)}`),
-        hasFaceEnrolled,
-        hasDescriptor,
-        templateCount: Array.isArray(u.faceTemplates) ? u.faceTemplates.length : 0,
-        dailyLimit: Number(u.faceDailyLimit || settings.facePayDefaultDailyLimit || 500000),
-        photoUrl: u.facePhotoUrl || u.photoURL || null,
-        enrolledAt: u.faceRegisteredAt || walletRow.createdAt || null,
+        faceEmbeddingId: String(u.faceEmbeddingId || existingEntry?.faceEmbeddingId || `EMB-FS-${uid.slice(0, 6)}`),
+        hasFaceEnrolled: Boolean(hasFaceEnrolled || existingEntry?.hasFaceEnrolled),
+        hasPalmEnrolled: Boolean(u.hasPalmEnrolled || existingEntry?.hasPalmEnrolled),
+        palmEmbeddingId: u.palmEmbeddingId || existingEntry?.palmEmbeddingId || null,
+        palmTemplateCount: Array.isArray(u.palmTemplates) ? u.palmTemplates.length : (existingEntry?.palmTemplateCount || 0),
+        palmHandedness: u.palmHandedness || existingEntry?.palmHandedness || null,
+        hasDescriptor: Boolean(hasDescriptor || existingEntry?.hasDescriptor || u.encryptedFaceBundle),
+        templateCount: Array.isArray(u.faceTemplates) ? u.faceTemplates.length : (existingEntry?.templateCount || 0),
+        dailyLimit: Number(u.faceDailyLimit || existingEntry?.dailyLimit || settings.facePayDefaultDailyLimit || 500000),
+        photoUrl: u.facePhotoUrl || u.palmPhotoUrl || u.photoURL || existingEntry?.photoUrl || null,
+        enrolledAt: u.faceRegisteredAt || u.palmRegisteredAt || existingEntry?.enrolledAt || walletRow.createdAt || null,
+        biometricBlocked: Boolean(u.biometricBlocked ?? existingEntry?.biometricBlocked),
+        biometricBlockedAt: u.biometricBlockedAt || existingEntry?.biometricBlockedAt || null,
+        biometricBlockedReason: u.biometricBlockedReason || existingEntry?.biometricBlockedReason || null,
+        enrolledByWakalaUid: u.enrolledByWakalaUid || existingEntry?.enrolledByWakalaUid || null,
+        enrolledByWakalaName: u.enrolledByWakalaName || existingEntry?.enrolledByWakalaName || null,
+        enrolledAtStationId: u.enrolledAtStationId || existingEntry?.enrolledAtStationId || null,
       });
     }
   }
@@ -238,7 +265,7 @@ export async function getPapoPayAdminOverview(dbAdmin: any) {
   wakalas.sort((a, b) => Number(b.wakalaFloatBalance || 0) - Number(a.wakalaFloatBalance || 0));
 
   const faceProfiles = Array.from(faceMap.values())
-    .filter((f) => f.hasFaceEnrolled)
+    .filter((f) => f.hasFaceEnrolled || f.hasPalmEnrolled)
     .sort((a, b) => toEpochMs(b.enrolledAt) - toEpochMs(a.enrolledAt));
 
   const disbursements = (disbSnap.docs || [])
@@ -887,11 +914,12 @@ export async function adminManageFaceProfile(
   dbAdmin: any,
   params: {
     uid: string;
-    action: 'update_daily_limit' | 'revoke_face';
+    action: 'update_daily_limit' | 'block_face' | 'unblock_face' | 'revoke_face' | 'delete_face';
     dailyLimit?: number;
     reason?: string;
     actorUid: string;
     actorEmail?: string;
+    callerIdToken?: string;
   }
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
   if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
@@ -899,18 +927,23 @@ export async function adminManageFaceProfile(
   if (!uid) return { ok: false, error: 'Chagua wasifu wa uso kwanza.' };
 
   const userRef = dbAdmin.collection('users').doc(uid);
-  const snap = await userRef.get();
+  const snap = await userRef.get().catch(() => null);
   const data = snap?.exists ? snap.data() || {} : {};
   const phoneKey = normalizeTzPhoneServer(data.normalizedPhone || data.phone || data.phoneNumber || uid);
   const nowIso = new Date().toISOString();
+  const cleanReason = String(params.reason || '').trim().slice(0, 180);
 
   if (params.action === 'update_daily_limit') {
     const cleanLimit = Math.round(Number(params.dailyLimit || 0));
     if (!Number.isFinite(cleanLimit) || cleanLimit < 1000 || cleanLimit > 50_000_000) {
       return { ok: false, error: 'Kikomo cha siku lazima kiwe kati ya TZS 1,000 na TZS 50,000,000.' };
     }
+    const patch = { faceDailyLimit: cleanLimit, updatedAt: nowIso };
     if (snap?.exists) {
-      await userRef.set({ faceDailyLimit: cleanLimit, updatedAt: nowIso }, { merge: true });
+      await userRef.set(patch, { merge: true }).catch(() => {});
+    }
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
     }
     updateWakalaFaceMirrorLimit(uid, cleanLimit);
     if (phoneKey) updateWakalaFaceMirrorLimit(phoneKey, cleanLimit);
@@ -921,37 +954,93 @@ export async function adminManageFaceProfile(
       actorEmail: params.actorEmail,
       targetUid: uid,
       amount: cleanLimit,
-      details: { reason: params.reason },
+      details: { reason: cleanReason },
     });
     return { ok: true, message: `Kikomo cha FacePay kwa siku kimewekwa TZS ${cleanLimit.toLocaleString()}.` };
   }
 
-  if (params.action === 'revoke_face') {
-    if (snap?.exists) {
-      await userRef.set(
-        {
-          hasFaceEnrolled: false,
-          faceDescriptor: null,
-          faceTemplates: null,
-          faceEmbeddingId: null,
-          biometricProfile: null,
-          faceRevokedAt: nowIso,
-          updatedAt: nowIso,
-        },
-        { merge: true }
-      );
+  if (params.action === 'block_face' || params.action === 'unblock_face') {
+    const blocked = params.action === 'block_face';
+    const patch = {
+      biometricBlocked: blocked,
+      biometricBlockedAt: blocked ? nowIso : null,
+      biometricBlockedReason: blocked ? (cleanReason || 'Imeblokwa na Admin') : null,
+      updatedAt: nowIso,
+    };
+    await userRef.set(patch, { merge: true }).catch(() => {});
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
     }
+    setWakalaFaceMirrorBlocked(uid, blocked, cleanReason);
+    if (phoneKey) setWakalaFaceMirrorBlocked(phoneKey, blocked, cleanReason);
+
+    await writeAuditLog(dbAdmin, {
+      action: blocked ? 'ADMIN_BIOMETRIC_BLOCKED' : 'ADMIN_BIOMETRIC_UNBLOCKED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: { reason: cleanReason || (blocked ? 'Blocked by Admin' : 'Unblocked by Admin') },
+    });
+    return {
+      ok: true,
+      message: blocked
+        ? 'Akaunti ya FacePay/PalmPay imeblokwa kwa usalama. Mteja hawezi kuitumia hadi afunguliwe.'
+        : 'Akaunti ya FacePay/PalmPay imefunguliwa na inaweza kutumika tena.',
+    };
+  }
+
+  if (params.action === 'revoke_face' || params.action === 'delete_face') {
+    const isFullDelete = params.action === 'delete_face';
+    const clearFields = {
+      hasFaceEnrolled: false,
+      faceDescriptor: null,
+      faceTemplates: null,
+      encryptedFaceBundle: null,
+      faceEmbeddingId: null,
+      hasPalmEnrolled: false,
+      palmDescriptor: null,
+      palmTemplates: null,
+      encryptedPalmBundle: null,
+      palmEmbeddingId: null,
+      palmPhotoUrl: null,
+      biometricProfile: null,
+      biometricDeleted: isFullDelete,
+      faceRevokedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (isFullDelete && uid.startsWith('face_')) {
+      // Dedicated biometric-only record (not a core Firebase Auth user doc) -> delete completely
+      await userRef.delete().catch(() => {});
+      deleteInMemoryFirestoreDoc('users', uid);
+      if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+        await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, null, true);
+      }
+    } else {
+      await userRef.set(clearFields, { merge: true }).catch(() => {});
+      if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+        await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, clearFields, false);
+      }
+    }
+
+    deleteWakalaFaceMirrorUser(uid);
+    if (phoneKey) deleteWakalaFaceMirrorUser(phoneKey);
     clearWakalaFaceMirrorEntry(uid);
     if (phoneKey) clearWakalaFaceMirrorEntry(phoneKey);
 
     await writeAuditLog(dbAdmin, {
-      action: 'ADMIN_FACE_BIOMETRIC_REVOKED',
+      action: isFullDelete ? 'ADMIN_BIOMETRIC_DELETED' : 'ADMIN_FACE_BIOMETRIC_REVOKED',
       actorUid: params.actorUid,
       actorEmail: params.actorEmail,
       targetUid: uid,
-      details: { reason: params.reason || 'Revoked by Admin' },
+      details: { reason: cleanReason || (isFullDelete ? 'Deleted by Admin' : 'Revoked by Admin') },
     });
-    return { ok: true, message: 'Usajili wa Uso (FacePay) umeondolewa kwa usalama.' };
+    return {
+      ok: true,
+      message: isFullDelete
+        ? 'Usajili wa uso na kiganja umefutwa kabisa kwenye mfumo.'
+        : 'Usajili wa Uso & Kiganja umeondolewa. Mteja anaweza kusajiliwa upya.',
+    };
   }
 
   return { ok: false, error: 'Hatua ya FacePay haijatambuliwa.' };

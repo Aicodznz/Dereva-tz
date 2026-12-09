@@ -53,6 +53,9 @@ interface FaceRegistrationModalProps {
   initialName?: string;
   initialPhone?: string;
   uid?: string;
+  enrolledByWakalaUid?: string;
+  enrolledByWakalaName?: string;
+  enrolledAtStationId?: string;
   setAsCurrentDeviceProfile?: boolean;
 }
 
@@ -89,6 +92,9 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   initialName = '',
   initialPhone = '',
   uid,
+  enrolledByWakalaUid,
+  enrolledByWakalaName,
+  enrolledAtStationId,
   setAsCurrentDeviceProfile = true
 }) => {
   const [step, setStep] = useState<Step>('info_form');
@@ -308,6 +314,9 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         },
         dailyLimit,
         pin: pin.trim(),
+        enrolledByWakalaUid,
+        enrolledByWakalaName,
+        enrolledAtStationId,
         setAsCurrentDeviceProfile
       });
 

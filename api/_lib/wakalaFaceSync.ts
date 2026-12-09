@@ -40,6 +40,12 @@ export interface WakalaFaceCustomerDTO {
   nidaNumber?: string;
   dailyLimit?: number;
   enrolledAt?: string;
+  biometricBlocked?: boolean;
+  biometricBlockedAt?: string;
+  biometricBlockedReason?: string;
+  enrolledByWakalaUid?: string;
+  enrolledByWakalaName?: string;
+  enrolledAtStationId?: string;
   source: 'firestore';
 }
 
@@ -579,6 +585,12 @@ function extractInternalBiometricRecord(docId: string, data: any): InternalBiome
       : data.palmRegisteredAt
       ? String(data.palmRegisteredAt)
       : undefined,
+    biometricBlocked: Boolean(data.biometricBlocked),
+    biometricBlockedAt: data.biometricBlockedAt ? String(data.biometricBlockedAt) : undefined,
+    biometricBlockedReason: data.biometricBlockedReason ? String(data.biometricBlockedReason) : undefined,
+    enrolledByWakalaUid: data.enrolledByWakalaUid ? String(data.enrolledByWakalaUid) : undefined,
+    enrolledByWakalaName: data.enrolledByWakalaName ? String(data.enrolledByWakalaName) : undefined,
+    enrolledAtStationId: data.enrolledAtStationId ? String(data.enrolledAtStationId) : undefined,
     source: 'firestore',
   };
 
@@ -623,6 +635,12 @@ function mergeDTO(prev: WakalaFaceCustomerDTO | undefined, next: WakalaFaceCusto
     hasPinSet: Boolean(next.hasPinSet || prev.hasPinSet),
     isRegistered: hasFace,
     hasAccountButNoFace: !hasFace,
+    biometricBlocked: Boolean(next.biometricBlocked ?? prev.biometricBlocked),
+    biometricBlockedAt: next.biometricBlockedAt || prev.biometricBlockedAt,
+    biometricBlockedReason: next.biometricBlockedReason || prev.biometricBlockedReason,
+    enrolledByWakalaUid: next.enrolledByWakalaUid || prev.enrolledByWakalaUid,
+    enrolledByWakalaName: next.enrolledByWakalaName || prev.enrolledByWakalaName,
+    enrolledAtStationId: next.enrolledAtStationId || prev.enrolledAtStationId,
   };
 }
 
@@ -673,6 +691,9 @@ async function loadInternalBiometricRecords(
 
   let vaultDirty = false;
   const ingestRawDoc = (docId: string, data: Record<string, any>, requireBio = false) => {
+    if (data?.biometricDeleted === true) {
+      return;
+    }
     const rec = extractInternalBiometricRecord(docId, data);
     if (
       requireBio &&
@@ -897,7 +918,7 @@ export async function verifyFaceProbeServer(
   distance?: number;
   cosineSimilarity?: number;
   secondBestDistance?: number;
-  reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors' | 'needs_reenroll';
+  reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors' | 'needs_reenroll' | 'biometric_blocked';
   biometricAssertionToken?: string;
   reason?: string;
 }> {
@@ -1016,6 +1037,18 @@ export async function verifyFaceProbeServer(
     };
   }
 
+  if (top.rec.dto.biometricBlocked) {
+    return {
+      ok: false,
+      matched: false,
+      statusCode: 403,
+      reasonCode: 'biometric_blocked',
+      reason: top.rec.dto.biometricBlockedReason
+        ? `Akaunti hii ya uso imeblokwa na Admin: ${top.rec.dto.biometricBlockedReason}`
+        : 'Akaunti hii ya uso imeblokwa na Admin. Tafadhali wasiliana na PapoPay Support.',
+    };
+  }
+
   const confidencePct = Math.max(75, Math.min(99.5, Number(((1 - top.bestDist) * 108).toFixed(1))));
   const biometricAssertionToken = issueBiometricAssertionToken({
     customerId: top.rec.dto.id,
@@ -1066,7 +1099,7 @@ export async function verifyPalmProbeServer(
   anatomicalCosine?: number;
   creaseCosine?: number;
   secondBestDistance?: number;
-  reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors' | 'legacy_template' | 'needs_reenroll';
+  reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors' | 'legacy_template' | 'needs_reenroll' | 'biometric_blocked';
   biometricAssertionToken?: string;
   reason?: string;
 }> {
@@ -1241,6 +1274,18 @@ export async function verifyPalmProbeServer(
     };
   }
 
+  if (top.rec.dto.biometricBlocked) {
+    return {
+      ok: false,
+      matched: false,
+      statusCode: 403,
+      reasonCode: 'biometric_blocked',
+      reason: top.rec.dto.biometricBlockedReason
+        ? `Akaunti hii ya kiganja imeblokwa na Admin: ${top.rec.dto.biometricBlockedReason}`
+        : 'Akaunti hii ya kiganja imeblokwa na Admin. Tafadhali wasiliana na PapoPay Support.',
+    };
+  }
+
   const confidencePct = Math.max(80, Math.min(99.6, Number((76 + top.bestCosine * 23.6).toFixed(1))));
   const biometricAssertionToken = issueBiometricAssertionToken({
     customerId: top.rec.dto.id,
@@ -1327,7 +1372,7 @@ export async function upsertWakalaFaceCustomer(
   dbAdmin: any,
   input: any,
   _opts?: { preserveExistingBalance?: boolean; callerUid?: string; callerIdToken?: string; isPrivilegedCaller?: boolean }
-): Promise<{ ok: boolean; customer?: WakalaFaceCustomerDTO; error?: string }> {
+): Promise<{ ok: boolean; statusCode?: number; customer?: WakalaFaceCustomerDTO; error?: string }> {
   ensureBioVaultHydrated();
   if (!input || typeof input !== 'object') {
     return { ok: false, error: 'Taarifa za mteja zinahitajika.' };
@@ -1500,6 +1545,17 @@ export async function upsertWakalaFaceCustomer(
     serverInternalRecords.get(normPhone || docId) ||
     serverInternalRecords.get(docId);
 
+  if (existingData?.biometricBlocked || prevVaultEntry?.dto?.biometricBlocked) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        existingData?.biometricBlockedReason ||
+        prevVaultEntry?.dto?.biometricBlockedReason ||
+        'Akaunti hii imeblokwa na Admin na haiwezi kusajili uso au kiganja upya kwa sasa.',
+    };
+  }
+
   const prevFaceDec = decryptBiometricPayload<{
     faceDescriptor?: number[];
     faceTemplates?: Array<{ label: string; descriptor: number[] }>;
@@ -1551,6 +1607,16 @@ export async function upsertWakalaFaceCustomer(
   const finalHasFaceEnrolled = Boolean(hasFaceEnrolled || prevVaultEntry?.dto?.hasFaceEnrolled || nextFaceDesc || nextFaceTemplates?.length);
   const finalHasPalmEnrolled = Boolean(hasPalmEnrolled || prevVaultEntry?.dto?.hasPalmEnrolled || nextPalmDesc || nextPalmTemplates?.length);
 
+  const enrolledByWakalaUid = String(
+    input.enrolledByWakalaUid || existingData?.enrolledByWakalaUid || prevVaultEntry?.dto?.enrolledByWakalaUid || (_opts?.isPrivilegedCaller ? callerUid : '') || ''
+  ).trim() || undefined;
+  const enrolledByWakalaName = String(
+    input.enrolledByWakalaName || existingData?.enrolledByWakalaName || prevVaultEntry?.dto?.enrolledByWakalaName || ''
+  ).trim() || undefined;
+  const enrolledAtStationId = String(
+    input.enrolledAtStationId || existingData?.enrolledAtStationId || prevVaultEntry?.dto?.enrolledAtStationId || ''
+  ).trim() || undefined;
+
   const firestorePayload: any = cleanUndefined({
     uid: docId,
     fullName: resolvedName,
@@ -1578,6 +1644,10 @@ export async function upsertWakalaFaceCustomer(
     faceRegisteredAt: finalHasFaceEnrolled
       ? existingData?.faceRegisteredAt || prevVaultEntry?.dto?.enrolledAt || nowIso
       : existingData?.faceRegisteredAt,
+    enrolledByWakalaUid,
+    enrolledByWakalaName,
+    enrolledAtStationId,
+    biometricDeleted: false,
     ...pinFields,
     nidaNumber: input.nidaNumber || existingData?.nidaNumber || prevVaultEntry?.dto?.nidaNumber,
     walletBalance: preservedBalance,
@@ -1612,6 +1682,10 @@ export async function upsertWakalaFaceCustomer(
         palmRegisteredAt: finalHasPalmEnrolled ? (existingData?.palmRegisteredAt || String(input.palmRegisteredAt || nowIso)) : undefined,
         faceRegisteredAt: finalHasFaceEnrolled ? (existingData?.faceRegisteredAt || nowIso) : undefined,
         biometricProfile: resolvedBiometricProfile,
+        enrolledByWakalaUid,
+        enrolledByWakalaName,
+        enrolledAtStationId,
+        biometricDeleted: false,
         updatedAt: new Date(),
       }));
     }
@@ -1708,7 +1782,9 @@ export async function recordWakalaFaceTxServer(
     authenticatedCallerUid?: string;
     isPrivilegedWakalaCaller?: boolean;
     wakalaId: string;
+    wakalaUid?: string;
     wakalaName: string;
+    terminalScope?: 'wakala' | 'merchant' | 'customer';
     securityMethod: string;
     faceConfidence?: number;
     extraNote?: string;
@@ -1744,7 +1820,9 @@ export async function recordWakalaFaceTxServer(
     authenticatedCallerUid,
     isPrivilegedWakalaCaller,
     wakalaId,
+    wakalaUid,
     wakalaName,
+    terminalScope,
     securityMethod,
     faceConfidence,
     extraNote,
@@ -1812,6 +1890,17 @@ export async function recordWakalaFaceTxServer(
   // Read user first for PIN & lockout check (updates failed attempt counter atomically)
   const preUserSnap = await dbAdmin.collection('users').doc(resolvedDocId).get().catch(() => null);
   const preUserData = preUserSnap?.exists ? preUserSnap.data() || {} : {};
+  const vaultEntryPre = serverInternalRecords.get(cleanNorm || resolvedDocId) || serverInternalRecords.get(resolvedDocId);
+  if (preUserData.biometricBlocked || vaultEntryPre?.dto?.biometricBlocked) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error:
+        preUserData.biometricBlockedReason ||
+        vaultEntryPre?.dto?.biometricBlockedReason ||
+        'Matumizi ya FacePay/PalmPay kwa mteja huyu yamezuiwa (Blocked) na Admin.',
+    };
+  }
   const customerHasPin = Boolean(preUserData.walletPinHash || preUserData.walletPin || preUserData.pin);
 
   // Enforce PIN strictly on ALL debits, and on biometric deposits whenever required or PIN exists/provided
@@ -1852,6 +1941,16 @@ export async function recordWakalaFaceTxServer(
         return { ok: false as const, statusCode: 404, error: 'Akaunti ya mteja haikupatikana.' };
       }
       const userData = userSnap.data() || {};
+
+      if (userData.biometricBlocked) {
+        return {
+          ok: false as const,
+          statusCode: 403,
+          error: userData.biometricBlockedReason
+            ? `Akaunti ya bayometriki imezuiwa na Admin: ${userData.biometricBlockedReason}`
+            : 'Matumizi ya FacePay/PalmPay kwa mteja huyu yamezuiwa na Admin.',
+        };
+      }
 
       if (userData.walletFrozen || userData.isCardFrozen || userData.status === 'blocked') {
         return {
@@ -1916,6 +2015,9 @@ export async function recordWakalaFaceTxServer(
         { merge: true }
       );
 
+      const resolvedScope = terminalScope || (type === 'merchant_pos' ? 'merchant' : 'wakala');
+      const resolvedWakalaUid = wakalaUid || authenticatedCallerUid || undefined;
+
       tx.set(
         paymentRef,
         cleanUndefined({
@@ -1930,7 +2032,9 @@ export async function recordWakalaFaceTxServer(
           amount: amt,
           commission: commAmt,
           wakalaId,
+          wakalaUid: resolvedWakalaUid,
           wakalaName,
+          terminalScope: resolvedScope,
           securityMethod,
           faceConfidence: faceConfidence ?? tokenCheck.confidencePct ?? null,
           extraNote: extraNote ?? null,
@@ -1946,6 +2050,10 @@ export async function recordWakalaFaceTxServer(
         ledgerRef,
         cleanUndefined({
           ownerUid: resolvedDocId,
+          wakalaUid: resolvedWakalaUid,
+          wakalaId,
+          wakalaName,
+          terminalScope: resolvedScope,
           transactionId: txId,
           refCode: txId,
           type: walletTxType,
@@ -2051,4 +2159,208 @@ export function updateWakalaFaceMirrorLimit(uidOrPhone: string, dailyLimit: numb
     }
   }
   if (updated) persistBioVaultSnapshot();
+}
+
+export function setWakalaFaceMirrorBlocked(
+  uidOrPhone: string,
+  blocked: boolean,
+  reason?: string
+): void {
+  ensureBioVaultHydrated();
+  const cleanId = String(uidOrPhone || '').trim();
+  const cleanNorm = normalizeTzPhoneServer(cleanId);
+  const nowIso = new Date().toISOString();
+  let updated = false;
+  for (const [key, entry] of serverInternalRecords.entries()) {
+    if (
+      key === cleanId ||
+      (cleanNorm && (key === cleanNorm || entry.dto.normalizedPhone === cleanNorm)) ||
+      entry.dto.id === cleanId ||
+      entry.dto.uid === cleanId
+    ) {
+      serverInternalRecords.set(key, {
+        ...entry,
+        dto: {
+          ...entry.dto,
+          biometricBlocked: blocked,
+          biometricBlockedAt: blocked ? nowIso : undefined,
+          biometricBlockedReason: blocked ? reason || 'Imeblokwa na Admin' : undefined,
+        },
+      });
+      updated = true;
+    }
+  }
+  if (updated) persistBioVaultSnapshot();
+}
+
+export function deleteWakalaFaceMirrorUser(uidOrPhone: string): boolean {
+  ensureBioVaultHydrated();
+  const cleanId = String(uidOrPhone || '').trim();
+  const cleanNorm = normalizeTzPhoneServer(cleanId);
+  let removed = false;
+  for (const [key, entry] of serverInternalRecords.entries()) {
+    if (
+      key === cleanId ||
+      (cleanNorm && (key === cleanNorm || entry.dto.normalizedPhone === cleanNorm)) ||
+      entry.dto.id === cleanId ||
+      entry.dto.uid === cleanId
+    ) {
+      serverInternalRecords.delete(key);
+      removed = true;
+    }
+  }
+  if (removed) persistBioVaultSnapshot();
+  return removed;
+}
+
+export async function adminPatchOrDeleteFirestoreUserRest(
+  docId: string,
+  callerIdToken: string | undefined,
+  fieldsObj?: Record<string, any> | null,
+  deleteDoc = false
+): Promise<boolean> {
+  const token = String(callerIdToken || '').trim();
+  const target = getFirebaseRestTarget();
+  if (!token || !docId || !target) return false;
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents/users/${encodeURIComponent(docId)}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    if (deleteDoc) {
+      const res = await fetch(baseUrl, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+      return res.ok;
+    }
+    if (!fieldsObj) return false;
+    const fieldPaths: string[] = [];
+    const encodedFields: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fieldsObj)) {
+      const enc = encodeFirestoreRestValue(v);
+      if (enc !== undefined) {
+        encodedFields[k] = enc;
+        fieldPaths.push(k);
+      }
+    }
+    if (fieldPaths.length === 0) return false;
+    const query = fieldPaths.map((f) => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join('&');
+    const res = await fetch(`${baseUrl}?${query}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ fields: encodedFields }),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export interface PortalTransactionDTO {
+  id: string;
+  txId: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  type: string;
+  typeLabel: string;
+  amount: number;
+  commission: number;
+  wakalaId: string;
+  wakalaUid?: string;
+  wakalaName: string;
+  terminalScope: 'wakala' | 'merchant' | 'customer';
+  securityMethod: string;
+  faceConfidence?: number;
+  extraNote?: string;
+  status: string;
+  timestamp: string;
+  createdAtMs: number;
+}
+
+export async function listPortalTransactions(
+  dbAdmin: any,
+  opts: {
+    scope: 'wakala' | 'merchant' | 'all';
+    wakalaUid?: string;
+    wakalaId?: string;
+    limit?: number;
+  }
+): Promise<PortalTransactionDTO[]> {
+  if (!dbAdmin) return [];
+  const maxLimit = Math.min(200, Math.max(10, Number(opts.limit || 80)));
+  try {
+    const snap = await dbAdmin.collection('payments').limit(250).get().catch(() => null);
+    if (!snap || snap.empty) return [];
+
+    const rows: PortalTransactionDTO[] = [];
+    for (const d of snap.docs || []) {
+      const p = d.data() || {};
+      const op = String(p.operation || p.type || '');
+      const inferredScope: 'wakala' | 'merchant' | 'customer' =
+        p.terminalScope === 'merchant' || op === 'merchant_pos'
+          ? 'merchant'
+          : p.terminalScope === 'wakala' || ['deposit', 'withdraw', 'airtime', 'bill'].includes(op)
+          ? 'wakala'
+          : 'customer';
+
+      if (opts.scope !== 'all' && inferredScope !== opts.scope) {
+        continue;
+      }
+
+      // When non-admin caller requests their station ledger, scope to their wakalaUid OR station wakalaId
+      if (opts.wakalaUid || opts.wakalaId) {
+        const matchesUid = opts.wakalaUid && p.wakalaUid && p.wakalaUid === opts.wakalaUid;
+        const matchesStation = opts.wakalaId && p.wakalaId && p.wakalaId === opts.wakalaId;
+        if (opts.wakalaUid && p.wakalaUid && !matchesUid && !matchesStation) {
+          continue;
+        }
+        if (!p.wakalaUid && opts.wakalaId && p.wakalaId && !matchesStation) {
+          continue;
+        }
+      }
+
+      const createdAtMs =
+        typeof p.createdAtMs === 'number'
+          ? p.createdAtMs
+          : typeof p.createdAt?.toMillis === 'function'
+          ? p.createdAt.toMillis()
+          : p.createdAt
+          ? Date.parse(String(p.createdAt)) || 0
+          : 0;
+
+      rows.push({
+        id: String(p.txId || d.id),
+        txId: String(p.txId || d.id),
+        customerId: String(p.customerId || p.uid || ''),
+        customerName: String(p.customerName || 'Mteja wa PapoPay'),
+        customerPhone: String(p.customerPhone || p.normalizedPhone || ''),
+        type: op || 'deposit',
+        typeLabel: String(p.typeLabel || op || 'Muamala'),
+        amount: Number(p.amount || 0),
+        commission: Number(p.commission || 0),
+        wakalaId: String(p.wakalaId || ''),
+        wakalaUid: p.wakalaUid ? String(p.wakalaUid) : undefined,
+        wakalaName: String(p.wakalaName || 'Kituo cha PapoPay'),
+        terminalScope: inferredScope,
+        securityMethod: String(p.securityMethod || 'FacePay'),
+        faceConfidence: typeof p.faceConfidence === 'number' ? p.faceConfidence : undefined,
+        extraNote: p.extraNote ? String(p.extraNote) : undefined,
+        status: String(p.status || 'completed'),
+        timestamp: createdAtMs ? new Date(createdAtMs).toISOString() : new Date().toISOString(),
+        createdAtMs,
+      });
+    }
+
+    rows.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return rows.slice(0, maxLimit);
+  } catch (err) {
+    console.warn('[WakalaFaceSync] listPortalTransactions warning:', err);
+    return [];
+  }
 }
