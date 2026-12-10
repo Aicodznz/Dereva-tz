@@ -107,20 +107,26 @@ export type ExtractPalmResult =
       quality?: PalmQualityMetrics;
     };
 
-const HAND_WASM_ROOT = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm';
-const HAND_MODEL_URL =
+const LOCAL_HAND_WASM_ROOT = '/models/mediapipe/wasm';
+const CDN_HAND_WASM_ROOT = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm';
+const LOCAL_HAND_MODEL_URL = '/models/mediapipe/hand_landmarker.task';
+const CDN_HAND_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
 let videoLandmarkerPromise: Promise<any> | null = null;
 let imageLandmarkerPromise: Promise<any> | null = null;
 
-async function createHandLandmarker(runningMode: 'VIDEO' | 'IMAGE'): Promise<any> {
-  const vision = await import('@mediapipe/tasks-vision');
-  const fileset = await vision.FilesetResolver.forVisionTasks(HAND_WASM_ROOT);
+async function createHandLandmarkerWithSource(
+  vision: any,
+  wasmRoot: string,
+  modelUrl: string,
+  runningMode: 'VIDEO' | 'IMAGE'
+): Promise<any> {
+  const fileset = await vision.FilesetResolver.forVisionTasks(wasmRoot);
   try {
     return await vision.HandLandmarker.createFromOptions(fileset, {
       baseOptions: {
-        modelAssetPath: HAND_MODEL_URL,
+        modelAssetPath: modelUrl,
         delegate: 'GPU',
       },
       runningMode,
@@ -132,7 +138,7 @@ async function createHandLandmarker(runningMode: 'VIDEO' | 'IMAGE'): Promise<any
   } catch {
     return await vision.HandLandmarker.createFromOptions(fileset, {
       baseOptions: {
-        modelAssetPath: HAND_MODEL_URL,
+        modelAssetPath: modelUrl,
         delegate: 'CPU',
       },
       runningMode,
@@ -142,6 +148,23 @@ async function createHandLandmarker(runningMode: 'VIDEO' | 'IMAGE'): Promise<any
       minTrackingConfidence: 0.58,
     });
   }
+}
+
+async function createHandLandmarker(runningMode: 'VIDEO' | 'IMAGE'): Promise<any> {
+  const vision = await import('@mediapipe/tasks-vision');
+  const sources: Array<[string, string]> = [
+    [LOCAL_HAND_WASM_ROOT, LOCAL_HAND_MODEL_URL],
+    [CDN_HAND_WASM_ROOT, CDN_HAND_MODEL_URL],
+  ];
+  let lastError: any = null;
+  for (const [wasmRoot, modelUrl] of sources) {
+    try {
+      return await createHandLandmarkerWithSource(vision, wasmRoot, modelUrl, runningMode);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('MediaPipe HandLandmarker models could not be loaded.');
 }
 
 export async function ensurePalmModelsLoaded(): Promise<{ videoLandmarker: any; imageLandmarker: any }> {

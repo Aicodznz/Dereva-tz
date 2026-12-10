@@ -1014,7 +1014,18 @@ export default function PapoPayHome() {
   const [withdrawPin, setWithdrawPin] = useState('');
   const [isMobileWithdrawing, setIsMobileWithdrawing] = useState(false);
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
-  const [selectedAgent, setSelectedAgent] = useState('Wakala Mussa Telecomm (Kariakoo Sokoni)');
+  const [selectedAgent, setSelectedAgent] = useState('');
+  const [stationCodeInput, setStationCodeInput] = useState('');
+  const [stationOperationType, setStationOperationType] = useState<'wakala_withdraw' | 'merchant_pay'>('wakala_withdraw');
+  const [stationPinInput, setStationPinInput] = useState('');
+  const [pendingPinAction, setPendingPinAction] = useState<{
+    title: string;
+    subtitle: string;
+    actionLabel: string;
+    onConfirm: (pin: string) => Promise<void>;
+  } | null>(null);
+  const [pendingPinInput, setPendingPinInput] = useState('');
+  const [pendingPinBusy, setPendingPinBusy] = useState(false);
 
   // Transfer & P2P State ("Send Money to PapoPay User")
   const [transferRecipient, setTransferRecipient] = useState('');
@@ -1077,30 +1088,57 @@ export default function PapoPayHome() {
   const [isBuyingVocha, setIsBuyingVocha] = useState(false);
   const [lastVochaMsg, setLastVochaMsg] = useState<string | null>(null);
 
-  // Virtual Card State
+  // Virtual Card State (hydrated per user from /api/wallet/virtual-card)
+  const [virtualCard, setVirtualCard] = useState<{
+    last4: string;
+    maskedPan: string;
+    expiry: string;
+    cvv: string;
+    cardHolder: string;
+    isFrozen: boolean;
+    dailyLimit: number;
+    status: string;
+  } | null>(null);
+  const [virtualCardBusy, setVirtualCardBusy] = useState(false);
   const [isCardFrozen, setIsCardFrozen] = useState(false);
   const [showCardCvv, setShowCardCvv] = useState(false);
   const [cardDailyLimit, setCardDailyLimit] = useState(500000);
 
-  // Student Smart Cards State (user-owned cards only; no hardcoded demo cards)
-  const [studentCards, setStudentCards] = useState<StudentCard[]>(() => {
+  // Student Smart Cards State (server-persisted via /api/wallet/student-cards)
+  const [studentCards, setStudentCards] = useState<StudentCard[]>([]);
+  const [newStudentName, setNewStudentName] = useState('');
+  const [newStudentSchool, setNewStudentSchool] = useState('');
+  const [newStudentLimit, setNewStudentLimit] = useState('2000');
+  const [isSavingStudentCard, setIsSavingStudentCard] = useState(false);
+  const [toppingUpCardId, setToppingUpCardId] = useState<string | null>(null);
+
+  const loadVirtualAndStudentCards = React.useCallback(async () => {
+    if (!user?.uid) {
+      setVirtualCard(null);
+      setStudentCards([]);
+      return;
+    }
     try {
-      const saved = localStorage.getItem('papopay_student_cards');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((c: any) => c?.id !== 'std_01' && c?.id !== 'std_02');
-        }
+      const headers = await getAuthHeaders({}, false);
+      if (!headers.Authorization) return;
+      const [vcRes, scRes] = await Promise.all([
+        fetch('/api/wallet/virtual-card', { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('/api/wallet/student-cards', { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+      if (vcRes?.ok && vcRes.card) {
+        setVirtualCard(vcRes.card);
+        setIsCardFrozen(Boolean(vcRes.card.isFrozen));
+        setCardDailyLimit(Number(vcRes.card.dailyLimit || 500000));
+      }
+      if (scRes?.ok && Array.isArray(scRes.cards)) {
+        setStudentCards(scRes.cards);
       }
     } catch {}
-    return [];
-  });
+  }, [user?.uid]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('papopay_student_cards', JSON.stringify(studentCards));
-    } catch {}
-  }, [studentCards]);
+    loadVirtualAndStudentCards();
+  }, [loadVirtualAndStudentCards]);
 
   // Transactions State (live Firestore & server ledger only; no fake hardcoded demo history)
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
@@ -1386,39 +1424,117 @@ export default function PapoPayHome() {
     }
   };
 
-  // Restaurant NFC Table Tap Handler
-  const handleNfcRestaurantPay = (restaurantName: string, tableNumber: string, itemsDesc: string, amount: number) => {
+  const mapServerTxToItem = (t: any, fallbackTitle: string): TransactionItem => {
+    const dt = t?.createdAtMs ? new Date(Number(t.createdAtMs)) : new Date();
+    return {
+      id: String(t?.id || t?.txId || `tx_${Date.now()}`),
+      transactionId: String(t?.transactionId || t?.refCode || t?.id || ''),
+      title: String(t?.title || fallbackTitle),
+      subtitle: String(t?.subtitle || 'PAPOWALLET • COMPLETED'),
+      amount: Number(t?.amount || 0),
+      fee: Number(t?.fee || 0),
+      type: t?.direction === 'credit' ? 'credit' : 'debit',
+      txType: t?.type,
+      typeLabel: t?.typeLabel,
+      category: t?.category || 'transfer',
+      date: 'Leo',
+      time: dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      refCode: `TRX: ${String(t?.refCode || t?.transactionId || t?.id || '')}`,
+      status: 'completed',
+      paymentMethod: t?.paymentMethod || 'PapoPay Wallet',
+      meta: { createdMs: Number(t?.createdAtMs || Date.now()) },
+    };
+  };
+
+  // Restaurant / Transit / Retail NFC Tap Handler (Server-Backed)
+  const handleNfcRestaurantPay = async (
+    restaurantName: string,
+    tableNumber: string,
+    itemsDesc: string,
+    amount: number,
+    nfcCategory: 'restaurant' | 'transport' | 'retail' = 'restaurant',
+    pinOverride?: string
+  ) => {
+    if (!user?.uid && !waToken) {
+      toast.error('Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza.');
+      return;
+    }
     if (balanceTZS < amount) {
       toast.error(`Salio lako halitoshi (Una TZS ${balanceTZS.toLocaleString()}).`);
       setIsTopUpModalOpen(true);
       return;
     }
+    if (hasPinSet && amount >= 20000 && !pinOverride) {
+      setPendingPinInput('');
+      setPendingPinAction({
+        title: `Thibitisha Malipo ya NFC (${restaurantName})`,
+        subtitle: `Weka PIN yako kuidhinisha malipo ya TZS ${amount.toLocaleString()} (${tableNumber}).`,
+        actionLabel: `Lipa TZS ${amount.toLocaleString()}`,
+        onConfirm: async (pin) => {
+          await handleNfcRestaurantPay(restaurantName, tableNumber, itemsDesc, amount, nfcCategory, pin);
+        },
+      });
+      return;
+    }
 
     setIsNfcPayingRestaurant(true);
-    setTimeout(() => {
-      setBalanceTZS(prev => prev - amount);
-      const earnedCoins = Math.floor(amount / 1000) * 8;
-      setCoinsBalance(prev => prev + earnedCoins);
+    try {
+      const headers = await getAuthHeaders();
+      const senderPhone = linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
+      const resp = await fetch('/api/wallet/nfc-pay', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          merchantName: restaurantName,
+          description: `${tableNumber} • ${itemsDesc}`,
+          category: nfcCategory,
+          amount,
+          pin: pinOverride || undefined,
+          phone: senderPhone || undefined,
+          waToken: waToken || undefined,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        if ((json?.code === 'INVALID_PIN' || json?.code === 'PIN_NOT_SET') && !pinOverride) {
+          setPendingPinInput('');
+          setPendingPinAction({
+            title: `Thibitisha Malipo ya NFC (${restaurantName})`,
+            subtitle: `Weka PIN yako kuidhinisha malipo ya TZS ${amount.toLocaleString()}.`,
+            actionLabel: `Lipa TZS ${amount.toLocaleString()}`,
+            onConfirm: async (pin) => {
+              await handleNfcRestaurantPay(restaurantName, tableNumber, itemsDesc, amount, nfcCategory, pin);
+            },
+          });
+          return;
+        }
+        toast.error(json?.error || 'Imeshindikana kukamilisha malipo ya NFC.');
+        return;
+      }
 
-      const newTx: TransactionItem = {
-        id: `tx_${Date.now()}`,
-        title: `Malipo ya Mgahawa (${restaurantName})`,
-        subtitle: `${tableNumber} • ${itemsDesc}`,
-        amount: amount,
-        type: 'debit',
-        category: 'restaurant',
-        date: 'Leo',
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        refCode: `TRX: PAPO-REST-${Math.floor(100000 + Math.random() * 900000)}`,
-        status: 'completed'
-      };
+      if (typeof json.newBalance === 'number') setBalanceTZS(json.newBalance);
+      if (typeof json.newPoints === 'number') setCoinsBalance(json.newPoints);
 
-      setTransactions(prev => [newTx, ...prev]);
-      setIsNfcPayingRestaurant(false);
+      const newTx = mapServerTxToItem(
+        json.txRecord || {
+          id: json.txId,
+          transactionId: json.txId,
+          title: `Malipo ya NFC (${restaurantName})`,
+          subtitle: `${tableNumber} • ${itemsDesc}`,
+          amount,
+          category: nfcCategory,
+        },
+        `Malipo ya NFC (${restaurantName})`
+      );
+      setTransactions((prev) => [newTx, ...prev.filter((p) => p.id !== newTx.id)]);
       setSelectedReceipt(newTx);
       setIsReceiptModalOpen(true);
-      toast.success(`🍽️ Bili ya ${tableNumber} (TZS ${amount.toLocaleString()}) imelipwa kikamilifu! Waiter na jikoni wamepata taarifa.`);
-    }, 1200);
+      toast.success(json.message || `Malipo ya TZS ${amount.toLocaleString()} yamekamilika!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Hitilafu ya mtandao wakati wa kulipa NFC.');
+    } finally {
+      setIsNfcPayingRestaurant(false);
+    }
   };
 
   // Auto-search verified PapoPay recipient by @username, Wallet ID, or Phone
@@ -1539,38 +1655,74 @@ export default function PapoPayHome() {
     return Math.max(minFee, Math.round((withdrawAmtNum * pct) / 100));
   }, [withdrawAmtNum, walletSettings]);
 
-  // Wakala Cash-Out Handler
-  const handleNfcWithdrawCash = (agentName: string, amount: number) => {
+  // Station QR / Station Code + PIN Handler (Wakala Cash-Out or Merchant POS Pay)
+  const handleNfcWithdrawCash = async (stationCodeArg: string, amount: number) => {
+    if (!user?.uid && !waToken) {
+      toast.error('Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza.');
+      return;
+    }
+    const cleanStation = String(stationCodeArg || stationCodeInput || '').trim().toUpperCase();
+    if (cleanStation.length < 3) {
+      toast.error('Weka namba ya kituo (mf. TZ-WAKALA-... au TZ-POS-...).');
+      return;
+    }
+    if (!Number.isFinite(amount) || amount < 500) {
+      toast.error('Kiasi cha chini cha muamala wa kituo ni TZS 500.');
+      return;
+    }
     if (balanceTZS < amount) {
-      toast.error(`Salio lako halitoshi kutoa TZS ${amount.toLocaleString()}.`);
+      toast.error(`Salio lako halitoshi (Una TZS ${balanceTZS.toLocaleString()}).`);
+      return;
+    }
+    if (!/^\d{4,6}$/.test(stationPinInput.trim())) {
+      toast.error('Weka Transaction PIN yako ya tarakimu 4–6 kuthibitisha.');
       return;
     }
 
     setIsNfcWithdrawing(true);
-    setTimeout(() => {
-      setBalanceTZS(prev => prev - amount);
-      const newTx: TransactionItem = {
-        id: `tx_${Date.now()}`,
-        title: `Toa Pesa kwa Wakala (NFC POS)`,
-        subtitle: `${agentName} • Fedha Taslimu Mkononi`,
-        amount: amount,
-        type: 'debit',
-        txType: 'MOBILE_MONEY_WITHDRAWAL',
-        typeLabel: 'Wakala Withdrawal',
-        category: 'withdraw',
-        date: 'Leo',
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        refCode: `TRX: PAPO-WDR-${Math.floor(100000 + Math.random() * 900000)}`,
-        status: 'completed',
-        paymentMethod: 'Wakala Cash-Out',
-      };
+    try {
+      const headers = await getAuthHeaders();
+      const senderPhone = linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
+      const resp = await fetch('/api/wallet/station-pay', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          stationCode: cleanStation,
+          operation: stationOperationType,
+          amount,
+          pin: stationPinInput.trim(),
+          phone: senderPhone || undefined,
+          waToken: waToken || undefined,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Imeshindikana kukamilisha muamala wa kituo.');
+        return;
+      }
 
-      setTransactions(prev => [newTx, ...prev]);
-      setIsNfcWithdrawing(false);
+      if (typeof json.newBalance === 'number') setBalanceTZS(json.newBalance);
+      setStationPinInput('');
+      const newTx = mapServerTxToItem(
+        json.txRecord || {
+          id: json.txId,
+          transactionId: json.txId,
+          title: `${stationOperationType === 'wakala_withdraw' ? 'Toa Pesa kwa Wakala' : 'Lipa Duka'} (${json.stationName || cleanStation})`,
+          subtitle: `${cleanStation} • QR & PIN`,
+          amount,
+          category: stationOperationType === 'wakala_withdraw' ? 'withdraw' : 'merchant',
+        },
+        `Muamala wa Kituo (${cleanStation})`
+      );
+      setTransactions((prev) => [newTx, ...prev.filter((p) => p.id !== newTx.id)]);
       setSelectedReceipt(newTx);
       setIsReceiptModalOpen(true);
-      toast.success(`TZS ${amount.toLocaleString()} zimetolewa kwa ufanisi! Wakala amekukabidhi fedha taslimu.`);
-    }, 1000);
+      toast.success(json.message || `Muamala wa kituo ${cleanStation} umekamilika!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Hitilafu ya mtandao.');
+    } finally {
+      setIsNfcWithdrawing(false);
+    }
   };
 
   // Real Backend Mobile Money Withdrawal Handler (M-Pesa / Tigo Pesa / Airtel Money / HaloPesa)
@@ -1803,9 +1955,50 @@ export default function PapoPayHome() {
     }
   };
 
-  // LUKU Purchase Handler
-  const handleBuyLuku = () => {
-    const amt = Number(lukuAmount);
+  // Unified Server-Backed Bill Payment Helper
+  const submitBillPayment = async (
+    params: {
+      billType: 'luku' | 'dawasa' | 'tv' | 'vocha';
+      provider: string;
+      accountNumber: string;
+      amount: number;
+      pin?: string;
+    },
+    retryFn: (pin: string) => Promise<void>
+  ) => {
+    const headers = await getAuthHeaders();
+    const senderPhone = linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
+    const resp = await fetch('/api/wallet/pay-bill', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        ...params,
+        phone: senderPhone || undefined,
+        waToken: waToken || undefined,
+      }),
+    });
+    const json = await resp.json().catch(() => ({}));
+    if (!resp.ok || !json?.ok) {
+      if ((json?.code === 'INVALID_PIN' || json?.code === 'PIN_NOT_SET') && !params.pin) {
+        setPendingPinInput('');
+        setPendingPinAction({
+          title: `Thibitisha Malipo ya ${params.provider}`,
+          subtitle: `Weka Transaction PIN yako kulipa TZS ${params.amount.toLocaleString()} (${params.accountNumber}).`,
+          actionLabel: `Lipa TZS ${params.amount.toLocaleString()}`,
+          onConfirm: retryFn,
+        });
+        return null;
+      }
+      throw new Error(json?.error || `Imeshindikana kukamilisha malipo ya ${params.provider}.`);
+    }
+    if (typeof json.newBalance === 'number') setBalanceTZS(json.newBalance);
+    if (typeof json.newPoints === 'number') setCoinsBalance(json.newPoints);
+    return json;
+  };
+
+  // LUKU Purchase Handler (Server-Backed)
+  const handleBuyLuku = async (pinOverride?: string) => {
+    const amt = Math.round(Number(lukuAmount));
     if (!lukuMeter.trim() || lukuMeter.trim().length < 6) {
       toast.error('Weka namba sahihi ya mita ya LUKU.');
       return;
@@ -1818,36 +2011,43 @@ export default function PapoPayHome() {
       toast.error('Salio lako halitoshi kununua LUKU.');
       return;
     }
+    if (hasPinSet && !pinOverride) {
+      setPendingPinInput('');
+      setPendingPinAction({
+        title: 'Thibitisha Ununuzi wa LUKU',
+        subtitle: `Weka PIN yako kununua LUKU ya TZS ${amt.toLocaleString()} (Mita ${lukuMeter}).`,
+        actionLabel: `Nunua LUKU TZS ${amt.toLocaleString()}`,
+        onConfirm: async (pin) => {
+          await handleBuyLuku(pin);
+        },
+      });
+      return;
+    }
 
     setIsBuyingLuku(true);
-    setTimeout(() => {
-      setBalanceTZS(prev => prev - amt);
-      const token = `${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
-      setGeneratedLukuToken(token);
+    try {
+      const json = await submitBillPayment(
+        { billType: 'luku', provider: 'LUKU TANESCO', accountNumber: lukuMeter.trim(), amount: amt, pin: pinOverride },
+        async (pin) => {
+          await handleBuyLuku(pin);
+        }
+      );
+      if (!json) return;
+      if (json.lukuToken) setGeneratedLukuToken(json.lukuToken);
       saveBillAccountToMemory('luku', lukuMeter, `⚡ Mita ${lukuMeter.slice(-4)}`);
-
-      const newTx: TransactionItem = {
-        id: `tx_${Date.now()}`,
-        title: `LUKU Umeme (Mita: ${lukuMeter})`,
-        subtitle: `TOKEN: ${token} • Units: ${(amt / 350).toFixed(1)} kWh`,
-        amount: amt,
-        type: 'debit',
-        category: 'bill',
-        date: 'Leo',
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        refCode: `TRX: LUKU-${Math.floor(100000 + Math.random() * 900000)}`,
-        status: 'completed'
-      };
-
-      setTransactions(prev => [newTx, ...prev]);
+      const newTx = mapServerTxToItem(json.txRecord, `LUKU Umeme (Mita: ${lukuMeter})`);
+      setTransactions((prev) => [newTx, ...prev.filter((p) => p.id !== newTx.id)]);
+      toast.success(json.message || '⚡ Token ya LUKU imezalishwa kikamilifu!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Imeshindikana kununua LUKU.');
+    } finally {
       setIsBuyingLuku(false);
-      toast.success('⚡ Token ya LUKU imezalishwa kikamilifu!');
-    }, 900);
+    }
   };
 
-  // DAWASA & King'amuzi (AzamTV / DStv / StarTimes) Handler
-  const handlePayUtilityBill = () => {
-    const amt = Number(utilityAmount);
+  // DAWASA & King'amuzi (AzamTV / DStv / StarTimes) Handler (Server-Backed)
+  const handlePayUtilityBill = async (pinOverride?: string) => {
+    const amt = Math.round(Number(utilityAmount));
     if (!utilityAccount.trim() || utilityAccount.trim().length < 4) {
       toast.error(`Weka namba sahihi ya akaunti ya ${utilityProvider}.`);
       return;
@@ -1860,37 +2060,45 @@ export default function PapoPayHome() {
       toast.error(`Salio lako halitoshi kulipa ${utilityProvider}.`);
       return;
     }
+    if (hasPinSet && !pinOverride) {
+      setPendingPinInput('');
+      setPendingPinAction({
+        title: `Thibitisha Malipo ya ${utilityProvider}`,
+        subtitle: `Weka PIN yako kulipa TZS ${amt.toLocaleString()} (${utilityAccount}).`,
+        actionLabel: `Lipa ${utilityProvider}`,
+        onConfirm: async (pin) => {
+          await handlePayUtilityBill(pin);
+        },
+      });
+      return;
+    }
 
     setIsPayingUtility(true);
-    setTimeout(() => {
-      setBalanceTZS(prev => prev - amt);
+    try {
       const kind = utilityProvider === 'DAWASA' ? 'dawasa' : 'tv';
+      const json = await submitBillPayment(
+        { billType: kind, provider: utilityProvider, accountNumber: utilityAccount.trim(), amount: amt, pin: pinOverride },
+        async (pin) => {
+          await handlePayUtilityBill(pin);
+        }
+      );
+      if (!json) return;
       const emoji = utilityProvider === 'DAWASA' ? '💧' : '📺';
       saveBillAccountToMemory(kind, utilityAccount, `${emoji} ${utilityProvider}`);
-
-      const ref = `TRX: ${utilityProvider.toUpperCase()}-${Math.floor(100000 + Math.random() * 900000)}`;
-      const newTx: TransactionItem = {
-        id: `tx_${Date.now()}`,
-        title: `Bili ya ${utilityProvider} (${utilityAccount})`,
-        subtitle: utilityProvider === 'DAWASA' ? 'Malipo ya Maji Yamethibitishwa' : `Kifurushi cha ${utilityProvider} Kimewashwa`,
-        amount: amt,
-        type: 'debit',
-        category: 'bill',
-        date: 'Leo',
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        refCode: ref,
-        status: 'completed'
-      };
-      setTransactions(prev => [newTx, ...prev]);
+      const newTx = mapServerTxToItem(json.txRecord, `Bili ya ${utilityProvider} (${utilityAccount})`);
+      setTransactions((prev) => [newTx, ...prev.filter((p) => p.id !== newTx.id)]);
       setLastUtilityReceipt(newTx);
+      toast.success(json.message || `✅ Malipo ya ${utilityProvider} yamekamilika!`);
+    } catch (err: any) {
+      toast.error(err?.message || `Imeshindikana kulipa ${utilityProvider}.`);
+    } finally {
       setIsPayingUtility(false);
-      toast.success(`✅ Malipo ya ${utilityProvider} (TZS ${amt.toLocaleString()}) yamekamilika!`);
-    }, 900);
+    }
   };
 
-  // Vocha & Vifurushi Handler (with 5% Cashback to PapoPoints)
-  const handleBuyVochaBundle = () => {
-    const amt = Number(vochaAmount);
+  // Vocha & Vifurushi Handler (Server-Backed with 5% Cashback)
+  const handleBuyVochaBundle = async (pinOverride?: string) => {
+    const amt = Math.round(Number(vochaAmount));
     const digits = vochaPhone.replace(/\D/g, '');
     if (digits.length < 9) {
       toast.error('Weka namba sahihi ya simu (mf. 0754123456).');
@@ -1904,48 +2112,166 @@ export default function PapoPayHome() {
       toast.error('Salio lako halitoshi kununua vocha.');
       return;
     }
+    if (hasPinSet && !pinOverride) {
+      setPendingPinInput('');
+      setPendingPinAction({
+        title: `Thibitisha Vocha ${vochaNetwork}`,
+        subtitle: `Weka PIN yako kununua vocha ya TZS ${amt.toLocaleString()} kwenda ${vochaPhone}.`,
+        actionLabel: `Nunua Vocha`,
+        onConfirm: async (pin) => {
+          await handleBuyVochaBundle(pin);
+        },
+      });
+      return;
+    }
 
     setIsBuyingVocha(true);
-    setTimeout(() => {
-      const cashbackPts = Math.max(25, Math.round(amt * 0.05));
-      setBalanceTZS(prev => prev - amt);
-      setCoinsBalance(prev => prev + cashbackPts);
+    try {
+      const json = await submitBillPayment(
+        { billType: 'vocha', provider: vochaNetwork, accountNumber: vochaPhone.trim(), amount: amt, pin: pinOverride },
+        async (pin) => {
+          await handleBuyVochaBundle(pin);
+        }
+      );
+      if (!json) return;
       saveBillAccountToMemory('vocha', vochaPhone, `📱 ${vochaNetwork}`);
-
-      const ref = `TRX: VOCHA-${Math.floor(100000 + Math.random() * 900000)}`;
-      const newTx: TransactionItem = {
-        id: `tx_${Date.now()}`,
-        title: `Vocha ${vochaNetwork} (${vochaPhone})`,
-        subtitle: `Salio/Kifurushi kimetumwa • +${cashbackPts} PapoPoints (5% Cashback)`,
-        amount: amt,
-        type: 'debit',
-        category: 'bill',
-        date: 'Leo',
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        refCode: ref,
-        status: 'completed'
-      };
-      setTransactions(prev => [newTx, ...prev]);
-      setLastVochaMsg(`Vocha ya ${vochaNetwork} TZS ${amt.toLocaleString()} imetumwa kwenda ${vochaPhone}. Umepata +${cashbackPts} pts!`);
+      const newTx = mapServerTxToItem(json.txRecord, `Vocha ${vochaNetwork} (${vochaPhone})`);
+      setTransactions((prev) => [newTx, ...prev.filter((p) => p.id !== newTx.id)]);
+      const pts = Number(json.pointsEarned || Math.max(25, Math.round(amt * 0.05)));
+      setLastVochaMsg(`Vocha ya ${vochaNetwork} TZS ${amt.toLocaleString()} imetumwa kwenda ${vochaPhone}. Umepata +${pts} pts!`);
+      toast.success(`📱 Vocha ya ${vochaNetwork} imetumwa! (+${pts} pts)`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Imeshindikana kununua vocha.');
+    } finally {
       setIsBuyingVocha(false);
-      toast.success(`📱 Vocha ya ${vochaNetwork} imetumwa! (+${cashbackPts} pts)`);
-    }, 850);
+    }
   };
 
-  // Student Card Balance Top up
-  const handleStudentCardTopUp = (cardId: string, amount: number) => {
+  // Register Student Smart Card on Server
+  const handleCreateStudentCard = async () => {
+    if (!user?.uid) {
+      toast.error('Ingia kwenye akaunti yako kusajili kadi ya mwanafunzi.');
+      return;
+    }
+    if (newStudentName.trim().length < 2 || newStudentSchool.trim().length < 2) {
+      toast.error('Weka jina kamili la mwanafunzi na shule.');
+      return;
+    }
+    setIsSavingStudentCard(true);
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/student-cards', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          studentName: newStudentName.trim(),
+          schoolName: newStudentSchool.trim(),
+          dailyLimit: Math.max(500, Math.round(Number(newStudentLimit || 2000))),
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok || !json.card) {
+        toast.error(json?.error || 'Imeshindikana kusajili kadi ya mwanafunzi.');
+        return;
+      }
+      setStudentCards((prev) => [json.card, ...prev]);
+      setNewStudentName('');
+      setNewStudentSchool('');
+      setNewStudentLimit('2000');
+      setIsRegisterStudentModalOpen(false);
+      toast.success(`Kadi ya ${json.card.studentName} (${json.card.cardNumber}) imesajiliwa!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Hitilafu ya mtandao.');
+    } finally {
+      setIsSavingStudentCard(false);
+    }
+  };
+
+  // Student Card Balance Top up (Server-Backed)
+  const handleStudentCardTopUp = async (cardId: string, amount: number, pinOverride?: string) => {
+    if (!user?.uid) {
+      toast.error('Tafadhali ingia kwenye akaunti yako kwanza.');
+      return;
+    }
     if (balanceTZS < amount) {
       toast.error('Salio lako halitoshi kujaza kadi ya mwanafunzi.');
       return;
     }
-    setBalanceTZS(prev => prev - amount);
-    setStudentCards(prev => prev.map(c => {
-      if (c.id === cardId) {
-        return { ...c, balance: c.balance + amount };
+    if (hasPinSet && !pinOverride) {
+      setPendingPinInput('');
+      setPendingPinAction({
+        title: 'Thibitisha Kujaza Kadi ya Mwanafunzi',
+        subtitle: `Weka PIN yako kuhamisha TZS ${amount.toLocaleString()} kwenye kadi ya mwanafunzi.`,
+        actionLabel: `Weka TZS ${amount.toLocaleString()}`,
+        onConfirm: async (pin) => {
+          await handleStudentCardTopUp(cardId, amount, pin);
+        },
+      });
+      return;
+    }
+
+    setToppingUpCardId(cardId);
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/student-cards/topup', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ cardId, amount, pin: pinOverride || undefined }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Imeshindikana kujaza kadi ya mwanafunzi.');
+        return;
       }
-      return c;
-    }));
-    toast.success(`💳 Kadi ya mwanafunzi imeongezewa TZS ${amount.toLocaleString()}!`);
+      if (typeof json.newBalance === 'number') setBalanceTZS(json.newBalance);
+      setStudentCards((prev) =>
+        prev.map((c) => (c.id === cardId ? { ...c, balance: Number(json.newCardBalance ?? c.balance + amount) } : c))
+      );
+      if (json.txRecord) {
+        const newTx = mapServerTxToItem(json.txRecord, 'Kujaza Kadi ya Mwanafunzi');
+        setTransactions((prev) => [newTx, ...prev.filter((p) => p.id !== newTx.id)]);
+      }
+      toast.success(json.message || `💳 Kadi ya mwanafunzi imeongezewa TZS ${amount.toLocaleString()}!`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Hitilafu ya mtandao.');
+    } finally {
+      setToppingUpCardId(null);
+    }
+  };
+
+  // Virtual Mastercard Controls (Freeze / Regenerate CVV)
+  const handleUpdateVirtualCard = async (patch: { isFrozen?: boolean; regenerateCvv?: boolean }) => {
+    if (!user?.uid) {
+      toast.error('Tafadhali ingia kwenye akaunti yako kudhibiti kadi.');
+      return;
+    }
+    setVirtualCardBusy(true);
+    try {
+      const headers = await getAuthHeaders();
+      const resp = await fetch('/api/wallet/virtual-card', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(patch),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok || !json.card) {
+        toast.error(json?.error || 'Imeshindikana kusasisha kadi.');
+        return;
+      }
+      setVirtualCard(json.card);
+      setIsCardFrozen(Boolean(json.card.isFrozen));
+      setCardDailyLimit(Number(json.card.dailyLimit || 500000));
+      if (typeof patch.isFrozen === 'boolean') {
+        toast.success(patch.isFrozen ? 'Kadi imegandishwa kwa usalama!' : 'Kadi imefunguliwa!');
+      } else if (patch.regenerateCvv) {
+        setShowCardCvv(true);
+        toast.success('CVV mpya imetolewa!');
+      }
+    } catch {
+      toast.error('Hitilafu ya mtandao.');
+    } finally {
+      setVirtualCardBusy(false);
+    }
   };
 
   // User display metadata, role & real Wallet ID (synced across WhatsApp & Web)
@@ -3991,39 +4317,54 @@ export default function PapoPayHome() {
                 ) : (
                   <div className="space-y-4">
                     <div>
-                      <label className="text-xs font-bold uppercase text-neutral-400 block mb-2">
-                        Mawakala wa PapoPay Walio Karibu (Dar es Salaam)
+                      <label className="text-xs font-bold uppercase text-neutral-400 block mb-1.5">
+                        Aina ya Muamala wa Kituo (QR / Code + PIN)
                       </label>
-                      <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                        {[
-                          { name: 'Wakala Mussa Telecomm (Kariakoo Sokoni)', dist: '120m', status: 'Inapatikana' },
-                          { name: 'Papo Agent Mary (Posta Mpya Mnara)', dist: '250m', status: 'Inapatikana' },
-                          { name: 'Kivukoni Ferry Point Wakala', dist: '400m', status: 'Inapatikana' },
-                          { name: 'Mwenge Stendi Papo Hub', dist: '1.2km', status: 'Inapatikana' },
-                          { name: 'Ubungo Simu 2000 Wakala', dist: '2.5km', status: 'Inapatikana' }
-                        ].map((ag) => (
-                          <div
-                            key={ag.name}
-                            onClick={() => setSelectedAgent(ag.name)}
-                            className={`p-3 rounded-2xl border text-xs flex items-center justify-between cursor-pointer transition-all ${
-                              selectedAgent === ag.name
-                                ? 'bg-blue-50 dark:bg-blue-950/40 border-[#3b66f5] font-bold text-neutral-900 dark:text-white'
-                                : 'bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2">
-                              <MapPin className="w-4 h-4 text-emerald-500" />
-                              <span>{ag.name}</span>
-                            </div>
-                            <span className="font-mono text-[11px] text-blue-600">{ag.dist}</span>
-                          </div>
-                        ))}
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setStationOperationType('wakala_withdraw')}
+                          className={`py-2.5 px-3 rounded-xl text-xs font-black border transition-all ${
+                            stationOperationType === 'wakala_withdraw'
+                              ? 'bg-rose-600 text-white border-rose-600'
+                              : 'bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300'
+                          }`}
+                        >
+                          Toa Cash kwa Wakala
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStationOperationType('merchant_pay')}
+                          className={`py-2.5 px-3 rounded-xl text-xs font-black border transition-all ${
+                            stationOperationType === 'merchant_pay'
+                              ? 'bg-[#3b66f5] text-white border-[#3b66f5]'
+                              : 'bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300'
+                          }`}
+                        >
+                          Lipa Duka / POS
+                        </button>
                       </div>
                     </div>
 
                     <div>
                       <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
-                        Kiasi cha Kutoa (TZS)
+                        Namba ya Kituo cha Wakala / Duka (Station Code)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Mfano: TZ-WAKALA-9689-DAR au TZ-POS-..."
+                        value={stationCodeInput || selectedAgent}
+                        onChange={(e) => {
+                          setStationCodeInput(e.target.value.toUpperCase());
+                          setSelectedAgent(e.target.value.toUpperCase());
+                        }}
+                        className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-sm font-mono font-bold uppercase focus:outline-none focus:border-rose-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
+                        Kiasi (TZS)
                       </label>
                       <input
                         type="number"
@@ -4033,22 +4374,41 @@ export default function PapoPayHome() {
                       />
                     </div>
 
+                    <div>
+                      <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
+                        Transaction PIN Yako (Tarakimu 4–6)
+                      </label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="••••"
+                        value={stationPinInput}
+                        onChange={(e) => setStationPinInput(e.target.value.replace(/\D/g, ''))}
+                        className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-base font-mono font-bold tracking-widest focus:outline-none focus:border-rose-500"
+                      />
+                    </div>
+
                     <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
                       <Info className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>Ada ya kutoa kwa wakala wa PapoPay ni 0.2% pekee (Nusu ya makato ya kawaida ya mawakala wa mitandao).</span>
+                      <span>Kila muamala unathibitishwa moja kwa moja kwenye kanzidata ya seva na kituo husika kitapokea taarifa papo hapo.</span>
                     </div>
 
                     <button
                       disabled={isNfcWithdrawing}
-                      onClick={() => handleNfcWithdrawCash(selectedAgent, Number(withdrawAmount || 0))}
+                      onClick={() => handleNfcWithdrawCash(stationCodeInput || selectedAgent, Number(withdrawAmount || 0))}
                       className="w-full py-4 rounded-2xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white font-black text-sm uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer"
                     >
                       {isNfcWithdrawing ? (
                         <RefreshCw className="w-5 h-5 animate-spin" />
                       ) : (
-                        <Radio className="w-5 h-5" />
+                        <ShieldCheck className="w-5 h-5" />
                       )}
-                      <span>Gusisha Simu / Toa TZS {Number(withdrawAmount || 0).toLocaleString()}</span>
+                      <span>
+                        {stationOperationType === 'wakala_withdraw'
+                          ? `Thibitisha & Toa TZS ${Number(withdrawAmount || 0).toLocaleString()}`
+                          : `Thibitisha & Lipa TZS ${Number(withdrawAmount || 0).toLocaleString()}`}
+                      </span>
                     </button>
                   </div>
                 )}
@@ -4258,7 +4618,7 @@ export default function PapoPayHome() {
                     </div>
 
                     <button
-                      onClick={() => handleNfcRestaurantPay('Daladala T 482 DFP', 'Kiti No. 12', 'Kivukoni - Mwenge', 600)}
+                      onClick={() => handleNfcRestaurantPay('Daladala T 482 DFP', 'Kiti No. 12', 'Kivukoni - Mwenge', 600, 'transport')}
                       className="w-full py-4 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-95 transition-all"
                     >
                       <Radio className="w-4 h-4" />
@@ -4292,7 +4652,7 @@ export default function PapoPayHome() {
                     </div>
 
                     <button
-                      onClick={() => handleNfcRestaurantPay('BRT Mwendokasi', 'Turnstile Gate 3', 'Kimara - Kivukoni', 750)}
+                      onClick={() => handleNfcRestaurantPay('BRT Mwendokasi', 'Turnstile Gate 3', 'Kimara - Kivukoni', 750, 'transport')}
                       className="w-full py-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-95 transition-all"
                     >
                       <Radio className="w-4 h-4" />
@@ -4321,7 +4681,7 @@ export default function PapoPayHome() {
                         <div className="flex items-center justify-between pt-2">
                           <span className="text-sm font-mono font-black text-emerald-600">TZS {s.price.toLocaleString()}</span>
                           <button
-                            onClick={() => handleNfcRestaurantPay(s.name, 'Kaunta', s.desc, s.price)}
+                            onClick={() => handleNfcRestaurantPay(s.name, 'Kaunta', s.desc, s.price, 'retail')}
                             className="px-3 py-1.5 rounded-xl bg-[#3b66f5] text-white text-xs font-bold"
                           >
                             Lipa kwa NFC
@@ -4853,49 +5213,59 @@ export default function PapoPayHome() {
 
                   <div className="space-y-4">
                     <div className="text-xl sm:text-2xl font-mono tracking-widest font-black">
-                      5399 •••• •••• 9104
+                      {virtualCard?.maskedPan || '5399 •••• •••• ••••'}
                     </div>
 
                     <div className="flex items-center justify-between text-xs font-mono">
                       <div>
                         <span className="text-[10px] text-neutral-400 block uppercase">Card Holder</span>
-                        <span className="font-bold">{userDisplayName}</span>
+                        <span className="font-bold">{virtualCard?.cardHolder || userDisplayName}</span>
                       </div>
                       <div>
                         <span className="text-[10px] text-neutral-400 block uppercase">Expires</span>
-                        <span className="font-bold">10/29</span>
+                        <span className="font-bold">{virtualCard?.expiry || '••/••'}</span>
                       </div>
                       <div>
                         <span className="text-[10px] text-neutral-400 block uppercase">CVV</span>
-                        <span className="font-bold">{showCardCvv ? '812' : '•••'}</span>
+                        <span className="font-bold">{showCardCvv ? (virtualCard?.cvv || '•••') : '•••'}</span>
                       </div>
                     </div>
                   </div>
                 </div>
 
                 {/* Card Controls */}
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-2.5">
                   <button
+                    type="button"
                     onClick={() => setShowCardCvv(!showCardCvv)}
-                    className="py-3 px-4 rounded-2xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center justify-center gap-2"
+                    className="py-3 px-3 rounded-2xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center justify-center gap-1.5"
                   >
                     {showCardCvv ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    <span>{showCardCvv ? 'Ficha CVV' : 'Onyesha CVV'}</span>
+                    <span>{showCardCvv ? 'Ficha' : 'CVV'}</span>
                   </button>
 
                   <button
-                    onClick={() => {
-                      setIsCardFrozen(!isCardFrozen);
-                      toast.success(isCardFrozen ? 'Kadi imefunguliwa!' : 'Kadi imegandishwa kwa usalama!');
-                    }}
-                    className={`py-3 px-4 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 ${
+                    type="button"
+                    disabled={virtualCardBusy}
+                    onClick={() => handleUpdateVirtualCard({ regenerateCvv: true })}
+                    className="py-3 px-3 rounded-2xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${virtualCardBusy ? 'animate-spin' : ''}`} />
+                    <span>CVV Mpya</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={virtualCardBusy}
+                    onClick={() => handleUpdateVirtualCard({ isFrozen: !isCardFrozen })}
+                    className={`py-3 px-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 ${
                       isCardFrozen
                         ? 'bg-rose-600 text-white'
                         : 'bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-neutral-800 dark:text-neutral-200'
                     }`}
                   >
                     <Lock className="w-4 h-4" />
-                    <span>{isCardFrozen ? 'Fungua Kadi' : 'Gandisha Kadi'}</span>
+                    <span>{isCardFrozen ? 'Fungua' : 'Gandisha'}</span>
                   </button>
                 </div>
               </div>
@@ -4910,43 +5280,62 @@ export default function PapoPayHome() {
                     <p className="text-xs text-neutral-500">Watoto wanasafiri salama kwa TZS 200 bila chenji</p>
                   </div>
                   <button
-                    onClick={() => toast.info('Kipengele cha kuongeza mwanafunzi kimefunguka')}
-                    className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#3b66f5] hover:bg-blue-100 transition-colors"
+                    type="button"
+                    onClick={() => setIsRegisterStudentModalOpen(true)}
+                    className="px-3 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#3b66f5] hover:bg-blue-100 transition-colors flex items-center gap-1.5 text-xs font-black"
                   >
                     <Plus className="w-4 h-4" />
+                    <span>Ongeza</span>
                   </button>
                 </div>
 
                 <div className="space-y-4">
-                  {studentCards.map((card) => (
-                    <div key={card.id} className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <div className={`w-10 h-10 rounded-xl bg-gradient-to-tr ${card.avatarColor} text-white font-black text-sm flex items-center justify-center`}>
-                            {card.studentName.slice(0, 2).toUpperCase()}
-                          </div>
-                          <div>
-                            <h4 className="text-sm font-black text-neutral-900 dark:text-white">{card.studentName}</h4>
-                            <p className="text-[11px] text-neutral-400">{card.schoolName}</p>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <span className="text-xs font-mono font-black text-emerald-600 block">TZS {card.balance.toLocaleString()}</span>
-                          <span className="text-[10px] text-neutral-400 font-mono">{card.cardNumber}</span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center justify-between pt-2 border-t border-neutral-200/60 dark:border-neutral-700 text-xs">
-                        <span className="text-neutral-500">Kikomo kwa siku: TZS {card.dailyLimit}</span>
-                        <button
-                          onClick={() => handleStudentCardTopUp(card.id, 5000)}
-                          className="px-3 py-1 rounded-xl bg-[#3b66f5] text-white text-xs font-bold hover:bg-blue-600 transition-colors"
-                        >
-                          + Weka TZS 5,000
-                        </button>
-                      </div>
+                  {studentCards.length === 0 ? (
+                    <div className="p-6 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-dashed border-neutral-300 dark:border-neutral-700 text-center space-y-2">
+                      <p className="text-xs font-bold text-neutral-600 dark:text-neutral-300">
+                        Bado hujasajili kadi ya mwanafunzi.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setIsRegisterStudentModalOpen(true)}
+                        className="px-4 py-2 rounded-xl bg-[#3b66f5] text-white text-xs font-bold"
+                      >
+                        + Sajili Kadi ya Mwanafunzi
+                      </button>
                     </div>
-                  ))}
+                  ) : (
+                    studentCards.map((card) => (
+                      <div key={card.id} className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-3">
+                            <div className={`w-10 h-10 rounded-xl bg-gradient-to-tr ${card.avatarColor || 'from-blue-600 to-indigo-700'} text-white font-black text-sm flex items-center justify-center`}>
+                              {card.studentName.slice(0, 2).toUpperCase()}
+                            </div>
+                            <div>
+                              <h4 className="text-sm font-black text-neutral-900 dark:text-white">{card.studentName}</h4>
+                              <p className="text-[11px] text-neutral-400">{card.schoolName}</p>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-xs font-mono font-black text-emerald-600 block">TZS {Number(card.balance || 0).toLocaleString()}</span>
+                            <span className="text-[10px] text-neutral-400 font-mono">{card.cardNumber}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-2 border-t border-neutral-200/60 dark:border-neutral-700 text-xs">
+                          <span className="text-neutral-500">Kikomo kwa siku: TZS {Number(card.dailyLimit || 2000).toLocaleString()}</span>
+                          <button
+                            type="button"
+                            disabled={toppingUpCardId === card.id}
+                            onClick={() => handleStudentCardTopUp(card.id, 5000)}
+                            className="px-3 py-1 rounded-xl bg-[#3b66f5] text-white text-xs font-bold hover:bg-blue-600 transition-colors disabled:opacity-50"
+                          >
+                            {toppingUpCardId === card.id ? 'Inaweka...' : '+ Weka TZS 5,000'}
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
 
@@ -5334,7 +5723,7 @@ export default function PapoPayHome() {
                     <button
                       type="button"
                       disabled={isBuyingLuku}
-                      onClick={handleBuyLuku}
+                      onClick={() => handleBuyLuku()}
                       className="w-full py-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-sm uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-all"
                     >
                       {isBuyingLuku ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Zap className="w-5 h-5" />}
@@ -5414,7 +5803,7 @@ export default function PapoPayHome() {
                   <button
                     type="button"
                     disabled={isPayingUtility}
-                    onClick={handlePayUtilityBill}
+                    onClick={() => handlePayUtilityBill()}
                     className="w-full py-4 rounded-2xl bg-cyan-600 hover:bg-cyan-500 text-white font-black text-sm uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-all"
                   >
                     {isPayingUtility ? <RefreshCw className="w-5 h-5 animate-spin" /> : <CheckCircle2 className="w-5 h-5" />}
@@ -5507,7 +5896,7 @@ export default function PapoPayHome() {
                   <button
                     type="button"
                     disabled={isBuyingVocha}
-                    onClick={handleBuyVochaBundle}
+                    onClick={() => handleBuyVochaBundle()}
                     className="w-full py-4 rounded-2xl bg-[#3b66f5] hover:bg-blue-600 text-white font-black text-sm uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-all"
                   >
                     {isBuyingVocha ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Smartphone className="w-5 h-5" />}
@@ -6906,6 +7295,157 @@ export default function PapoPayHome() {
                 >
                   {isSavingSecurity ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
                   <span>Hifadhi Salama</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Register Student Smart Card Modal */}
+      <AnimatePresence>
+        {isRegisterStudentModalOpen && (
+          <div className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-[#111625] rounded-3xl max-w-md w-full p-6 shadow-2xl border border-neutral-200 dark:border-neutral-800 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-black text-neutral-900 dark:text-white">
+                  Sajili Kadi ya Mwanafunzi 🎓
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setIsRegisterStudentModalOpen(false)}
+                  className="p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-400"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-3">
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-neutral-400 block mb-1">
+                    Jina Kamili la Mwanafunzi
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Mfano: Neema Hassan"
+                    value={newStudentName}
+                    onChange={(e) => setNewStudentName(e.target.value)}
+                    className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-neutral-400 block mb-1">
+                    Jina la Shule / Chuo
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Mfano: Jangwani Secondary"
+                    value={newStudentSchool}
+                    onChange={(e) => setNewStudentSchool(e.target.value)}
+                    className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold uppercase text-neutral-400 block mb-1">
+                    Kikomo cha Matumizi kwa Siku (TZS)
+                  </label>
+                  <input
+                    type="number"
+                    value={newStudentLimit}
+                    onChange={(e) => setNewStudentLimit(e.target.value)}
+                    className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold"
+                  />
+                </div>
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsRegisterStudentModalOpen(false)}
+                  className="flex-1 py-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 text-xs font-bold"
+                >
+                  Ghairi
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingStudentCard}
+                  onClick={handleCreateStudentCard}
+                  className="flex-1 py-3 rounded-xl bg-[#3b66f5] hover:bg-blue-600 text-white text-xs font-black uppercase flex items-center justify-center gap-1.5"
+                >
+                  {isSavingStudentCard ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  <span>Sajili Kadi</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Shared Transaction PIN Confirmation Modal for Bills / NFC / Cards */}
+      <AnimatePresence>
+        {pendingPinAction && (
+          <div className="fixed inset-0 z-[230] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-[#111625] rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-neutral-200 dark:border-neutral-800 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#3b66f5] flex items-center justify-center">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <h3 className="text-sm font-black text-neutral-900 dark:text-white">{pendingPinAction.title}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingPinAction(null)}
+                  className="p-1.5 rounded-lg text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-neutral-500">{pendingPinAction.subtitle}</p>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoFocus
+                placeholder="Weka PIN (tarakimu 4–6)"
+                value={pendingPinInput}
+                onChange={(e) => setPendingPinInput(e.target.value.replace(/\D/g, ''))}
+                className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-center text-lg font-mono font-bold tracking-[0.4em]"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingPinAction(null)}
+                  className="flex-1 py-3 rounded-xl bg-neutral-100 dark:bg-neutral-800 text-xs font-bold"
+                >
+                  Ghairi
+                </button>
+                <button
+                  type="button"
+                  disabled={pendingPinBusy || !/^\d{4,6}$/.test(pendingPinInput.trim())}
+                  onClick={async () => {
+                    if (!pendingPinAction) return;
+                    const fn = pendingPinAction.onConfirm;
+                    const pin = pendingPinInput.trim();
+                    setPendingPinBusy(true);
+                    setPendingPinAction(null);
+                    try {
+                      await fn(pin);
+                    } finally {
+                      setPendingPinBusy(false);
+                    }
+                  }}
+                  className="flex-1 py-3 rounded-xl bg-[#3b66f5] hover:bg-blue-600 text-white text-xs font-black uppercase disabled:opacity-50"
+                >
+                  {pendingPinBusy ? 'Inathibitisha...' : pendingPinAction.actionLabel}
                 </button>
               </div>
             </motion.div>

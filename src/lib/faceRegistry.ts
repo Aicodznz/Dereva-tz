@@ -1239,7 +1239,22 @@ export async function recordWakalaFaceTransaction(params: {
   securityMethod: string;
   faceConfidence?: number;
   extraNote?: string;
-}): Promise<{ ok: boolean; txId: string }> {
+  cartItems?: Array<{
+    productId?: string;
+    id?: string;
+    name?: string;
+    qty: number;
+    price?: number;
+  }>;
+}): Promise<{
+  ok: boolean;
+  txId: string;
+  commission?: number;
+  merchantFee?: number;
+  merchantNetCredited?: number;
+  wakalaNewFloat?: number;
+  wakalaNewCommission?: number;
+}> {
   const {
     customer,
     txId,
@@ -1255,7 +1270,8 @@ export async function recordWakalaFaceTransaction(params: {
     terminalScope,
     securityMethod,
     faceConfidence,
-    extraNote
+    extraNote,
+    cartItems,
   } = params;
   const normPhone = customer.normalizedPhone || normalizeTzPhone(customer.phone);
 
@@ -1289,7 +1305,8 @@ export async function recordWakalaFaceTransaction(params: {
       terminalScope: terminalScope || (type === 'merchant_pos' ? 'merchant' : 'wakala'),
       securityMethod,
       faceConfidence,
-      extraNote
+      extraNote,
+      cartItems,
     })
   });
 
@@ -1300,7 +1317,15 @@ export async function recordWakalaFaceTransaction(params: {
     );
   }
 
-  return { ok: true, txId };
+  return {
+    ok: true,
+    txId,
+    commission: typeof json.commission === 'number' ? json.commission : undefined,
+    merchantFee: typeof json.merchantFee === 'number' ? json.merchantFee : undefined,
+    merchantNetCredited: typeof json.merchantNetCredited === 'number' ? json.merchantNetCredited : undefined,
+    wakalaNewFloat: typeof json.wakalaNewFloat === 'number' ? json.wakalaNewFloat : undefined,
+    wakalaNewCommission: typeof json.wakalaNewCommission === 'number' ? json.wakalaNewCommission : undefined,
+  };
 }
 
 /**

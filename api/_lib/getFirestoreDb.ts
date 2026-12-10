@@ -51,6 +51,11 @@ const PERSISTENT_LEDGER_COLLECTIONS = new Set<string>([
   'idempotency_keys',
   'incentive_claims',
   'notifications',
+  'merchant_products',
+  'settlement_requests',
+  'float_requests',
+  'student_cards',
+  'virtual_cards',
 ]);
 
 let cachedFirebaseClientConfig: { projectId?: string; firestoreDatabaseId?: string } | null = null;

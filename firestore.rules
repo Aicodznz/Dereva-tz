@@ -569,5 +569,30 @@ service cloud.firestore {
       allow create: if isSignedIn() || isServerWorker();
       allow update, delete: if isPrivileged();
     }
+
+    match /merchant_products/{productId} {
+      allow read: if isPrivileged() || (isSignedIn() && existing().get('merchantUid', '') == request.auth.uid);
+      allow create, update, delete: if isPrivileged() || (isNonAnon() && incoming().get('merchantUid', existing().get('merchantUid', '')) == request.auth.uid);
+    }
+
+    match /settlement_requests/{reqId} {
+      allow read: if isPrivileged() || (isSignedIn() && existing().get('merchantUid', '') == request.auth.uid);
+      allow write: if isServerWorker() || isAdmin();
+    }
+
+    match /float_requests/{reqId} {
+      allow read: if isPrivileged() || (isSignedIn() && existing().get('wakalaUid', '') == request.auth.uid);
+      allow write: if isServerWorker() || isAdmin();
+    }
+
+    match /student_cards/{cardId} {
+      allow read: if isPrivileged() || (isSignedIn() && existing().get('ownerUid', '') == request.auth.uid);
+      allow write: if isServerWorker() || isAdmin();
+    }
+
+    match /virtual_cards/{uid} {
+      allow read: if isPrivileged() || isOwner(uid);
+      allow write: if isServerWorker() || isAdmin();
+    }
   }
 }

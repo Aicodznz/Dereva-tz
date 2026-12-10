@@ -11,6 +11,7 @@ import {
   validatePinFormat,
 } from './userAuth.js';
 import { verifyAndConsumePinAttempt } from './walletEngine.js';
+import { emitInAppNotification } from './portalFinance.js';
 
 export interface WakalaFaceCustomerDTO {
   id: string;
@@ -1788,6 +1789,13 @@ export async function recordWakalaFaceTxServer(
     securityMethod: string;
     faceConfidence?: number;
     extraNote?: string;
+    cartItems?: Array<{
+      productId?: string;
+      id?: string;
+      name?: string;
+      qty: number;
+      price?: number;
+    }>;
   }
 ): Promise<{
   ok: boolean;
@@ -1798,6 +1806,10 @@ export async function recordWakalaFaceTxServer(
   type?: string;
   amount?: number;
   commission?: number;
+  merchantFee?: number;
+  merchantNetCredited?: number;
+  wakalaNewFloat?: number;
+  wakalaNewCommission?: number;
   privateCustomerNotify?: {
     phone: string;
     name: string;
@@ -1826,6 +1838,7 @@ export async function recordWakalaFaceTxServer(
     securityMethod,
     faceConfidence,
     extraNote,
+    cartItems,
   } = params;
 
   const amt = Math.round(Number(amount || 0));
@@ -1834,7 +1847,8 @@ export async function recordWakalaFaceTxServer(
   }
 
   const cleanNorm = normalizeTzPhoneServer(normalizedPhone || customerPhone);
-  const commAmt = Math.max(0, Math.round(Number(commission || 0)));
+  const resolvedScope = terminalScope || (type === 'merchant_pos' ? 'merchant' : 'wakala');
+  const resolvedWakalaUid = wakalaUid || authenticatedCallerUid || undefined;
   const isRealCustomer = Boolean(
     customerId && !customerId.startsWith('cust_unreg_') && !DEMO_CLIENT_IDS.has(customerId)
   );
@@ -1850,6 +1864,21 @@ export async function recordWakalaFaceTxServer(
       statusCode: 403,
       error: 'Akaunti ya mteja haijasajiliwa kwenye PapoPay.',
     };
+  }
+
+  // Enforce Wakala / Merchant POS station active approval status
+  if (resolvedWakalaUid) {
+    const preTermSnap = await dbAdmin.collection('users').doc(resolvedWakalaUid).get().catch(() => null);
+    if (preTermSnap?.exists) {
+      const td = preTermSnap.data() || {};
+      if (td.status === 'blocked' || td.approvalStatus === 'suspended' || td.biometricTerminalBlocked) {
+        return {
+          ok: false,
+          statusCode: 403,
+          error: 'Kituo chako (Wakala/POS) kimesimamishwa au kimefungwa na Admin. Wasiliana na msimamizi.',
+        };
+      }
+    }
   }
 
   // Resolve canonical user doc
@@ -1925,10 +1954,27 @@ export async function recordWakalaFaceTxServer(
   let resolvedNotifyPhone = String(customerPhone || cleanNorm || '').trim();
   let resolvedNotifyName = String(customerName || 'Mteja wa PapoPay').trim();
   let computedNextBalance = 0;
+  let finalCommAmt = Math.max(0, Math.round(Number(commission || 0)));
+  let finalMerchantFee = 0;
+  let finalMerchantNetCredited = 0;
+  let finalWakalaNewFloat: number | undefined;
+  let finalWakalaNewCommission: number | undefined;
   const todayKey = new Date().toISOString().slice(0, 10);
+
+  const normalizedCartItems = Array.isArray(cartItems)
+    ? cartItems
+        .map((c) => ({
+          productId: String(c?.productId || c?.id || '').trim(),
+          name: String(c?.name || 'Bidhaa').trim().slice(0, 90),
+          qty: Math.max(1, Math.min(1000, Math.round(Number(c?.qty || 1)))),
+          price: Math.max(0, Math.round(Number(c?.price || 0))),
+        }))
+        .filter((c) => c.productId || c.name)
+    : [];
 
   try {
     const txOutcome = await dbAdmin.runTransaction(async (tx: any) => {
+      // ALL READS FIRST
       const paymentRef = dbAdmin.collection('payments').doc(txId);
       const existingPayment = await tx.get(paymentRef);
       if (existingPayment?.exists && existingPayment.data()?.status === 'completed') {
@@ -1942,6 +1988,27 @@ export async function recordWakalaFaceTxServer(
       }
       const userData = userSnap.data() || {};
 
+      let terminalRef: any = null;
+      let terminalSnap: any = null;
+      if (resolvedWakalaUid && resolvedWakalaUid !== resolvedDocId) {
+        terminalRef = dbAdmin.collection('users').doc(resolvedWakalaUid);
+        terminalSnap = await tx.get(terminalRef);
+      }
+
+      // Read merchant_products for stock validation & decrement
+      const productSnaps: Array<{ ref: any; snap: any; qty: number; name: string }> = [];
+      if (resolvedScope === 'merchant' && normalizedCartItems.length > 0) {
+        for (const item of normalizedCartItems) {
+          if (!item.productId) continue;
+          const pRef = dbAdmin.collection('merchant_products').doc(item.productId);
+          const pSnap = await tx.get(pRef);
+          if (pSnap?.exists && pSnap.data()?.merchantUid === resolvedWakalaUid) {
+            productSnaps.push({ ref: pRef, snap: pSnap, qty: item.qty, name: item.name });
+          }
+        }
+      }
+
+      // VALIDATIONS
       if (userData.biometricBlocked) {
         return {
           ok: false as const,
@@ -1958,6 +2025,26 @@ export async function recordWakalaFaceTxServer(
           statusCode: 403,
           error: 'Akaunti ya mteja imegandishwa kwa sasa. Mteja awasiliane na PapoPay Support.',
         };
+      }
+
+      const terminalData = terminalSnap?.exists ? terminalSnap.data() || {} : null;
+      if (terminalData && (terminalData.status === 'blocked' || terminalData.approvalStatus === 'suspended' || terminalData.biometricTerminalBlocked)) {
+        return {
+          ok: false as const,
+          statusCode: 403,
+          error: 'Kituo chako (Wakala/POS) kimesimamishwa na Admin.',
+        };
+      }
+
+      for (const ps of productSnaps) {
+        const curStock = Number(ps.snap.data()?.stock ?? 0);
+        if (curStock < ps.qty) {
+          return {
+            ok: false as const,
+            statusCode: 400,
+            error: `Stoo ya "${ps.snap.data()?.name || ps.name}" haitoshi (imebaki ${curStock}).`,
+          };
+        }
       }
 
       // Enforce daily Face/Palm spend limit on debits
@@ -1983,6 +2070,39 @@ export async function recordWakalaFaceTxServer(
         };
       }
 
+      // Compute terminal commission / fee from Admin-configured rate
+      let computedComm = 0;
+      let merchantFeeAmt = 0;
+      let merchantNet = amt;
+      let nextWakalaFloat: number | undefined;
+      let nextWakalaComm: number | undefined;
+
+      if (resolvedScope === 'wakala') {
+        const ratePct = Number(terminalData?.commissionRate ?? 1.2);
+        computedComm = type === 'airtime' || type === 'bill'
+          ? Math.max(50, Math.round((amt * ratePct) / 100))
+          : Math.max(100, Math.round((amt * ratePct) / 100));
+
+        if (terminalData && typeof terminalData.wakalaFloatBalance === 'number') {
+          const curFloat = Number(terminalData.wakalaFloatBalance);
+          if ((type === 'deposit' || type === 'airtime' || type === 'bill') && curFloat < amt) {
+            return {
+              ok: false as const,
+              statusCode: 400,
+              error: `Float ya Wakala haitoshi (Una TZS ${curFloat.toLocaleString()}). Tafadhali ongeza Float kwanza.`,
+            };
+          }
+          nextWakalaFloat = type === 'withdraw' ? curFloat + amt : Math.max(0, curFloat - amt);
+        }
+        const curCommBal = Number(terminalData?.wakalaCommissionBalance ?? terminalData?.commissionEarned ?? 0);
+        nextWakalaComm = curCommBal + computedComm;
+      } else if (resolvedScope === 'merchant') {
+        const feePct = Math.max(0, Math.min(15, Number(terminalData?.merchantFeeRate ?? 0)));
+        merchantFeeAmt = Math.round((amt * feePct) / 100);
+        merchantNet = Math.max(0, amt - merchantFeeAmt);
+        computedComm = merchantFeeAmt;
+      }
+
       const nextBalance = type === 'deposit' ? currentBalance + amt : currentBalance - amt;
       const now = new Date();
       const nowMs = Date.now();
@@ -1994,6 +2114,7 @@ export async function recordWakalaFaceTxServer(
           : 'MONEY_SENT';
       const direction = type === 'deposit' ? 'credit' : 'debit';
 
+      // ALL WRITES
       tx.set(
         userRef,
         cleanUndefined({
@@ -2015,8 +2136,48 @@ export async function recordWakalaFaceTxServer(
         { merge: true }
       );
 
-      const resolvedScope = terminalScope || (type === 'merchant_pos' ? 'merchant' : 'wakala');
-      const resolvedWakalaUid = wakalaUid || authenticatedCallerUid || undefined;
+      // Update Merchant or Wakala server wallet/float/commission
+      if (terminalRef && terminalSnap?.exists && terminalData) {
+        if (resolvedScope === 'merchant') {
+          const curMerchantWallet = Number(terminalData.walletBalance || 0);
+          const curUnsettled = Number(terminalData.merchantUnsettledBalance ?? curMerchantWallet);
+          const curSalesTotal = Number(terminalData.merchantSalesTotal || 0);
+          tx.set(
+            terminalRef,
+            {
+              walletBalance: curMerchantWallet + merchantNet,
+              merchantUnsettledBalance: curUnsettled + merchantNet,
+              merchantSalesTotal: curSalesTotal + amt,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        } else {
+          const patch: Record<string, any> = {
+            wakalaCommissionBalance: nextWakalaComm,
+            commissionEarned: nextWakalaComm,
+            wakalaTotalCommissionEarned: Number(terminalData.wakalaTotalCommissionEarned ?? 0) + computedComm,
+            updatedAt: now,
+          };
+          if (typeof nextWakalaFloat === 'number') {
+            patch.wakalaFloatBalance = nextWakalaFloat;
+          }
+          tx.set(terminalRef, patch, { merge: true });
+        }
+      }
+
+      // Decrement Merchant Product stock
+      for (const ps of productSnaps) {
+        const curStock = Number(ps.snap.data()?.stock ?? 0);
+        tx.set(
+          ps.ref,
+          {
+            stock: Math.max(0, curStock - ps.qty),
+            updatedAt: now.toISOString(),
+          },
+          { merge: true }
+        );
+      }
 
       tx.set(
         paymentRef,
@@ -2030,7 +2191,10 @@ export async function recordWakalaFaceTxServer(
           operation: type,
           typeLabel,
           amount: amt,
-          commission: commAmt,
+          commission: computedComm,
+          fee: merchantFeeAmt,
+          merchantNetCredited: resolvedScope === 'merchant' ? merchantNet : undefined,
+          items: normalizedCartItems.length > 0 ? normalizedCartItems : undefined,
           wakalaId,
           wakalaUid: resolvedWakalaUid,
           wakalaName,
@@ -2081,6 +2245,11 @@ export async function recordWakalaFaceTxServer(
         nextBalance,
         phone: String(userData.phone || userData.phoneNumber || customerPhone || cleanNorm || '').trim(),
         name: String(userData.fullName || userData.displayName || customerName || 'Mteja wa PapoPay').trim(),
+        computedComm,
+        merchantFeeAmt,
+        merchantNet,
+        nextWakalaFloat,
+        nextWakalaComm,
       };
     });
 
@@ -2096,6 +2265,42 @@ export async function recordWakalaFaceTxServer(
     computedNextBalance = txOutcome.nextBalance;
     resolvedNotifyPhone = txOutcome.phone;
     resolvedNotifyName = txOutcome.name;
+    finalCommAmt = txOutcome.computedComm;
+    finalMerchantFee = txOutcome.merchantFeeAmt;
+    finalMerchantNetCredited = resolvedScope === 'merchant' ? txOutcome.merchantNet : 0;
+    finalWakalaNewFloat = txOutcome.nextWakalaFloat;
+    finalWakalaNewCommission = txOutcome.nextWakalaComm;
+
+    // Emit instant in-app notifications for customer and terminal owner
+    await Promise.allSettled([
+      emitInAppNotification(dbAdmin, {
+        userId: resolvedDocId,
+        title: type === 'deposit' ? 'Pesa Imewekwa PapoWallet' : `Malipo ya ${typeLabel}`,
+        body:
+          type === 'deposit'
+            ? `Umeweka +TZS ${amt.toLocaleString()} kwa ${wakalaName}. Salio: TZS ${computedNextBalance.toLocaleString()}.`
+            : `Umelipa TZS ${amt.toLocaleString()} kwa ${wakalaName} (${securityMethod}). Salio: TZS ${computedNextBalance.toLocaleString()}.`,
+        type: resolvedScope === 'merchant' ? 'merchant_pos' : 'wakala',
+        importance: 'important',
+        actionUrl: `/verify-receipt/${txId}`,
+      }),
+      resolvedWakalaUid && resolvedWakalaUid !== resolvedDocId
+        ? emitInAppNotification(dbAdmin, {
+            userId: resolvedWakalaUid,
+            title:
+              resolvedScope === 'merchant'
+                ? 'Malipo ya POS Yamepokelewa'
+                : `Muamala wa Wakala (${typeLabel})`,
+            body:
+              resolvedScope === 'merchant'
+                ? `${resolvedNotifyName} amelipa TZS ${amt.toLocaleString()} (Wavu: TZS ${finalMerchantNetCredited.toLocaleString()}). Rejea #${txId}.`
+                : `${resolvedNotifyName} • TZS ${amt.toLocaleString()} • Kamisheni: +TZS ${finalCommAmt.toLocaleString()}.`,
+            type: resolvedScope === 'merchant' ? 'merchant' : 'wakala',
+            importance: 'normal',
+            actionUrl: resolvedScope === 'merchant' ? '/merchant' : '/wakala',
+          })
+        : Promise.resolve(null),
+    ]);
   } catch (err: any) {
     console.error('[WakalaFaceSync] recordWakalaFaceTxServer transaction error:', err);
     return {
@@ -2110,7 +2315,11 @@ export async function recordWakalaFaceTxServer(
     txId,
     type,
     amount: amt,
-    commission: commAmt,
+    commission: finalCommAmt,
+    merchantFee: finalMerchantFee,
+    merchantNetCredited: finalMerchantNetCredited,
+    wakalaNewFloat: finalWakalaNewFloat,
+    wakalaNewCommission: finalWakalaNewCommission,
     privateCustomerNotify: {
       phone: resolvedNotifyPhone,
       name: resolvedNotifyName,

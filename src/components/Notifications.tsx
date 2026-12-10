@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { db } from '../firebase';
+import { db, auth } from '../firebase';
 import { 
   collection, query, where, onSnapshot, 
   updateDoc, doc, writeBatch, deleteDoc, getDoc, setDoc 
@@ -94,12 +94,54 @@ export default function Notifications() {
     fetchSoundSettings();
   }, []);
 
-  // Fetch / Listen to Notifications
+  // Fetch / Listen to Notifications (Firestore realtime + server fallback merge)
   useEffect(() => {
     if (!user) {
       setLoading(false);
       return;
     }
+
+    let firestoreList: Notification[] = [];
+    let serverList: Notification[] = [];
+    const mergeAndSet = () => {
+      const map = new Map<string, Notification>();
+      [...serverList, ...firestoreList].forEach((n) => {
+        if (!n?.id) return;
+        const prev = map.get(n.id);
+        map.set(n.id, prev ? { ...prev, ...n, isRead: Boolean(prev.isRead || n.isRead) } : n);
+      });
+      const merged = Array.from(map.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      setNotifications(merged);
+      setLoading(false);
+    };
+
+    const loadServerNotifications = async () => {
+      try {
+        const token = await auth.currentUser?.getIdToken().catch(() => '');
+        if (!token) return;
+        const resp = await fetch('/api/wallet/notifications', {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        });
+        const json = await resp.json().catch(() => null);
+        if (resp.ok && Array.isArray(json?.notifications)) {
+          serverList = json.notifications.map((d: any) => ({
+            id: String(d.id),
+            title: String(d.title || 'Taarifa ya PapoPay'),
+            body: String(d.body || ''),
+            type: d.type,
+            importance: d.importance || 'normal',
+            isRead: Boolean(d.isRead),
+            createdAt: d.createdAt || new Date().toISOString(),
+            actionUrl: d.actionUrl,
+          }));
+          mergeAndSet();
+        }
+      } catch {}
+    };
+    loadServerNotifications();
 
     const notificationsRef = collection(db, 'notifications');
     const q = query(
@@ -108,7 +150,7 @@ export default function Notifications() {
     );
     
     const unsub = onSnapshot(q, (snapshot) => {
-      const notifs = snapshot.docs.map(doc => {
+      firestoreList = snapshot.docs.map(doc => {
         const data = doc.data();
         return { 
           id: doc.id, 
@@ -116,9 +158,6 @@ export default function Notifications() {
           createdAt: data.createdAt?.toMillis ? new Date(data.createdAt.toMillis()).toISOString() : (data.createdAt || new Date().toISOString())
         } as Notification;
       });
-      
-      // Client-side sorting (newest first)
-      notifs.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
       // Play sound for brand new notifications added after component mount
       snapshot.docChanges().forEach(change => {
@@ -147,8 +186,7 @@ export default function Notifications() {
         }
       });
 
-      setNotifications(notifs);
-      setLoading(false);
+      mergeAndSet();
     }, (error: any) => {
       console.error("Error in notifications snapshot:", error);
       setLoading(false);
@@ -202,7 +240,16 @@ export default function Notifications() {
   };
 
   const markAsRead = async (id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
     try {
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
+      if (token) {
+        fetch('/api/wallet/notifications/read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ notificationId: id }),
+        }).catch(() => {});
+      }
       await updateDoc(doc(db, 'notifications', id), { isRead: true });
     } catch (error) {
       console.error("Error marking notification as read:", error);
@@ -217,7 +264,16 @@ export default function Notifications() {
       return;
     }
 
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
     try {
+      const token = await auth.currentUser?.getIdToken().catch(() => '');
+      if (token) {
+        fetch('/api/wallet/notifications/read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ all: true }),
+        }).catch(() => {});
+      }
       const batch = writeBatch(db);
       unreadIds.forEach(id => {
         batch.update(doc(db, 'notifications', id), { isRead: true });

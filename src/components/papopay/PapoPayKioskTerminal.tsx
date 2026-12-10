@@ -23,6 +23,12 @@ import {
   RegisteredFaceCustomer,
   BiometricEnrollmentMeta
 } from '../../lib/faceRegistry';
+import {
+  ActiveLivenessChallenge,
+  createRandomLivenessChallenge,
+  evaluateFaceChallengeFrame,
+  evaluatePalmChallengeFrame,
+} from './livenessChallenge';
 import { toast } from 'sonner';
 
 interface PapoPayKioskTerminalProps {
@@ -55,54 +61,8 @@ interface SimulatedCustomer {
   isRegistered?: boolean;
   matchConfidence?: number;
   biometricAssertionToken?: string;
-  source?: 'firestore' | 'local' | 'demo';
+  source?: 'firestore' | 'local';
 }
-
-const CUSTOMERS_DB: SimulatedCustomer[] = [
-  {
-    id: 'cust_01',
-    name: 'Baraka Juma Mkuki',
-    faceEmbeddingId: 'EMB-TZ-8841-BJM',
-    hasFaceEnrolled: true,
-    hasPalmEnrolled: true,
-    palmEmbeddingId: 'PALM-TZ-8841-BJM',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-    category: 'Mteja Binafsi',
-    isRegistered: true
-  },
-  {
-    id: 'cust_02',
-    name: 'Amina Saidi Salum',
-    faceEmbeddingId: 'EMB-TZ-1092-ASS',
-    hasFaceEnrolled: true,
-    hasPalmEnrolled: true,
-    palmEmbeddingId: 'PALM-TZ-1092-ASS',
-    avatar: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150&auto=format&fit=crop&q=80',
-    category: 'Abiria BRT / Mwanafunzi',
-    isRegistered: true
-  },
-  {
-    id: 'cust_03',
-    name: 'Emanuel Peter Mollel',
-    faceEmbeddingId: 'EMB-TZ-5531-EPM',
-    hasFaceEnrolled: true,
-    hasPalmEnrolled: true,
-    palmEmbeddingId: 'PALM-TZ-5531-EPM',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-    category: 'Mfanyabiashara',
-    isRegistered: true
-  },
-  {
-    id: 'cust_unregistered',
-    name: 'Mtu Asiyesajiliwa (Mgeni Mpya)',
-    faceEmbeddingId: '',
-    hasFaceEnrolled: false,
-    hasPalmEnrolled: false,
-    avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
-    category: 'Hajasajiliwa / Mgeni',
-    isRegistered: false
-  }
-];
 
 export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
   isOpen,
@@ -110,11 +70,8 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
   onBalanceDeduct
 }) => {
   const [kioskMode, setKioskMode] = useState<KioskMode>('transit_gate');
-  const [customersList, setCustomersList] = useState<SimulatedCustomer[]>(
-    CUSTOMERS_DB.map((c) => ({ ...c, source: 'demo' as const }))
-  );
+  const [customersList, setCustomersList] = useState<SimulatedCustomer[]>([]);
   const [selectedCustomer, setSelectedCustomer] = useState<SimulatedCustomer | null>(null);
-  const [scanMode, setScanMode] = useState<'live' | 'demo'>('live');
   const [biometricMode, setBiometricMode] = useState<'face' | 'palm'>('face');
   const [isScanning, setIsScanning] = useState(false);
   const [isGateOpen, setIsGateOpen] = useState(false);
@@ -127,7 +84,10 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [fps, setFps] = useState(30);
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
-  const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(false);
+  const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(true);
+  const [activeChallenge, setActiveChallenge] = useState<ActiveLivenessChallenge>(() =>
+    createRandomLivenessChallenge('face')
+  );
   const [liveTrack, setLiveTrack] = useState<FaceTrackResult>({
     detected: false,
     confidence: 0,
@@ -180,24 +140,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
     amount: number;
     time: string;
     mode: KioskMode;
-  }>>([
-    {
-      id: 'TX-KIO-901',
-      customer: 'Amina Saidi',
-      item: 'Nauli ya BRT Express (Kimara - Posta)',
-      amount: 650,
-      time: '16:22',
-      mode: 'transit_gate'
-    },
-    {
-      id: 'TX-KIO-900',
-      customer: 'Emanuel Mollel',
-      item: 'Kahawa Espresso + Croissant',
-      amount: 8500,
-      time: '16:15',
-      mode: 'restaurant_counter'
-    }
-  ]);
+  }>>([]);
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
 
   // Pysource YOLO Vision Items for Retail Self-Checkout Mode
@@ -291,15 +234,12 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
           palmPhotoUrl: c.palmPhotoUrl,
           palmHandedness: c.palmHandedness,
           biometricProfile: c.biometricProfile,
-          avatar: c.photoUrl || c.palmPhotoUrl || CUSTOMERS_DB[0].avatar,
+          avatar: c.photoUrl || c.palmPhotoUrl || '',
           category: 'Mteja wa PapoPay (Live)',
           isRegistered: c.isRegistered,
-          source: c.source || 'firestore'
+          source: (c.source === 'local' ? 'local' : 'firestore')
         }));
-      setCustomersList([
-        ...realMapped,
-        ...CUSTOMERS_DB.map((c) => ({ ...c, source: 'demo' as const }))
-      ]);
+      setCustomersList(realMapped);
     });
     return () => unsub();
   }, [isOpen]);
@@ -335,241 +275,218 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
     );
 
     try {
-      let target: SimulatedCustomer | null = selectedCustomer;
+      let target: SimulatedCustomer | null = null;
 
-      if (scanMode === 'live') {
-        if (!videoRef.current || videoRef.current.readyState < 2 || videoRef.current.videoWidth === 0) {
-          toast.error('Kamera haiko hewani! Ruhusu kamera au chagua mteja wa Demo hapo chini.');
-          setIsScanning(false);
-          return;
-        }
+      if (!videoRef.current || videoRef.current.readyState < 2 || videoRef.current.videoWidth === 0) {
+        toast.error('Kamera haiko hewani! Ruhusu kamera ili kuskani bayometriki.');
+        setIsScanning(false);
+        return;
+      }
 
-        if (biometricMode === 'palm') {
-          const palmPool: RegisteredFaceCustomer[] = customersList
-            .filter((c) => c.hasPalmEnrolled === true && c.source !== 'demo')
-            .map((c) => ({
-              id: c.id,
-              uid: c.uid,
-              name: c.name,
-              phone: c.phone || '',
-              normalizedPhone: c.normalizedPhone || normalizeTzPhone(c.phone),
-              faceEmbeddingId: c.faceEmbeddingId,
-              hasPalmEnrolled: true,
-              palmEmbeddingId: c.palmEmbeddingId,
-              palmDescriptor: c.palmDescriptor,
-              palmTemplates: c.palmTemplates,
-              palmPhotoUrl: c.palmPhotoUrl,
-              palmHandedness: c.palmHandedness,
-              biometricProfile: c.biometricProfile,
-              photoUrl: c.palmPhotoUrl || c.avatar,
-              isRegistered: Boolean(c.isRegistered),
-              source: c.source
-            }));
-
-          const res = await identifyCustomerByPalm(videoRef.current, palmPool, {
-            mirrored: true,
-            maxDistance: 0.70,
-            enforceQuality: true,
-            requireLiveness: requireSmileOrBlink,
-            livenessSignals: {
-              pinchCount: livePalmTrack.pinchCount,
-              livenessObserved: livePalmTrack.livenessObserved
-            }
-          });
-
-          if (res.status === 'auth_error') {
-            toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
-            setIsScanning(false);
-            return;
-          }
-
-          if (res.status === 'no_hand' || res.status === 'low_quality') {
-            toast.error(res.message || 'Onyesha ndani ya kiganja wazi mbele ya kamera.');
-            setIsScanning(false);
-            return;
-          }
-
-          if (res.status === 'spoof_suspected') {
-            toast.warning(res.message || 'Kunja na ufungue vidole kidogo kuthibitisha uhai.');
-            speak('Tafadhali kunja vidole kidogo kisha uvifungue.');
-            setIsScanning(false);
-            return;
-          }
-
-          if (res.status !== 'matched' || !res.customer) {
-            setSelectedCustomer(null);
-            setFaceRecognitionStatus('unregistered');
-            speak('Samahani, kiganja chako hakijasajiliwa kwenye PapoPay. Tafadhali sajili kiganja kwanza.');
-            toast.error(res.message || 'Kiganja Hakijasajiliwa! Mtu huyu hana Palm Pay.', { icon: '⚠️' });
-            setIsScanning(false);
-            return;
-          }
-
-          target = {
-            id: res.customer.id,
-            uid: res.customer.uid,
-            name: res.customer.name,
-            phone: res.customer.phone,
-            normalizedPhone: res.customer.normalizedPhone,
-            faceEmbeddingId: res.customer.faceEmbeddingId || res.customer.palmEmbeddingId || '',
-            hasFaceEnrolled: res.customer.hasFaceEnrolled,
+      if (biometricMode === 'palm') {
+        const palmPool: RegisteredFaceCustomer[] = customersList
+          .filter((c) => c.hasPalmEnrolled === true)
+          .map((c) => ({
+            id: c.id,
+            uid: c.uid,
+            name: c.name,
+            phone: c.phone || '',
+            normalizedPhone: c.normalizedPhone || normalizeTzPhone(c.phone),
+            faceEmbeddingId: c.faceEmbeddingId,
             hasPalmEnrolled: true,
-            palmEmbeddingId: res.customer.palmEmbeddingId,
-            palmDescriptor: res.customer.palmDescriptor,
-            palmTemplates: res.customer.palmTemplates,
-            palmPhotoUrl: res.customer.palmPhotoUrl,
-            palmHandedness: res.customer.palmHandedness,
-            biometricProfile: res.customer.biometricProfile,
-            avatar: res.customer.palmPhotoUrl || res.probePhotoUrl || res.customer.photoUrl,
-            category: 'Mteja wa PapoPay (Palm Live)',
-            isRegistered: true,
-            matchConfidence: res.match?.confidencePct || 96.5,
-            biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
-            source: res.customer.source
-          };
-          setSelectedCustomer(target);
-        } else {
-          const livePool: RegisteredFaceCustomer[] = customersList
-            .filter((c) => c.isRegistered && c.source !== 'demo')
-            .map((c) => ({
-              id: c.id,
-              uid: c.uid,
-              name: c.name,
-              phone: c.phone || '',
-              normalizedPhone: c.normalizedPhone || normalizeTzPhone(c.phone),
-              faceEmbeddingId: c.faceEmbeddingId,
-              faceDescriptor: c.faceDescriptor,
-              faceTemplates: c.faceTemplates,
-              photoUrl: c.avatar,
-              isRegistered: true,
-              source: c.source
-            }));
+            palmEmbeddingId: c.palmEmbeddingId,
+            palmDescriptor: c.palmDescriptor,
+            palmTemplates: c.palmTemplates,
+            palmPhotoUrl: c.palmPhotoUrl,
+            palmHandedness: c.palmHandedness,
+            biometricProfile: c.biometricProfile,
+            photoUrl: c.palmPhotoUrl || c.avatar,
+            isRegistered: Boolean(c.isRegistered),
+            source: c.source
+          }));
 
-          const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
-            mirrored: true,
-            maxDistance: 0.57,
-            enforceQuality: true,
-            requireLiveness: requireSmileOrBlink,
-            livenessSignals: {
-              blinkCount: liveTrack.blinkCount,
-              isSmiling: liveTrack.isSmiling
-            }
-          });
-
-          if (res.status === 'auth_error') {
-            toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
-            setIsScanning(false);
-            return;
+        const res = await identifyCustomerByPalm(videoRef.current, palmPool, {
+          mirrored: true,
+          maxDistance: 0.70,
+          enforceQuality: true,
+          requireLiveness: requireSmileOrBlink,
+          livenessSignals: {
+            pinchCount: livePalmTrack.pinchCount,
+            livenessObserved: livePalmTrack.livenessObserved || activeChallenge.completed
           }
+        });
 
-          if (res.status === 'no_face' || res.status === 'low_quality') {
-            toast.error(res.message || 'Hakuna uso ulioonekana mbele ya kamera.');
-            setIsScanning(false);
-            return;
-          }
-
-          if (res.status === 'spoof_suspected') {
-            toast.warning(res.message || 'Tafadhali tabasamu au pepesa macho kuthibitisha uhai.');
-            speak('Tafadhali tabasamu kidogo au pepesa macho.');
-            setIsScanning(false);
-            return;
-          }
-
-          if (res.status !== 'matched' || !res.customer) {
-            setSelectedCustomer(null);
-            setFaceRecognitionStatus('unregistered');
-            speak("Samahani, uso wako haujasajiliwa kwenye PapoPay. Tafadhali jisajili uso wako kwanza ili kuendelea.");
-            toast.error(res.message || "Uso Haujasajiliwa! Mtu huyu hana Face ID.", { icon: '⚠️' });
-            setIsScanning(false);
-            return;
-          }
-
-          target = {
-            id: res.customer.id,
-            uid: res.customer.uid,
-            name: res.customer.name,
-            phone: res.customer.phone,
-            normalizedPhone: res.customer.normalizedPhone,
-            faceEmbeddingId: res.customer.faceEmbeddingId,
-            faceDescriptor: res.customer.faceDescriptor,
-            faceTemplates: res.customer.faceTemplates,
-            hasFaceEnrolled: true,
-            hasPalmEnrolled: res.customer.hasPalmEnrolled,
-            palmEmbeddingId: res.customer.palmEmbeddingId,
-            avatar: res.customer.photoUrl,
-            category: 'Mteja wa PapoPay (Live)',
-            isRegistered: true,
-            matchConfidence: res.match?.confidencePct || 96.5,
-            biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
-            source: res.customer.source
-          };
-          setSelectedCustomer(target);
-        }
-      } else {
-        const isTargetEnrolled =
-          biometricMode === 'palm'
-            ? target && target.hasPalmEnrolled !== false && target.isRegistered !== false
-            : target && target.isRegistered !== false;
-        if (!isTargetEnrolled) {
-          setFaceRecognitionStatus('unregistered');
-          speak(
-            biometricMode === 'palm'
-              ? 'Samahani, kiganja chako hakijasajiliwa kwenye PapoPay.'
-              : 'Samahani, uso wako haujasajiliwa kwenye PapoPay.'
-          );
-          toast.error(
-            biometricMode === 'palm'
-              ? 'Kiganja Hakijasajiliwa! Mtu huyu hana Palm Pay.'
-              : 'Uso Haujasajiliwa! Mtu huyu hana Face ID.',
-            { icon: '⚠️' }
-          );
+        if (res.status === 'auth_error') {
+          toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
           setIsScanning(false);
           return;
         }
+
+        if (res.status === 'no_hand' || res.status === 'low_quality') {
+          toast.error(res.message || 'Onyesha ndani ya kiganja wazi mbele ya kamera.');
+          setIsScanning(false);
+          return;
+        }
+
+        if (res.status === 'spoof_suspected') {
+          toast.warning(res.message || activeChallenge.promptSw);
+          speak(activeChallenge.promptSw);
+          setIsScanning(false);
+          return;
+        }
+
+        if (res.status !== 'matched' || !res.customer) {
+          setSelectedCustomer(null);
+          setFaceRecognitionStatus('unregistered');
+          speak('Samahani, kiganja chako hakijasajiliwa kwenye PapoPay. Tafadhali sajili kiganja kwanza.');
+          toast.error(res.message || 'Kiganja Hakijasajiliwa! Mtu huyu hana Palm Pay.', { icon: '⚠️' });
+          setIsScanning(false);
+          return;
+        }
+
+        target = {
+          id: res.customer.id,
+          uid: res.customer.uid,
+          name: res.customer.name,
+          phone: res.customer.phone,
+          normalizedPhone: res.customer.normalizedPhone,
+          faceEmbeddingId: res.customer.faceEmbeddingId || res.customer.palmEmbeddingId || '',
+          hasFaceEnrolled: res.customer.hasFaceEnrolled,
+          hasPalmEnrolled: true,
+          palmEmbeddingId: res.customer.palmEmbeddingId,
+          palmDescriptor: res.customer.palmDescriptor,
+          palmTemplates: res.customer.palmTemplates,
+          palmPhotoUrl: res.customer.palmPhotoUrl,
+          palmHandedness: res.customer.palmHandedness,
+          biometricProfile: res.customer.biometricProfile,
+          avatar: res.customer.palmPhotoUrl || res.probePhotoUrl || res.customer.photoUrl || '',
+          category: 'Mteja wa PapoPay (Palm Live)',
+          isRegistered: true,
+          matchConfidence: res.match?.confidencePct || 96.5,
+          biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
+          source: res.customer.source === 'local' ? 'local' : 'firestore'
+        };
+        setSelectedCustomer(target);
+      } else {
+        const livePool: RegisteredFaceCustomer[] = customersList
+          .filter((c) => c.isRegistered)
+          .map((c) => ({
+            id: c.id,
+            uid: c.uid,
+            name: c.name,
+            phone: c.phone || '',
+            normalizedPhone: c.normalizedPhone || normalizeTzPhone(c.phone),
+            faceEmbeddingId: c.faceEmbeddingId,
+            faceDescriptor: c.faceDescriptor,
+            faceTemplates: c.faceTemplates,
+            photoUrl: c.avatar,
+            isRegistered: true,
+            source: c.source
+          }));
+
+        const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
+          mirrored: true,
+          maxDistance: 0.57,
+          enforceQuality: true,
+          requireLiveness: requireSmileOrBlink,
+          livenessSignals: {
+            blinkCount: liveTrack.blinkCount,
+            isSmiling: liveTrack.isSmiling || activeChallenge.completed
+          }
+        });
+
+        if (res.status === 'auth_error') {
+          toast.warning(res.message || 'Thibitisha akaunti au jaribu tena.');
+          setIsScanning(false);
+          return;
+        }
+
+        if (res.status === 'no_face' || res.status === 'low_quality') {
+          toast.error(res.message || 'Hakuna uso ulioonekana mbele ya kamera.');
+          setIsScanning(false);
+          return;
+        }
+
+        if (res.status === 'spoof_suspected') {
+          toast.warning(res.message || activeChallenge.promptSw);
+          speak(activeChallenge.promptSw);
+          setIsScanning(false);
+          return;
+        }
+
+        if (res.status !== 'matched' || !res.customer) {
+          setSelectedCustomer(null);
+          setFaceRecognitionStatus('unregistered');
+          speak("Samahani, uso wako haujasajiliwa kwenye PapoPay. Tafadhali jisajili uso wako kwanza ili kuendelea.");
+          toast.error(res.message || "Uso Haujasajiliwa! Mtu huyu hana Face ID.", { icon: '⚠️' });
+          setIsScanning(false);
+          return;
+        }
+
+        target = {
+          id: res.customer.id,
+          uid: res.customer.uid,
+          name: res.customer.name,
+          phone: res.customer.phone,
+          normalizedPhone: res.customer.normalizedPhone,
+          faceEmbeddingId: res.customer.faceEmbeddingId,
+          faceDescriptor: res.customer.faceDescriptor,
+          faceTemplates: res.customer.faceTemplates,
+          hasFaceEnrolled: true,
+          hasPalmEnrolled: res.customer.hasPalmEnrolled,
+          palmEmbeddingId: res.customer.palmEmbeddingId,
+          avatar: res.customer.photoUrl || '',
+          category: 'Mteja wa PapoPay (Live)',
+          isRegistered: true,
+          matchConfidence: res.match?.confidencePct || 96.5,
+          biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
+          source: res.customer.source === 'local' ? 'local' : 'firestore'
+        };
+        setSelectedCustomer(target);
       }
 
       const fare = getModeFare(kioskMode);
       const newTxId = `PAPO-KIO-${Math.floor(100000 + Math.random() * 900000)}`;
 
-      if (target!.source !== 'demo') {
-        try {
-          await recordWakalaFaceTransaction({
-            customer: {
-              id: target!.id,
-              uid: target!.uid,
-              name: target!.name,
-              phone: target!.phone || '',
-              normalizedPhone: target!.normalizedPhone || normalizeTzPhone(target!.phone),
-              faceEmbeddingId: target!.faceEmbeddingId,
-              faceDescriptor: target!.faceDescriptor,
-              palmEmbeddingId: target!.palmEmbeddingId,
-              hasPalmEnrolled: target!.hasPalmEnrolled,
-              photoUrl: target!.avatar,
-              isRegistered: true,
-              biometricAssertionToken: target!.biometricAssertionToken,
-              source: target!.source
-            },
-            txId: newTxId,
-            type: 'merchant_pos',
-            typeLabel: getModeTitle(kioskMode),
-            amount: fare,
-            commission: 0,
+      try {
+        await recordWakalaFaceTransaction({
+          customer: {
+            id: target!.id,
+            uid: target!.uid,
+            name: target!.name,
+            phone: target!.phone || '',
+            normalizedPhone: target!.normalizedPhone || normalizeTzPhone(target!.phone),
+            faceEmbeddingId: target!.faceEmbeddingId,
+            faceDescriptor: target!.faceDescriptor,
+            palmEmbeddingId: target!.palmEmbeddingId,
+            hasPalmEnrolled: target!.hasPalmEnrolled,
+            photoUrl: target!.avatar,
+            isRegistered: true,
             biometricAssertionToken: target!.biometricAssertionToken,
-            wakalaId: 'TZ-DAR-KIOSK-048',
-            wakalaName: 'PapoPay Express Terminal',
-            securityMethod: biometricMode === 'palm' ? 'Kiosk Palm Pay 1:N' : 'Kiosk Face ID 1:N',
-            faceConfidence: target!.matchConfidence || 99.0
-          });
-        } catch (txErr: any) {
-          toast.error(txErr?.message || 'Salio la mteja halitoshi kukamilisha muamala huu.');
-          speak('Samahani, malipo hayakukamilika. Mteja aangalie salio kwenye PapoPay App au WhatsApp.');
-          setIsScanning(false);
-          return;
-        }
+            source: target!.source
+          },
+          txId: newTxId,
+          type: 'merchant_pos',
+          typeLabel: getModeTitle(kioskMode),
+          amount: fare,
+          commission: 0,
+          customerPin: kioskPin.trim() || undefined,
+          biometricAssertionToken: target!.biometricAssertionToken,
+          wakalaId: 'TZ-DAR-KIOSK-048',
+          wakalaName: 'PapoPay Express Terminal',
+          securityMethod: biometricMode === 'palm' ? 'Kiosk Palm Pay 1:N' : 'Kiosk Face ID 1:N',
+          faceConfidence: target!.matchConfidence || 99.0
+        });
+      } catch (txErr: any) {
+        toast.error(txErr?.message || 'Salio la mteja halitoshi kukamilisha muamala huu.');
+        speak('Samahani, malipo hayakukamilika. Mteja aangalie salio au aweke Air-PIN.');
+        setIsScanning(false);
+        return;
       }
 
       playPaymentChime();
       triggerHapticTap();
+      setActiveChallenge(createRandomLivenessChallenge(biometricMode));
 
       setSelectedCustomer(target);
       setCustomersList(prev => prev.map(c => c.id === target!.id ? target! : c));
@@ -704,6 +621,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                   setBiometricMode('face');
                   setFaceRecognitionStatus('idle');
                   setSelectedCustomer(null);
+                  setActiveChallenge(createRandomLivenessChallenge('face'));
                   triggerHapticTap();
                 }}
                 className={`px-3 py-1.5 rounded-xl font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
@@ -719,6 +637,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                   setBiometricMode('palm');
                   setFaceRecognitionStatus('idle');
                   setSelectedCustomer(null);
+                  setActiveChallenge(createRandomLivenessChallenge('palm'));
                   triggerHapticTap();
                 }}
                 className={`px-3 py-1.5 rounded-xl font-black flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
@@ -752,7 +671,12 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                 {biometricMode === 'palm' ? (
                   <BiometricPalmCanvas
                     videoRef={videoRef}
-                    onPalmTracked={setLivePalmTrack}
+                    onPalmTracked={(track) => {
+                      setLivePalmTrack(track);
+                      if (requireSmileOrBlink) {
+                        setActiveChallenge((prev) => (prev.mode === 'palm' ? evaluatePalmChallengeFrame(prev, track) : prev));
+                      }
+                    }}
                     mirrored={true}
                     showCornerStats={false}
                     phase={
@@ -773,7 +697,14 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                 ) : (
                   <BiometricFaceCanvas
                     videoRef={videoRef}
-                    onFaceTracked={setLiveTrack}
+                    onFaceTracked={(track) => {
+                      setLiveTrack(track);
+                      if (requireSmileOrBlink) {
+                        setActiveChallenge((prev) =>
+                          prev.mode === 'face' ? evaluateFaceChallengeFrame(prev, { ...track, yawDeg: track.headYaw }) : prev
+                        );
+                      }
+                    }}
                     phase={
                       faceRecognitionStatus === 'unregistered'
                         ? 'unregistered'
@@ -828,19 +759,45 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                   </div>
                 </div>
 
+                {/* Active Liveness Challenge Prompt */}
+                {requireSmileOrBlink && !selectedCustomer && !isGateOpen && faceRecognitionStatus !== 'unregistered' && (
+                  <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
+                    <div
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border backdrop-blur-md flex items-center gap-2 ${
+                        activeChallenge.completed
+                          ? 'bg-emerald-950/90 border-emerald-400/50 text-emerald-300'
+                          : 'bg-black/80 border-amber-400/40 text-amber-200'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {activeChallenge.completed
+                          ? 'Uhai Umethibitishwa ✓'
+                          : `Zoezi la Uhai: ${activeChallenge.promptSw}`}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Selected customer badge */}
                 {selectedCustomer && (
                   <div className="absolute bottom-8 left-3 right-3 z-20 bg-black/85 backdrop-blur-md p-2.5 rounded-xl border border-cyan-500/40 flex items-center justify-between">
                     <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={selectedCustomer.avatar}
-                        alt="Customer"
-                        className="w-8 h-8 rounded-full object-cover border border-cyan-400 shrink-0"
-                      />
+                      {selectedCustomer.avatar ? (
+                        <img
+                          src={selectedCustomer.avatar}
+                          alt="Customer"
+                          className="w-8 h-8 rounded-full object-cover border border-cyan-400 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full bg-cyan-500/20 text-cyan-300 font-black text-xs flex items-center justify-center border border-cyan-400 shrink-0">
+                          {selectedCustomer.name.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
                       <div className="leading-tight min-w-0">
                         <p className="text-xs font-black text-white truncate">{selectedCustomer.name}</p>
                         <p className="text-[10px] text-cyan-300 font-mono">
-                          Match: {(selectedCustomer.matchConfidence ?? 96.5).toFixed(1)}% &bull; {biometricMode === 'palm' ? 'Palm 1:N' : scanMode === 'live' ? 'Live 1:N' : 'Demo'}
+                          Match: {(selectedCustomer.matchConfidence ?? 96.5).toFixed(1)}% &bull; {biometricMode === 'palm' ? 'Palm 1:N' : 'Live 1:N'}
                         </p>
                       </div>
                     </div>
@@ -964,71 +921,18 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                 </button>
               </div>
 
-              {/* Simulated Customer Switcher & Live Switch */}
-              <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider">
-                    Chagua Njia ya Utambuzi:
-                  </span>
-                  <div className="flex items-center gap-1 bg-black/50 p-1 rounded-xl border border-white/10 text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setScanMode('live');
-                        setSelectedCustomer(null);
-                        setFaceRecognitionStatus('idle');
-                      }}
-                      className={`px-2.5 py-1 rounded-lg font-bold ${scanMode === 'live' ? 'bg-cyan-500 text-neutral-950' : 'text-neutral-400 hover:text-white'}`}
-                    >
-                      Kamera Halisi (Live 1:N)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setScanMode('demo');
-                        setSelectedCustomer(customersList[0] || null);
-                      }}
-                      className={`px-2.5 py-1 rounded-lg font-bold ${scanMode === 'demo' ? 'bg-amber-500 text-neutral-950' : 'text-neutral-400 hover:text-white'}`}
-                    >
-                      Chagua Profaili (Demo)
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {customersList.slice(0, 8).map(c => {
-                    const isSelected = selectedCustomer?.id === c.id;
-                    const isReg = c.isRegistered !== false;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          setScanMode('demo');
-                          setSelectedCustomer(c);
-                          setFaceRecognitionStatus('idle');
-                        }}
-                        className={`p-2 rounded-xl flex items-center gap-2 text-left transition-all ${
-                          isSelected
-                            ? isReg
-                              ? 'bg-cyan-500/20 border border-cyan-400 text-white shadow-xs'
-                              : 'bg-amber-500/20 border border-amber-400 text-white shadow-xs'
-                            : 'bg-black/30 hover:bg-black/50 border border-white/5 text-neutral-400'
-                        }`}
-                      >
-                        <div className="relative shrink-0">
-                          <img src={c.avatar} alt={c.name} className="w-8 h-8 rounded-full object-cover" />
-                          <span className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border border-black ${isReg ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[11px] font-bold text-white truncate">{c.name.split(' ')[0]}</p>
-                          <p className={`text-[9px] font-mono ${isReg ? 'text-cyan-300' : 'text-amber-400 font-bold'}`}>
-                            {isReg ? '✓ FacePay Tayari' : '⚠️ Hajasajiliwa'}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+              {/* Live Biometric Mode Info */}
+              <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-between gap-2 text-xs">
+                <span className="text-neutral-300 font-bold">
+                  Wateja waliosajiliwa kwenye Kiosk ({customersList.length}) • Kamera Halisi 1:N Pekee
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveChallenge(createRandomLivenessChallenge(biometricMode))}
+                  className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-[10px] font-bold"
+                >
+                  Badilisha Zoezi la Uhai
+                </button>
               </div>
             </div>
 
@@ -1290,7 +1194,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               palmPhotoUrl: c?.palmPhotoUrl || newReg.palmPhotoUrl,
               palmHandedness: c?.palmHandedness || newReg.palmHandedness,
               biometricProfile: c?.biometricProfile,
-              avatar: c?.palmPhotoUrl || c?.photoUrl || newReg.palmPhotoUrl || CUSTOMERS_DB[0].avatar,
+              avatar: c?.palmPhotoUrl || c?.photoUrl || newReg.palmPhotoUrl || '',
               category: 'Mteja wa Palm Pay (Kiosk)',
               isRegistered: true,
               matchConfidence: 99.4,
@@ -1328,7 +1232,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               hasFaceEnrolled: true,
               hasPalmEnrolled: c?.hasPalmEnrolled,
               palmEmbeddingId: c?.palmEmbeddingId,
-              avatar: c?.photoUrl || newReg.photoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
+              avatar: c?.photoUrl || newReg.photoUrl || '',
               category: 'Mteja Aliyesajiliwa Mpya',
               isRegistered: true,
               matchConfidence: 99.6,

@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sliders,
   Store,
+  Trash2,
   Unlock,
   UserCheck,
   Users,
@@ -34,7 +35,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { formatLocationText } from '../../utils/locationFormat';
 
-type SubTabId = 'wallets' | 'withdrawals' | 'wakala' | 'facepay' | 'links' | 'ledger' | 'config';
+type SubTabId = 'wallets' | 'withdrawals' | 'wakala' | 'merchants' | 'facepay' | 'links' | 'ledger' | 'config';
 
 interface PapoPayOverviewPayload {
   summary: {
@@ -46,6 +47,10 @@ interface PapoPayOverviewPayload {
     totalWakalas: number;
     activeWakalas: number;
     totalWakalaFloat: number;
+    totalMerchants?: number;
+    activeMerchants?: number;
+    pendingFloatRequestsCount?: number;
+    pendingSettlementsCount?: number;
     faceEnrolledCount: number;
     faceDescriptorReadyCount: number;
     pendingDisbursementsCount: number;
@@ -83,6 +88,9 @@ interface PapoPayOverviewPayload {
   };
   wallets: any[];
   wakalas: any[];
+  merchants?: any[];
+  floatRequests?: any[];
+  settlementRequests?: any[];
   faceProfiles: any[];
   disbursements: any[];
   paymentLinks: any[];
@@ -111,6 +119,7 @@ export function PapoPayAdminCenter({
   const [walletFilter, setWalletFilter] = useState<'all' | 'has_balance' | 'has_escrow' | 'frozen' | 'face_enrolled'>('all');
   const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'processing' | 'completed' | 'failed'>('pending');
   const [wakalaSearch, setWakalaSearch] = useState('');
+  const [merchantSearch, setMerchantSearch] = useState('');
   const [faceSearch, setFaceSearch] = useState('');
   const [linkSearch, setLinkSearch] = useState('');
   const [ledgerView, setLedgerView] = useState<'transactions' | 'payments' | 'audit'>('transactions');
@@ -119,6 +128,8 @@ export function PapoPayAdminCenter({
   // Payout action inline inputs
   const [payoutRefInputs, setPayoutRefInputs] = useState<Record<string, string>>({});
   const [payoutReasonInputs, setPayoutReasonInputs] = useState<Record<string, string>>({});
+  const [settlementRefInputs, setSettlementRefInputs] = useState<Record<string, string>>({});
+  const [floatReviewNotes, setFloatReviewNotes] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   // Wallet Manage Modal
@@ -143,6 +154,12 @@ export function PapoPayAdminCenter({
   const [wakalaLocationInput, setWakalaLocationInput] = useState('');
   const [wakalaCommissionInput, setWakalaCommissionInput] = useState('1.2');
   const [wakalaReasonInput, setWakalaReasonInput] = useState('');
+
+  // Merchant Manage Modal
+  const [selectedMerchant, setSelectedMerchant] = useState<any | null>(null);
+  const [merchantFeeInput, setMerchantFeeInput] = useState('0');
+  const [merchantBusinessInput, setMerchantBusinessInput] = useState('');
+  const [merchantLocationInput, setMerchantLocationInput] = useState('');
 
   // FacePay Limit / Block / Delete State
   const [faceLimitDrafts, setFaceLimitDrafts] = useState<Record<string, string>>({});
@@ -344,6 +361,48 @@ export function PapoPayAdminCenter({
     }
   };
 
+  const handleTerminalAction = async (payload: Record<string, any>, busyId = 'terminal') => {
+    setBusyKey(busyId);
+    try {
+      const headers = await getAdminHeaders(true);
+      const resp = await fetch('/api/admin/papopay/terminal-action', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Hatua imeshindikana.');
+        return false;
+      }
+      toast.success(json.message || 'Imefanikiwa.');
+      await fetchOverview(true);
+      return true;
+    } catch (err: any) {
+      toast.error(err?.message || 'Hitilafu ya mtandao.');
+      return false;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSubmitMerchantModal = async () => {
+    if (!selectedMerchant) return;
+    const ok = await handleTerminalAction(
+      {
+        action: 'update_merchant_rates',
+        uid: selectedMerchant.uid,
+        feeRate: Number(merchantFeeInput || 0),
+        businessName: merchantBusinessInput.trim(),
+        location: merchantLocationInput.trim(),
+      },
+      `merchant-${selectedMerchant.uid}`
+    );
+    if (ok) {
+      setSelectedMerchant(null);
+    }
+  };
+
   const handleFaceAction = async (
     uid: string,
     action: 'update_daily_limit' | 'block_face' | 'unblock_face' | 'revoke_face' | 'delete_face',
@@ -490,6 +549,20 @@ export function PapoPayAdminCenter({
         formatLocationText(w.location).toLowerCase().includes(q)
     );
   }, [data?.wakalas, wakalaSearch]);
+
+  const filteredMerchants = useMemo(() => {
+    const list = data?.merchants || [];
+    const q = merchantSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (m) =>
+        String(m.businessName || '').toLowerCase().includes(q) ||
+        String(m.displayName || '').toLowerCase().includes(q) ||
+        String(m.phone || '').toLowerCase().includes(q) ||
+        String(m.stationId || '').toLowerCase().includes(q) ||
+        formatLocationText(m.location).toLowerCase().includes(q)
+    );
+  }, [data?.merchants, merchantSearch]);
 
   const filteredFaces = useMemo(() => {
     const list = data?.faceProfiles || [];
@@ -676,7 +749,8 @@ export function PapoPayAdminCenter({
         {[
           { id: 'wallets' as const, label: 'Pochi & Watumiaji', count: summary?.totalWallets },
           { id: 'withdrawals' as const, label: 'Kutoa Pesa & Lipa Namba', count: (summary?.pendingDisbursementsCount || 0) + (summary?.pendingLipaNambaOrdersCount || 0) },
-          { id: 'wakala' as const, label: 'Wakala & Kiosks', count: summary?.totalWakalas },
+          { id: 'wakala' as const, label: 'Wakala & Float', count: (summary?.totalWakalas || 0) + (summary?.pendingFloatRequestsCount || 0) },
+          { id: 'merchants' as const, label: 'Merchant POS & Settlement', count: (summary?.totalMerchants || 0) + (summary?.pendingSettlementsCount || 0) },
           { id: 'facepay' as const, label: 'FacePay Biometrics', count: summary?.faceEnrolledCount },
           { id: 'links' as const, label: 'Payment Links', count: data?.paymentLinks?.length },
           { id: 'ledger' as const, label: 'Ledger & Audit Logs' },
@@ -1053,124 +1127,422 @@ export function PapoPayAdminCenter({
       )}
 
       {/* ============================================================ */}
-      {/* TAB 3: WAKALA & KIOSKS NETWORK                               */}
+      {/* TAB 3: WAKALA & KIOSKS NETWORK + FLOAT TOP-UP QUEUE          */}
       {/* ============================================================ */}
       {subTab === 'wakala' && (
-        <div className="border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 rounded-2xl overflow-hidden">
-          <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
-                Wakala wa Mtaani &amp; Usimamizi wa Float
-              </h4>
-              <p className="text-xs text-neutral-500 mt-0.5">
-                Idhinisha au simamisha Wakala, ongeza au punguza Float ya biashara, na panga kiwango cha kamisheni.
-              </p>
+        <div className="space-y-4">
+          <div className="border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 rounded-2xl overflow-hidden">
+            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                  Wakala wa Mtaani, Ripoti ya Siku/Wiki &amp; Float
+                </h4>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  Idhinisha au simamisha Wakala, angalia miamala ya leo (24h) na wiki (7d), na panga kamisheni.
+                </p>
+              </div>
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={wakalaSearch}
+                  onChange={(e) => setWakalaSearch(e.target.value)}
+                  placeholder="Tafuta Wakala, eneo au simu..."
+                  className="pl-9 h-9 rounded-xl text-xs"
+                />
+              </div>
             </div>
-            <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <Input
-                value={wakalaSearch}
-                onChange={(e) => setWakalaSearch(e.target.value)}
-                placeholder="Tafuta Wakala, eneo au simu..."
-                className="pl-9 h-9 rounded-xl text-xs"
-              />
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 bg-neutral-50/70 dark:bg-neutral-800/40">
+                    <th className="py-3 px-4 font-semibold">Biashara / Wakala</th>
+                    <th className="py-3 px-4 font-semibold">Eneo &amp; Simu</th>
+                    <th className="py-3 px-4 font-semibold text-right">Leo (24h) / Wiki (7d)</th>
+                    <th className="py-3 px-4 font-semibold text-right">Wakala Float (TZS)</th>
+                    <th className="py-3 px-4 font-semibold text-right">Kamisheni (%)</th>
+                    <th className="py-3 px-4 font-semibold">Hali</th>
+                    <th className="py-3 px-4 font-semibold text-right">Hatua</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                  {filteredWakalas.map((wk) => {
+                    const isSuspended = wk.status === 'blocked' || wk.approvalStatus === 'suspended';
+                    return (
+                      <tr key={wk.uid} className="hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30">
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-neutral-900 dark:text-white">{wk.businessName}</div>
+                          <div className="text-[11px] font-mono text-neutral-500">
+                            {wk.displayName} · {wk.stationId || wk.walletId}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-neutral-600 dark:text-neutral-300">
+                          <div>{formatLocationText(wk.location, '-')}</div>
+                          <div className="text-[11px] font-mono text-neutral-400">{wk.phone || '-'}</div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          <div className="text-neutral-900 dark:text-white font-semibold">
+                            Leo: {wk.todayCount || 0} (TZS {Number(wk.todayVolume || 0).toLocaleString()})
+                          </div>
+                          <div className="text-[11px] text-neutral-500">
+                            Wiki: {wk.weekCount || 0} (TZS {Number(wk.weekVolume || 0).toLocaleString()})
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-neutral-900 dark:text-white">
+                          {Number(wk.wakalaFloatBalance || 0).toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          {Number(wk.commissionRate ?? 1.2).toFixed(1)}%
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                              isSuspended
+                                ? 'bg-red-100 text-red-700'
+                                : wk.approvalStatus === 'pending'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            {isSuspended ? 'Imesimamishwa' : wk.approvalStatus === 'pending' ? 'Inasubiri' : 'Active'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setSelectedWakala(wk);
+                                setWakalaModalAction('topup_float');
+                                setWakalaFloatInput('');
+                                setWakalaBusinessInput(wk.businessName || '');
+                                setWakalaLocationInput(formatLocationText(wk.location, ''));
+                                setWakalaCommissionInput(String(wk.commissionRate ?? 1.2));
+                                setWakalaReasonInput('');
+                              }}
+                              className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              Simamia Float
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={busyKey === `wk-st-${wk.uid}`}
+                              onClick={() =>
+                                handleWakalaAction(
+                                  { uid: wk.uid, action: isSuspended ? 'approve' : 'suspend' },
+                                  `wk-st-${wk.uid}`
+                                )
+                              }
+                              className={`h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                                isSuspended ? 'text-emerald-600' : 'text-red-600'
+                              }`}
+                            >
+                              {isSuspended ? 'Idhinisha' : 'Simamisha'}
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredWakalas.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-neutral-400">
+                        Hakuna akaunti ya Wakala iliyopatikana.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 bg-neutral-50/70 dark:bg-neutral-800/40">
-                  <th className="py-3 px-4 font-semibold">Biashara / Wakala</th>
-                  <th className="py-3 px-4 font-semibold">Eneo &amp; Simu</th>
-                  <th className="py-3 px-4 font-semibold text-right">Wakala Float (TZS)</th>
-                  <th className="py-3 px-4 font-semibold text-right">Kamisheni (%)</th>
-                  <th className="py-3 px-4 font-semibold">Hali</th>
-                  <th className="py-3 px-4 font-semibold text-right">Hatua</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {filteredWakalas.map((wk) => {
-                  const isSuspended = wk.status === 'blocked' || wk.approvalStatus === 'suspended';
-                  return (
-                    <tr key={wk.uid} className="hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30">
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-neutral-900 dark:text-white">{wk.businessName}</div>
-                        <div className="text-[11px] font-mono text-neutral-500">
-                          {wk.displayName} · {wk.walletId}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 text-neutral-600 dark:text-neutral-300">
-                        <div>{formatLocationText(wk.location, '-')}</div>
-                        <div className="text-[11px] font-mono text-neutral-400">{wk.phone || '-'}</div>
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-neutral-900 dark:text-white">
-                        {Number(wk.wakalaFloatBalance || 0).toLocaleString()}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums">
-                        {Number(wk.commissionRate ?? 1.2).toFixed(1)}%
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                            isSuspended
-                              ? 'bg-red-100 text-red-700'
-                              : wk.approvalStatus === 'pending'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-emerald-100 text-emerald-700'
-                          }`}
-                        >
-                          {isSuspended ? 'Imesimamishwa' : wk.approvalStatus === 'pending' ? 'Inasubiri' : 'Active'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setSelectedWakala(wk);
-                              setWakalaModalAction('topup_float');
-                              setWakalaFloatInput('');
-                              setWakalaBusinessInput(wk.businessName || '');
-                              setWakalaLocationInput(formatLocationText(wk.location, ''));
-                              setWakalaCommissionInput(String(wk.commissionRate ?? 1.2));
-                              setWakalaReasonInput('');
-                            }}
-                            className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
-                          >
-                            Simamia Float
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busyKey === `wk-st-${wk.uid}`}
-                            onClick={() =>
-                              handleWakalaAction(
-                                { uid: wk.uid, action: isSuspended ? 'approve' : 'suspend' },
-                                `wk-st-${wk.uid}`
-                              )
-                            }
-                            className={`h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                              isSuspended ? 'text-emerald-600' : 'text-red-600'
+          {/* FLOAT TOP-UP REQUESTS QUEUE */}
+          <div className="border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 rounded-2xl overflow-hidden">
+            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800">
+              <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                Maombi ya Kuongeza Float ya Mawakala ({(data?.floatRequests || []).filter((f: any) => f.status === 'pending').length} yanasubiri)
+              </h4>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Thibitisha malipo ya Wakala yaliyotumwa kwa Hazina ili Float iongezeke moja kwa moja kwenye kituo chake.
+              </p>
+            </div>
+            <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+              {(data?.floatRequests || []).slice(0, 30).map((fr: any) => (
+                <div key={fr.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-neutral-900 dark:text-white">{fr.wakalaName}</span>
+                      <span className="font-mono text-neutral-500">#{fr.id}</span>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        fr.status === 'approved' ? 'bg-emerald-100 text-emerald-700'
+                          : fr.status === 'rejected' ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {fr.status === 'approved' ? 'Imeidhinishwa' : fr.status === 'rejected' ? 'Imekataliwa' : 'Inasubiri'}
+                      </span>
+                    </div>
+                    <p className="text-neutral-500 font-mono mt-0.5">
+                      Kiasi: <strong className="text-neutral-900 dark:text-white">TZS {Number(fr.amount || 0).toLocaleString()}</strong> · {fr.methodLabel || fr.method} · Ref: {fr.reference || '-'}
+                    </p>
+                  </div>
+                  {fr.status === 'pending' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        value={floatReviewNotes[fr.id] || ''}
+                        onChange={(e) => setFloatReviewNotes((p) => ({ ...p, [fr.id]: e.target.value }))}
+                        placeholder="Maelezo / Rejea (hiari)..."
+                        className="h-8 w-44 rounded-lg text-xs"
+                      />
+                      <Button
+                        size="sm"
+                        disabled={busyKey === `fl-app-${fr.id}`}
+                        onClick={() =>
+                          handleTerminalAction(
+                            { action: 'approve_float_request', requestId: fr.id, reason: floatReviewNotes[fr.id] },
+                            `fl-app-${fr.id}`
+                          )
+                        }
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Idhinisha Float
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busyKey === `fl-rej-${fr.id}`}
+                        onClick={() =>
+                          handleTerminalAction(
+                            { action: 'reject_float_request', requestId: fr.id, reason: floatReviewNotes[fr.id] || 'Haikuhakikiwa' },
+                            `fl-rej-${fr.id}`
+                          )
+                        }
+                        className="h-8 px-3 rounded-lg text-red-600 text-xs font-semibold cursor-pointer"
+                      >
+                        Kataa
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {(!data?.floatRequests || data.floatRequests.length === 0) && (
+                <p className="py-8 text-center text-xs text-neutral-400">Hakuna maombi ya kuongeza Float bado.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* TAB 3B: MERCHANT POS TERMINALS & SETTLEMENT REQUESTS         */}
+      {/* ============================================================ */}
+      {subTab === 'merchants' && (
+        <div className="space-y-4">
+          <div className="border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 rounded-2xl overflow-hidden">
+            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                  Vituo vya Merchant POS, Ripoti ya Siku/Wiki &amp; Ada
+                </h4>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  Idhinisha au simamisha Merchant POS, panga kiwango cha ada (%), na kagua mauzo ya kila duka.
+                </p>
+              </div>
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={merchantSearch}
+                  onChange={(e) => setMerchantSearch(e.target.value)}
+                  placeholder="Tafuta Duka, POS ID au simu..."
+                  className="pl-9 h-9 rounded-xl text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 bg-neutral-50/70 dark:bg-neutral-800/40">
+                    <th className="py-3 px-4 font-semibold">Duka / Merchant POS</th>
+                    <th className="py-3 px-4 font-semibold">Eneo &amp; Simu</th>
+                    <th className="py-3 px-4 font-semibold text-right">Leo (24h) / Wiki (7d)</th>
+                    <th className="py-3 px-4 font-semibold text-right">Salio la Mauzo</th>
+                    <th className="py-3 px-4 font-semibold text-right">Ada (%)</th>
+                    <th className="py-3 px-4 font-semibold">Hali</th>
+                    <th className="py-3 px-4 font-semibold text-right">Hatua</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                  {filteredMerchants.map((mc) => {
+                    const isSuspended = mc.status === 'blocked' || mc.approvalStatus === 'suspended';
+                    return (
+                      <tr key={mc.uid} className="hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30">
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-neutral-900 dark:text-white">{mc.businessName}</div>
+                          <div className="text-[11px] font-mono text-neutral-500">
+                            {mc.displayName} · {mc.stationId || mc.walletId}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-neutral-600 dark:text-neutral-300">
+                          <div>{formatLocationText(mc.location, '-')}</div>
+                          <div className="text-[11px] font-mono text-neutral-400">{mc.phone || '-'}</div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          <div className="text-neutral-900 dark:text-white font-semibold">
+                            Leo: {mc.todayCount || 0} (TZS {Number(mc.todayVolume || 0).toLocaleString()})
+                          </div>
+                          <div className="text-[11px] text-neutral-500">
+                            Wiki: {mc.weekCount || 0} (TZS {Number(mc.weekVolume || 0).toLocaleString()})
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-neutral-900 dark:text-white">
+                          {Number(mc.unsettledSalesBalance || 0).toLocaleString()}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums">
+                          {Number(mc.feeRate || 0).toFixed(1)}%
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                              isSuspended
+                                ? 'bg-red-100 text-red-700'
+                                : mc.approvalStatus === 'pending'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-100 text-emerald-700'
                             }`}
                           >
-                            {isSuspended ? 'Idhinisha' : 'Simamisha'}
-                          </Button>
-                        </div>
+                            {isSuspended ? 'Imesimamishwa' : mc.approvalStatus === 'pending' ? 'Inasubiri' : 'Active'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setSelectedMerchant(mc);
+                                setMerchantFeeInput(String(mc.feeRate ?? 0));
+                                setMerchantBusinessInput(mc.businessName || '');
+                                setMerchantLocationInput(formatLocationText(mc.location, ''));
+                              }}
+                              className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              Hariri Ada
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={busyKey === `mc-st-${mc.uid}`}
+                              onClick={() =>
+                                handleTerminalAction(
+                                  { uid: mc.uid, action: isSuspended ? 'approve_merchant' : 'suspend_merchant' },
+                                  `mc-st-${mc.uid}`
+                                )
+                              }
+                              className={`h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                                isSuspended ? 'text-emerald-600' : 'text-red-600'
+                              }`}
+                            >
+                              {isSuspended ? 'Idhinisha' : 'Simamisha'}
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredMerchants.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-neutral-400">
+                        Hakuna akaunti ya Merchant POS iliyopatikana.
                       </td>
                     </tr>
-                  );
-                })}
-                {filteredWakalas.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-neutral-400">
-                      Hakuna akaunti ya Wakala iliyopatikana.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* MERCHANT SETTLEMENT REQUESTS QUEUE */}
+          <div className="border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 rounded-2xl overflow-hidden">
+            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800">
+              <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                Maombi ya Kuhamisha Mauzo ya Merchant (Settlement Requests · {(data?.settlementRequests || []).filter((s: any) => s.status === 'pending').length} yanasubiri)
+              </h4>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Kagua maombi ya wafanyabiashara kuhamisha mauzo kwenda Benki au M-Pesa.
+              </p>
+            </div>
+            <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+              {(data?.settlementRequests || []).slice(0, 30).map((sr: any) => (
+                <div key={sr.id} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-neutral-900 dark:text-white">{sr.merchantName}</span>
+                      <span className="font-mono text-neutral-500">#{sr.id}</span>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        sr.status === 'completed' ? 'bg-emerald-100 text-emerald-700'
+                          : sr.status === 'rejected' ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {sr.status === 'completed' ? 'Imelipwa' : sr.status === 'rejected' ? 'Imekataliwa' : 'Inasubiri'}
+                      </span>
+                    </div>
+                    <p className="text-neutral-500 font-mono mt-0.5">
+                      Kiasi: <strong className="text-neutral-900 dark:text-white">TZS {Number(sr.amount || 0).toLocaleString()}</strong> · {sr.methodLabel || sr.method} · Akaunti: {sr.accountNumber}
+                    </p>
+                  </div>
+                  {sr.status === 'pending' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        value={settlementRefInputs[sr.id] || ''}
+                        onChange={(e) => setSettlementRefInputs((p) => ({ ...p, [sr.id]: e.target.value }))}
+                        placeholder="Rejea ya Benki/M-Pesa..."
+                        className="h-8 w-44 rounded-lg text-xs font-mono"
+                      />
+                      <Button
+                        size="sm"
+                        disabled={busyKey === `st-app-${sr.id}`}
+                        onClick={() =>
+                          handleTerminalAction(
+                            {
+                              action: 'approve_settlement_request',
+                              requestId: sr.id,
+                              externalReference: settlementRefInputs[sr.id],
+                            },
+                            `st-app-${sr.id}`
+                          )
+                        }
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Idhinisha &amp; Lipa
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busyKey === `st-rej-${sr.id}`}
+                        onClick={() =>
+                          handleTerminalAction(
+                            {
+                              action: 'reject_settlement_request',
+                              requestId: sr.id,
+                              reason: settlementRefInputs[sr.id] || 'Imesitishwa kwa uhakiki',
+                            },
+                            `st-rej-${sr.id}`
+                          )
+                        }
+                        className="h-8 px-3 rounded-lg text-red-600 text-xs font-semibold cursor-pointer"
+                      >
+                        Kataa &amp; Rudisha
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {(!data?.settlementRequests || data.settlementRequests.length === 0) && (
+                <p className="py-8 text-center text-xs text-neutral-400">Hakuna maombi ya Settlement bado.</p>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1994,6 +2366,67 @@ export function PapoPayAdminCenter({
                 className="h-9 px-5 rounded-xl bg-neutral-900 text-white text-xs font-semibold cursor-pointer"
               >
                 Fungua Pochi
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL: MANAGE MERCHANT POS FEE & DETAILS                     */}
+      {/* ============================================================ */}
+      {selectedMerchant && (
+        <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between">
+              <div>
+                <h4 className="text-base font-bold">Hariri Merchant POS: {selectedMerchant.businessName}</h4>
+                <p className="text-xs font-mono text-neutral-500 mt-0.5">
+                  Salio la Mauzo: TZS {Number(selectedMerchant.unsettledSalesBalance || 0).toLocaleString()}
+                </p>
+              </div>
+              <button type="button" onClick={() => setSelectedMerchant(null)} className="p-1 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <div>
+                <Label className="text-xs text-neutral-500">Jina la Duka / Merchant</Label>
+                <Input
+                  value={merchantBusinessInput}
+                  onChange={(e) => setMerchantBusinessInput(e.target.value)}
+                  className="mt-1 h-9 rounded-xl"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Eneo</Label>
+                <Input
+                  value={merchantLocationInput}
+                  onChange={(e) => setMerchantLocationInput(e.target.value)}
+                  className="mt-1 h-9 rounded-xl"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Ada ya POS (%) kwa Muamala</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={merchantFeeInput}
+                  onChange={(e) => setMerchantFeeInput(e.target.value)}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setSelectedMerchant(null)} className="h-9 rounded-xl text-xs">
+                Ghairi
+              </Button>
+              <Button
+                disabled={busyKey === `merchant-${selectedMerchant.uid}`}
+                onClick={handleSubmitMerchantModal}
+                className="h-9 px-5 rounded-xl bg-neutral-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Hifadhi Mipangilio
               </Button>
             </div>
           </div>

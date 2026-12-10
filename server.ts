@@ -87,10 +87,32 @@ import { lookupPublicRideByIdOrCode, pingPublicRideViewer } from "./api/_lib/pub
 import {
   adminManageFaceProfile,
   adminManagePaymentLink,
+  adminManageTerminalAndRequest,
   adminManageWakala,
   adminPerformWalletAction,
   getPapoPayAdminOverview,
 } from "./api/_lib/papopayAdmin";
+import {
+  deleteMerchantProduct,
+  executeCustomerBillPayment,
+  executeCustomerNfcPay,
+  executeStationQrPayment,
+  getMerchantPortalProfile,
+  getOrInitCustomerVirtualCard,
+  getWakalaPortalProfile,
+  listCustomerNotifications,
+  listCustomerStudentCards,
+  listMerchantCatalog,
+  lookupPublicReceiptById,
+  markCustomerNotificationsRead,
+  saveCustomerStudentCard,
+  saveMerchantProduct,
+  submitMerchantSettlement,
+  submitWakalaFloatTopUp,
+  topUpCustomerStudentCard,
+  updateCustomerVirtualCard,
+  withdrawWakalaCommission,
+} from "./api/_lib/portalFinance";
 
 dotenv.config();
 
@@ -1848,9 +1870,9 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       }
       const rawScope = String(req.query.scope || "wakala").toLowerCase();
       const scope: "wakala" | "merchant" | "all" =
-        rawScope === "merchant" ? "merchant" : rawScope === "all" && roleCheck.user.role === "admin" ? "all" : "wakala";
+        rawScope === "merchant" ? "merchant" : rawScope === "all" && roleCheck.role === "admin" ? "all" : "wakala";
       const wakalaId = req.query.wakalaId ? String(req.query.wakalaId).trim() : undefined;
-      const isAdmin = roleCheck.user.role === "admin";
+      const isAdmin = roleCheck.role === "admin";
       const transactions = await listPortalTransactions(dbAdmin, {
         scope,
         wakalaUid: isAdmin && !wakalaId ? undefined : roleCheck.user.uid,
@@ -2074,10 +2096,252 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         type: result.type,
         amount: result.amount,
         commission: result.commission,
+        merchantFee: result.merchantFee,
+        merchantNetCredited: result.merchantNetCredited,
+        wakalaNewFloat: result.wakalaNewFloat,
+        wakalaNewCommission: result.wakalaNewCommission,
       });
     } catch (err: any) {
       console.error("[Wakala Face Tx] Error:", err);
       return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhifadhi muamala." });
+    }
+  });
+
+  // Merchant POS Catalog & Settlement Endpoints
+  app.get("/api/merchant/catalog", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const products = await listMerchantCatalog(dbAdmin, roleCheck.user.uid);
+      return res.json({ ok: true, products });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load catalog" });
+    }
+  });
+
+  app.post("/api/merchant/catalog", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await saveMerchantProduct(dbAdmin, roleCheck.user.uid, {
+        id: typeof body.id === "string" ? body.id : undefined,
+        name: String(body.name || ""),
+        price: Number(body.price || 0),
+        stock: Number(body.stock ?? 0),
+        category: typeof body.category === "string" ? body.category : undefined,
+        sku: typeof body.sku === "string" ? body.sku : undefined,
+      });
+      if (!result.ok) return res.status(400).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to save product" });
+    }
+  });
+
+  app.delete("/api/merchant/catalog/:id", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const result = await deleteMerchantProduct(dbAdmin, roleCheck.user.uid, String(req.params.id || ""));
+      if (!result.ok) return res.status(400).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to delete product" });
+    }
+  });
+
+  app.get("/api/merchant/profile", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const profile = await getMerchantPortalProfile(dbAdmin, roleCheck.user.uid);
+      return res.json({ ok: true, profile });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load merchant profile" });
+    }
+  });
+
+  app.post("/api/merchant/settlement", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await submitMerchantSettlement(dbAdmin, roleCheck.user.uid, {
+        amount: Number(body.amount || 0),
+        method: body.method === "bank" ? "bank" : "mpesa",
+        accountNumber: String(body.accountNumber || ""),
+        accountName: typeof body.accountName === "string" ? body.accountName : undefined,
+      });
+      if (!result.ok) return res.status(400).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Settlement failed" });
+    }
+  });
+
+  // Wakala Profile, Float Top-Up & Commission Withdrawal Endpoints
+  app.get("/api/wakala/profile", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const profile = await getWakalaPortalProfile(dbAdmin, roleCheck.user.uid);
+      return res.json({ ok: true, profile });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load wakala profile" });
+    }
+  });
+
+  app.post("/api/wakala/float-topup", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await submitWakalaFloatTopUp(dbAdmin, roleCheck.user.uid, {
+        amount: Number(body.amount || 0),
+        method: ["mpesa", "tigo", "bank", "admin_request"].includes(body.method) ? body.method : "mpesa",
+        reference: typeof body.reference === "string" ? body.reference : undefined,
+        note: typeof body.note === "string" ? body.note : undefined,
+      });
+      if (!result.ok) return res.status(400).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Float top-up failed" });
+    }
+  });
+
+  app.post("/api/wakala/commission-withdraw", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await withdrawWakalaCommission(dbAdmin, roleCheck.user.uid, {
+        amount: body.amount !== undefined ? Number(body.amount) : undefined,
+        destination: ["float", "wallet", "mpesa"].includes(body.destination) ? body.destination : "float",
+        phone: typeof body.phone === "string" ? body.phone : undefined,
+      });
+      if (!result.ok) return res.status(400).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Commission withdrawal failed" });
+    }
+  });
+
+  // Send / Resend Official POS / Wakala Receipt to Customer WhatsApp
+  app.post("/api/payments/send-pos-receipt-whatsapp", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const txId = String(body.txId || "").trim();
+      if (!txId) return res.status(400).json({ ok: false, error: "Taja txId ya risiti." });
+
+      const lookup = await lookupPublicReceiptById(dbAdmin, txId);
+      const paySnap = await dbAdmin.collection("payments").doc(txId).get().catch(() => null);
+      const payData = paySnap?.exists ? paySnap.data() || {} : {};
+      const rawPhone = String(payData.customerPhone || payData.normalizedPhone || body.customerPhone || "").replace(/\D/g, "");
+      if (rawPhone.length < 9) {
+        return res.status(400).json({ ok: false, error: "Namba ya WhatsApp ya mteja haikupatikana." });
+      }
+
+      const appBase = (process.env.APP_PUBLIC_URL || getPublicAppBaseUrl()).replace(/\/+$/, "");
+      const verifyUrl = `${appBase}/verify-receipt/${encodeURIComponent(txId)}`;
+      const amount = Number(payData.amount || lookup.receipt?.amount || body.amount || 0);
+      const storeName = String(payData.wakalaName || lookup.receipt?.businessName || body.storeName || "PapoPay POS");
+
+      const waRes = await sendMetaOutboundMessage({
+        channel: "whatsapp",
+        recipientId: rawPhone,
+        text:
+          `🧾 *RISITI RASMI YA PAPOPAY POS*\n` +
+          `🔖 Rejea: *#${txId}*\n\n` +
+          `• Duka / Kituo: *${storeName}*\n` +
+          `• Kiasi Kilicholipwa: *TZS ${amount.toLocaleString()}/=*\n` +
+          `• Njia ya Uthibitisho: *${payData.securityMethod || lookup.receipt?.securityMethod || "Face/Palm + PIN"}*\n\n` +
+          `🔎 Hakiki risiti hii mtandaoni:\n${verifyUrl}`,
+      });
+
+      return res.json({
+        ok: true,
+        sent: Boolean(waRes?.sent),
+        verifyUrl,
+        message: "Risiti imetumwa kikamilifu kwenye WhatsApp ya mteja.",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to send WhatsApp receipt" });
+    }
+  });
+
+  // Public Receipt Verification Endpoint (supports POS, Wakala, Bills, NFC & Orders)
+  app.get("/api/payments/verify-receipt/:id", async (req, res) => {
+    try {
+      const result = await lookupPublicReceiptById(dbAdmin, String(req.params.id || ""));
+      if (!result.ok) return res.status(404).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Verification failed" });
     }
   });
 
@@ -2855,6 +3119,272 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
+  // Customer Bill Payments (LUKU / DAWASA / AzamTV / DStv / Vocha)
+  app.post("/api/wallet/pay-bill", async (req, res) => {
+    try {
+      const body = req.body || {};
+      let boundUid: string | undefined;
+      if (req.headers.authorization) {
+        const authRes = await verifyUserBearerToken(req.headers.authorization);
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+        }
+        boundUid = authRes.user.uid;
+      }
+      const senderPhone = typeof body.phone === "string" ? body.phone.trim() : undefined;
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : typeof body.wt === "string" ? body.wt.trim() : "";
+      const hasValidWaToken = Boolean(senderPhone && waToken && verifyWhatsAppWalletToken(waToken, senderPhone));
+      if (!boundUid && !hasValidWaToken) {
+        return res.status(401).json({ ok: false, error: "Tafadhali ingia kwenye akaunti yako ya PapoPay." });
+      }
+
+      const result = await executeCustomerBillPayment(dbAdmin, {
+        uid: boundUid,
+        phone: hasValidWaToken ? senderPhone : undefined,
+        billType: ["luku", "dawasa", "tv", "vocha"].includes(body.billType) ? body.billType : "dawasa",
+        provider: String(body.provider || "LUKU"),
+        accountNumber: String(body.accountNumber || ""),
+        amount: Number(body.amount || 0),
+        pin: typeof body.pin === "string" ? body.pin : undefined,
+      });
+      if (!result.ok) {
+        return res.status(result.code === "INVALID_PIN" || result.code === "LOCKED" ? 403 : 400).json(result);
+      }
+
+      const notifyDigits = String(result.phone || senderPhone || "").replace(/\D/g, "");
+      if (notifyDigits.length >= 9) {
+        sendMetaOutboundMessage({
+          channel: "whatsapp",
+          recipientId: notifyDigits,
+          text:
+            `🧾 *RISITI YA MALIPO YA BILI (#${result.txId})*\n\n` +
+            `• Huduma: *${body.provider || body.billType}*\n` +
+            `• Akaunti / Mita: *${body.accountNumber}*\n` +
+            (result.lukuToken ? `⚡ *TOKEN YA LUKU:*\n*${result.lukuToken}*\n• Units: *${result.unitsKwh} kWh*\n` : "") +
+            `• Kiasi: *TZS ${Number(body.amount || 0).toLocaleString()}/=*\n` +
+            `• Salio Jipya: *TZS ${Number(result.newBalance || 0).toLocaleString()}/=*`,
+        }).catch(() => {});
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Bill payment failed" });
+    }
+  });
+
+  // Customer NFC Tap-to-Pay (Restaurant / Daladala / Retail)
+  app.post("/api/wallet/nfc-pay", async (req, res) => {
+    try {
+      const body = req.body || {};
+      let boundUid: string | undefined;
+      if (req.headers.authorization) {
+        const authRes = await verifyUserBearerToken(req.headers.authorization);
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+        }
+        boundUid = authRes.user.uid;
+      }
+      const senderPhone = typeof body.phone === "string" ? body.phone.trim() : undefined;
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : typeof body.wt === "string" ? body.wt.trim() : "";
+      const hasValidWaToken = Boolean(senderPhone && waToken && verifyWhatsAppWalletToken(waToken, senderPhone));
+      if (!boundUid && !hasValidWaToken) {
+        return res.status(401).json({ ok: false, error: "Tafadhali ingia kwenye akaunti yako ya PapoPay." });
+      }
+
+      const result = await executeCustomerNfcPay(dbAdmin, {
+        uid: boundUid,
+        phone: hasValidWaToken ? senderPhone : undefined,
+        merchantName: String(body.merchantName || "PapoPay NFC"),
+        description: String(body.description || "NFC Tap-to-Pay"),
+        category: ["restaurant", "transport", "retail"].includes(body.category) ? body.category : "restaurant",
+        amount: Number(body.amount || 0),
+        pin: typeof body.pin === "string" ? body.pin : undefined,
+      });
+      if (!result.ok) {
+        return res.status(result.code === "INVALID_PIN" || result.code === "LOCKED" ? 403 : 400).json(result);
+      }
+
+      const notifyDigits = String(result.phone || senderPhone || "").replace(/\D/g, "");
+      if (notifyDigits.length >= 9) {
+        sendMetaOutboundMessage({
+          channel: "whatsapp",
+          recipientId: notifyDigits,
+          text:
+            `📲 *MALIPO YA NFC YAMEKAMILIKA (#${result.txId})*\n\n` +
+            `• Sehemu: *${body.merchantName || "NFC Terminal"}*\n` +
+            `• Kiasi: *TZS ${Number(body.amount || 0).toLocaleString()}/=*\n` +
+            `• Salio Jipya: *TZS ${Number(result.newBalance || 0).toLocaleString()}/=*`,
+        }).catch(() => {});
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "NFC payment failed" });
+    }
+  });
+
+  // Customer Station QR / Station Code + PIN Payment (Wakala Cash-Out or Merchant POS Pay)
+  app.post("/api/wallet/station-pay", async (req, res) => {
+    try {
+      const body = req.body || {};
+      let boundUid: string | undefined;
+      if (req.headers.authorization) {
+        const authRes = await verifyUserBearerToken(req.headers.authorization);
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+        }
+        boundUid = authRes.user.uid;
+      }
+      const senderPhone = typeof body.phone === "string" ? body.phone.trim() : undefined;
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : typeof body.wt === "string" ? body.wt.trim() : "";
+      const hasValidWaToken = Boolean(senderPhone && waToken && verifyWhatsAppWalletToken(waToken, senderPhone));
+      if (!boundUid && !hasValidWaToken) {
+        return res.status(401).json({ ok: false, error: "Tafadhali ingia kwenye akaunti yako ya PapoPay." });
+      }
+
+      const result = await executeStationQrPayment(dbAdmin, {
+        uid: boundUid,
+        phone: hasValidWaToken ? senderPhone : undefined,
+        stationCode: String(body.stationCode || ""),
+        operation: body.operation === "merchant_pay" ? "merchant_pay" : "wakala_withdraw",
+        amount: Number(body.amount || 0),
+        pin: String(body.pin || ""),
+        note: typeof body.note === "string" ? body.note : undefined,
+      });
+      if (!result.ok) {
+        return res.status(result.code === "INVALID_PIN" || result.code === "PIN_NOT_SET" || result.code === "LOCKED" ? 403 : 400).json(result);
+      }
+      const notifyDigits = String(result.phone || senderPhone || "").replace(/\D/g, "");
+      if (notifyDigits.length >= 9) {
+        sendMetaOutboundMessage({
+          channel: "whatsapp",
+          recipientId: notifyDigits,
+          text:
+            `✅ *MUAMALA WA KITUO UMEKAMILIKA (#${result.txId})*\n\n` +
+            `• Kituo: *${result.stationName}*\n` +
+            `• Kiasi: *TZS ${Number(body.amount || 0).toLocaleString()}/=*\n` +
+            `• Salio Jipya: *TZS ${Number(result.newBalance || 0).toLocaleString()}/=*`,
+        }).catch(() => {});
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Station payment failed" });
+    }
+  });
+
+  // Student Smart Cards & Virtual Mastercard Endpoints (Per-User Server-Persisted)
+  app.get("/api/wallet/student-cards", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const cards = await listCustomerStudentCards(dbAdmin, authRes.user.uid);
+      return res.json({ ok: true, cards });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load student cards" });
+    }
+  });
+
+  app.post("/api/wallet/student-cards", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await saveCustomerStudentCard(dbAdmin, authRes.user.uid, {
+        studentName: String(body.studentName || ""),
+        schoolName: String(body.schoolName || ""),
+        dailyLimit: Number(body.dailyLimit || 2000),
+      });
+      if (!result.ok) return res.status(400).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to save student card" });
+    }
+  });
+
+  app.post("/api/wallet/student-cards/topup", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await topUpCustomerStudentCard(dbAdmin, authRes.user.uid, {
+        cardId: String(body.cardId || ""),
+        amount: Number(body.amount || 0),
+        pin: typeof body.pin === "string" ? body.pin : undefined,
+      });
+      if (!result.ok) return res.status(400).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Top-up failed" });
+    }
+  });
+
+  app.get("/api/wallet/virtual-card", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const userDoc = await dbAdmin.collection("users").doc(authRes.user.uid).get().catch(() => null);
+      const userData = userDoc?.exists ? userDoc.data() || {} : {};
+      const holderName = String(
+        userData.displayName || userData.name || authRes.user.email?.split("@")[0] || authRes.user.phoneNumber || ""
+      ).trim() || undefined;
+      const card = await getOrInitCustomerVirtualCard(dbAdmin, authRes.user.uid, holderName);
+      return res.json({ ok: true, card });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load virtual card" });
+    }
+  });
+
+  app.post("/api/wallet/virtual-card", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await updateCustomerVirtualCard(dbAdmin, authRes.user.uid, {
+        isFrozen: typeof body.isFrozen === "boolean" ? body.isFrozen : undefined,
+        dailyLimit: body.dailyLimit !== undefined ? Number(body.dailyLimit) : undefined,
+        regenerateCvv: Boolean(body.regenerateCvv),
+      });
+      if (!result.ok) return res.status(400).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to update virtual card" });
+    }
+  });
+
+  app.get("/api/wallet/notifications", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const notifications = await listCustomerNotifications(dbAdmin, authRes.user.uid, Number(req.query.limit || 40));
+      return res.json({ ok: true, notifications });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load notifications" });
+    }
+  });
+
+  app.post("/api/wallet/notifications/read", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const result = await markCustomerNotificationsRead(dbAdmin, authRes.user.uid, req.body?.ids);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to update notifications" });
+    }
+  });
+
   // Admin Treasury Overview (Pending Withdrawals, Ledger, Audit Logs, Settings & Fees)
   app.get("/api/admin/wallet/overview", async (req, res) => {
     try {
@@ -3136,6 +3666,35 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       return res.json(result);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Wakala action failed" });
+    }
+  });
+
+  // PapoPay Admin Terminal & Float/Settlement Requests Action (Merchant POS + Float/Settlement approvals)
+  app.post("/api/admin/papopay/terminal-action", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const body = req.body || {};
+      const result = await adminManageTerminalAndRequest(dbAdmin, {
+        action: body.action,
+        uid: body.uid,
+        requestId: body.requestId,
+        feeRate: body.feeRate !== undefined ? Number(body.feeRate) : undefined,
+        businessName: body.businessName,
+        location: body.location,
+        reason: body.reason,
+        externalReference: body.externalReference,
+        actorUid: authRes.admin.uid,
+        actorEmail: authRes.admin.email,
+      });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Terminal action failed" });
     }
   });
 

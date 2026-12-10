@@ -32,6 +32,12 @@ import {
   RegisteredFaceCustomer,
   BiometricEnrollmentMeta
 } from '../../lib/faceRegistry';
+import {
+  ActiveLivenessChallenge,
+  createRandomLivenessChallenge,
+  evaluateFaceChallengeFrame,
+  evaluatePalmChallengeFrame,
+} from './livenessChallenge';
 import { toast } from 'sonner';
 
 export type BusinessType = 'duka' | 'mgahawa' | 'hotel' | 'general_wakala';
@@ -58,22 +64,8 @@ export interface VerifiedCustomer {
   isRegistered: boolean;
   matchConfidence?: number;
   biometricAssertionToken?: string;
-  source?: 'firestore' | 'local' | 'demo';
+  source?: 'firestore' | 'local';
 }
-
-const DEFAULT_DEMO_CUSTOMER: VerifiedCustomer = {
-  id: 'cust_baraka_demo',
-  name: 'Baraka Juma Mrema (Demo)',
-  phone: '0754 892 100',
-  faceEmbeddingId: 'EMB-TZ-DAR-9821-DEMO',
-  hasFaceEnrolled: true,
-  hasPalmEnrolled: true,
-  palmEmbeddingId: 'PALM-TZ-DAR-9821-DEMO',
-  avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-  isRegistered: true,
-  matchConfidence: 99.2,
-  source: 'demo'
-};
 
 const MERCHANT_ITEMS_PRESETS: Record<BusinessType, { id: string; name: string; price: number; icon: string }[]> = {
   duka: [
@@ -145,7 +137,6 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   const [biometricMode, setBiometricMode] = useState<'face' | 'palm'>('face');
   const [matchedCustomer, setMatchedCustomer] = useState<VerifiedCustomer | null>(null);
   const [registeredPool, setRegisteredPool] = useState<RegisteredFaceCustomer[]>([]);
-  const [verificationMode, setVerificationMode] = useState<'live' | 'demo_registered' | 'demo_unregistered'>('live');
   const [customerPinInput, setCustomerPinInput] = useState('');
   const [isDepositIdentityConfirmed, setIsDepositIdentityConfirmed] = useState(false);
   const [airKeyboardTarget, setAirKeyboardTarget] = useState<'pin' | 'deposit' | 'withdraw' | null>(null);
@@ -160,7 +151,10 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   const [lastReceipt, setLastReceipt] = useState<any | null>(null);
 
   // Telemetry & Liveness
-  const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(false);
+  const [requireSmileOrBlink, setRequireSmileOrBlink] = useState(true);
+  const [activeChallenge, setActiveChallenge] = useState<ActiveLivenessChallenge>(() =>
+    createRandomLivenessChallenge('face')
+  );
   const [liveConfidence, setLiveConfidence] = useState(0);
   const [liveDistance, setLiveDistance] = useState(45);
   const [liveLux, setLiveLux] = useState(85);
@@ -194,6 +188,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     setFaceSystemStatus('scanning');
     setCustomerPinInput('');
     setIsDepositIdentityConfirmed(false);
+    setActiveChallenge(createRandomLivenessChallenge(nextMode));
     triggerHapticTap();
   };
 
@@ -283,8 +278,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   }, [isOpen]);
 
   // REAL 1:N BIOMETRIC SYSTEM SEARCH (FACE ID OR PALM PAY)
-  const executeLiveSystemSearch = async (overrideMode?: 'live' | 'demo_registered' | 'demo_unregistered') => {
-    const modeToUse = overrideMode || verificationMode;
+  const executeLiveSystemSearch = async () => {
     const activeMode = biometricModeRef.current;
     const runId = ++searchRunIdRef.current;
     isPosSearchingRef.current = true;
@@ -300,34 +294,6 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     );
 
     try {
-      if (modeToUse === 'demo_unregistered') {
-        setFaceSystemStatus('unregistered');
-        setMatchedCustomer(null);
-        triggerHapticTap();
-        speak(
-          activeMode === 'palm'
-            ? 'Samahani, kiganja hiki hakijasajiliwa kwenye mfumo wa PapoPay. Tafadhali sajili kiganja chako sasa.'
-            : 'Samahani, sura yako haipo kwenye mfumo wa PapoPay. Tafadhali sajili uso wako sasa.'
-        );
-        toast.error(
-          activeMode === 'palm'
-            ? 'Kiganja Hakijasajiliwa! Tafadhali sajili kiganja.'
-            : 'Sura Haipo Kwenye Mfumo! Tafadhali sajili uso wako.',
-          { icon: '⚠️' }
-        );
-        return;
-      }
-
-      if (modeToUse === 'demo_registered') {
-        setMatchedCustomer(DEFAULT_DEMO_CUSTOMER);
-        setFaceSystemStatus('matched');
-        playPaymentChime();
-        triggerHapticTap();
-        speak(`Mteja ${DEFAULT_DEMO_CUSTOMER.name.split(' ')[0]} ametambuliwa (Hali ya Mfano).`);
-        toast.success(`Mteja wa Mfano Ametambuliwa: ${DEFAULT_DEMO_CUSTOMER.name}`, { icon: '✅' });
-        return;
-      }
-
       // LIVE 1:N BIOMETRIC RECOGNITION — capture frozen frame synchronously before lookup
       const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
       if (!frozenCanvas) {
@@ -339,7 +305,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       }
 
       if (activeMode === 'palm') {
-        const palmCandidates = registeredPool.filter((c) => c.hasPalmEnrolled === true && c.source !== 'demo');
+        const palmCandidates = registeredPool.filter((c) => c.hasPalmEnrolled === true);
         const res = await identifyCustomerByPalm(frozenCanvas, palmCandidates, {
           mirrored: false,
           sourceAlreadyMirrored: true,
@@ -348,7 +314,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {
             pinchCount: livePalmPinchCount,
-            livenessObserved: livePalmObserved
+            livenessObserved: livePalmObserved || activeChallenge.completed
           }
         });
 
@@ -368,8 +334,8 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
 
         if (res.status === 'spoof_suspected') {
           setFaceSystemStatus('scanning');
-          speak('Tafadhali kunja vidole kidogo kisha uvifungue kuthibitisha uhai wa kiganja.');
-          toast.warning(res.message || 'Kunja na ufungue vidole kuthibitisha uhai wa kiganja.');
+          speak(activeChallenge.promptSw);
+          toast.warning(res.message || activeChallenge.promptSw);
           return;
         }
 
@@ -392,11 +358,11 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
             palmPhotoUrl: c.palmPhotoUrl,
             palmHandedness: c.palmHandedness,
             biometricProfile: c.biometricProfile,
-            avatar: c.palmPhotoUrl || res.probePhotoUrl || c.photoUrl,
+            avatar: c.palmPhotoUrl || res.probePhotoUrl || c.photoUrl || '',
             isRegistered: true,
             matchConfidence: res.match?.confidencePct || 96.5,
             biometricAssertionToken: res.biometricAssertionToken || c.biometricAssertionToken,
-            source: c.source
+            source: c.source === 'local' ? 'local' : 'firestore'
           };
 
           setMatchedCustomer(verified);
@@ -416,7 +382,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         return;
       }
 
-      const enrolledCandidates = registeredPool.filter((c) => c.isRegistered && c.source !== 'demo');
+      const enrolledCandidates = registeredPool.filter((c) => c.isRegistered);
       const res = await identifyCustomerFromCamera(frozenCanvas, enrolledCandidates, {
         mirrored: false,
         maxDistance: 0.57,
@@ -424,7 +390,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         requireLiveness: requireSmileOrBlink,
         livenessSignals: {
           blinkCount: liveBlinks,
-          isSmiling: liveSmiling
+          isSmiling: liveSmiling || activeChallenge.completed
         }
       });
 
@@ -472,7 +438,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           isRegistered: true,
           matchConfidence: res.match?.confidencePct || 96.5,
           biometricAssertionToken: res.biometricAssertionToken || c.biometricAssertionToken,
-          source: c.source
+          source: c.source === 'local' ? 'local' : 'firestore'
         };
 
         setMatchedCustomer(verified);
@@ -506,15 +472,20 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     setLiveQualityHint(data.qualityHint);
     setLiveBlinks(data.blinkCount);
     setLiveSmiling(data.isSmiling);
+    if (requireSmileOrBlink && biometricModeRef.current === 'face') {
+      setActiveChallenge((prev) =>
+        prev.mode === 'face' ? evaluateFaceChallengeFrame(prev, { ...data, yawDeg: data.headYaw }) : prev
+      );
+    }
 
-    if (verificationMode !== 'live' || biometricModeRef.current !== 'face') return;
+    if (biometricModeRef.current !== 'face') return;
 
     if (data.detected && (data.qualityOk || data.confidence >= 72)) {
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
         posFaceDebounceRef.current++;
         if (posFaceDebounceRef.current >= 3) {
           posFaceDebounceRef.current = 0;
-          executeLiveSystemSearch('live');
+          executeLiveSystemSearch();
         }
       }
     } else {
@@ -529,15 +500,18 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     setLivePalmQualityHint(data.qualityHint);
     setLivePalmPinchCount(data.pinchCount);
     setLivePalmObserved(data.livenessObserved);
+    if (requireSmileOrBlink && biometricModeRef.current === 'palm') {
+      setActiveChallenge((prev) => (prev.mode === 'palm' ? evaluatePalmChallengeFrame(prev, data) : prev));
+    }
 
-    if (verificationMode !== 'live' || biometricModeRef.current !== 'palm') return;
+    if (biometricModeRef.current !== 'palm') return;
 
     if (data.detected && data.isPalmFacing && data.isPalmOpen && data.qualityOk) {
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
         posPalmDebounceRef.current++;
         if (posPalmDebounceRef.current >= 3) {
           posPalmDebounceRef.current = 0;
-          executeLiveSystemSearch('live');
+          executeLiveSystemSearch();
         }
       }
     } else {
@@ -767,7 +741,6 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     customer?: RegisteredFaceCustomer;
   }) => {
     setIsFaceEnrollOpen(false);
-    setVerificationMode('live');
 
     const c = data.customer;
     const newCust: VerifiedCustomer = {
@@ -779,7 +752,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       faceEmbeddingId: c?.faceEmbeddingId || data.embeddingId,
       faceDescriptor: c?.faceDescriptor || data.faceDescriptor,
       faceTemplates: c?.faceTemplates || data.faceTemplates,
-      avatar: c?.photoUrl || data.photoUrl || DEFAULT_DEMO_CUSTOMER.avatar,
+      avatar: c?.photoUrl || data.photoUrl || '',
       isRegistered: true,
       matchConfidence: 99.6,
       biometricAssertionToken: c?.biometricAssertionToken,
@@ -804,7 +777,6 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     customer?: RegisteredFaceCustomer;
   }) => {
     setIsPalmEnrollOpen(false);
-    setVerificationMode('live');
     const c = data.customer;
     const newCust: VerifiedCustomer = {
       id: c?.id || `cust_${Date.now()}`,
@@ -821,7 +793,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       palmPhotoUrl: c?.palmPhotoUrl || data.palmPhotoUrl,
       palmHandedness: c?.palmHandedness || data.palmHandedness,
       biometricProfile: c?.biometricProfile,
-      avatar: c?.palmPhotoUrl || c?.photoUrl || data.palmPhotoUrl || DEFAULT_DEMO_CUSTOMER.avatar,
+      avatar: c?.palmPhotoUrl || c?.photoUrl || data.palmPhotoUrl || '',
       isRegistered: true,
       matchConfidence: 99.4,
       biometricAssertionToken: c?.biometricAssertionToken,
@@ -1203,15 +1175,40 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 </motion.div>
               )}
 
+              {/* Active Liveness Prompt Overlay */}
+              {requireSmileOrBlink && faceSystemStatus === 'scanning' && (
+                <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
+                  <div
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border backdrop-blur-md flex items-center gap-2 ${
+                      activeChallenge.completed
+                        ? 'bg-emerald-950/90 border-emerald-400/50 text-emerald-300'
+                        : 'bg-black/80 border-amber-400/40 text-amber-200'
+                    }`}
+                  >
+                    <span>
+                      {activeChallenge.completed
+                        ? 'Uhai Umethibitishwa ✓'
+                        : `Zoezi la Uhai: ${activeChallenge.promptSw}`}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {/* CASE 2: MATCHED CUSTOMER */}
               {matchedCustomer && faceSystemStatus === 'matched' && (
                 <div className="absolute bottom-3 inset-x-3 z-20 bg-black/85 backdrop-blur-md p-3 rounded-2xl border border-emerald-500/40 flex items-center justify-between">
                   <div className="flex items-center gap-2.5">
-                    <img
-                      src={matchedCustomer.avatar}
-                      alt="Avatar"
-                      className="w-10 h-10 rounded-full object-cover border-2 border-emerald-400"
-                    />
+                    {matchedCustomer.avatar ? (
+                      <img
+                        src={matchedCustomer.avatar}
+                        alt="Avatar"
+                        className="w-10 h-10 rounded-full object-cover border-2 border-emerald-400"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-full bg-emerald-500/20 text-emerald-300 font-black text-sm flex items-center justify-center border-2 border-emerald-400">
+                        {matchedCustomer.name.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
                     <div>
                       <div className="flex items-center gap-1.5">
                         <p className="text-xs font-black text-white leading-tight">
@@ -1230,12 +1227,12 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
               )}
             </div>
 
-            {/* LIVE SYSTEM CONTROLS & MODE SWITCHER */}
+            {/* LIVE SYSTEM CONTROLS */}
             <div className="w-full bg-neutral-900/60 p-3.5 rounded-2xl border border-white/5 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => executeLiveSystemSearch(verificationMode)}
+                  onClick={() => executeLiveSystemSearch()}
                   className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
@@ -1268,53 +1265,13 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 )}
               </div>
 
-              {/* Mode toggle: Live 1:N Biometrics vs Demo tests */}
-              <div className="flex items-center gap-1 bg-black/50 p-1 rounded-xl border border-white/10 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVerificationMode('live');
-                    setMatchedCustomer(null);
-                    setFaceSystemStatus('scanning');
-                    toast.info('Hali ya Kamera Halisi (1:N Face ID) imewashwa.');
-                  }}
-                  className={`px-2.5 py-1 rounded-lg font-bold transition-all ${
-                    verificationMode === 'live'
-                      ? 'bg-cyan-500 text-neutral-950'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
-                >
-                  Kamera Halisi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVerificationMode('demo_registered');
-                    executeLiveSystemSearch('demo_registered');
-                  }}
-                  className={`px-2.5 py-1 rounded-lg font-bold transition-all ${
-                    verificationMode === 'demo_registered'
-                      ? 'bg-emerald-500 text-neutral-950'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
-                >
-                  Demo Aliyesajiliwa
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVerificationMode('demo_unregistered');
-                    executeLiveSystemSearch('demo_unregistered');
-                  }}
-                  className={`px-2.5 py-1 rounded-lg font-bold transition-all ${
-                    verificationMode === 'demo_unregistered'
-                      ? 'bg-amber-500 text-neutral-950'
-                      : 'text-neutral-400 hover:text-white'
-                  }`}
-                >
-                  Demo Mgeni
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setActiveChallenge(createRandomLivenessChallenge(biometricMode))}
+                className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-cyan-300"
+              >
+                Badilisha Zoezi la Uhai
+              </button>
             </div>
           </div>
 
@@ -1450,7 +1407,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                               setIsDepositIdentityConfirmed(false);
                               setMatchedCustomer(null);
                               setFaceSystemStatus('scanning');
-                              executeLiveSystemSearch(verificationMode);
+                              executeLiveSystemSearch();
                             }}
                             className="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-neutral-200 font-bold text-xs cursor-pointer"
                           >
@@ -1508,7 +1465,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                     </p>
                     <button
                       type="button"
-                      onClick={() => executeLiveSystemSearch(verificationMode)}
+                      onClick={() => executeLiveSystemSearch()}
                       className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs cursor-pointer"
                     >
                       {biometricMode === 'palm' ? 'Skani Kiganja cha Mteja Sasa' : 'Skani Sura ya Mteja Sasa'}
@@ -1866,8 +1823,11 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
               </div>
 
               <div className="flex flex-col items-center justify-center p-2.5 bg-white rounded-2xl">
-                <QRCodeSVG value={`https://papo.tz/receipt/${lastReceipt.id}`} size={75} />
-                <span className="text-[9px] text-neutral-600 font-mono mt-1">EFD Digital Receipt BOT</span>
+                <QRCodeSVG
+                  value={`${typeof window !== 'undefined' ? window.location.origin : 'https://papopay.tz'}/verify-receipt/${encodeURIComponent(lastReceipt.id)}`}
+                  size={75}
+                />
+                <span className="text-[9px] text-neutral-600 font-mono mt-1">Scan QR Kuhakiki Risiti</span>
               </div>
 
               <button
