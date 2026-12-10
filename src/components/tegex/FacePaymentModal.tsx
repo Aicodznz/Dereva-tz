@@ -17,7 +17,8 @@ import {
   Activity,
   AlertTriangle,
   UserX,
-  UserPlus
+  UserPlus,
+  Camera
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
@@ -60,6 +61,7 @@ interface FacePaymentModalProps {
 }
 
 type LivenessPhase =
+  | 'standby'
   | 'initializing'
   | 'align_center'
   | 'blink_detect'
@@ -82,7 +84,8 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
   whatsappPhone = '',
   isRegistered = true
 }) => {
-  const [phase, setPhase] = useState<LivenessPhase>('initializing');
+  const [phase, setPhase] = useState<LivenessPhase>('standby');
+  const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
   const [progress, setProgress] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
@@ -109,9 +112,12 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const timersRef = useRef<NodeJS.Timeout[]>([]);
+  const isCameraOpenRef = useRef<boolean>(false);
+  isCameraOpenRef.current = isCameraOpen;
+  const cameraStartedAtRef = useRef<number>(0);
 
   // Real-time liveness progression refs
-  const phaseRef = useRef<LivenessPhase>('initializing');
+  const phaseRef = useRef<LivenessPhase>('standby');
   const enrolledPoolRef = useRef<RegisteredFaceCustomer[]>([]);
   const blinkBaseRef = useRef<number>(0);
   const smileObservedRef = useRef<boolean>(false);
@@ -165,6 +171,14 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
     }
+    if (videoRef.current) {
+      const existing = videoRef.current.srcObject as MediaStream | null;
+      if (existing) {
+        existing.getTracks().forEach((track) => track.stop());
+      }
+      videoRef.current.srcObject = null;
+    }
+    setIsCameraOpen(false);
   };
 
   const captureFrame = () => {
@@ -186,6 +200,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
   const triggerSpoofAttackTest = () => {
     clearAllTimers();
+    stopCamera();
     verifyingLockRef.current = false;
     setPhase('spoof_rejected');
     setLivenessScore(14.2);
@@ -197,6 +212,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
   const triggerUnregisteredFaceTest = () => {
     clearAllTimers();
+    stopCamera();
     verifyingLockRef.current = false;
     setPhase('unregistered');
     setErrorMessage('Uso Haujasajiliwa Kwenye Mfumo (Face Not Registered)');
@@ -209,21 +225,24 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     if (verifyingLockRef.current) return;
     const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
     if (!frozenCanvas) {
-      setPhase('align_center');
-      setProgress(25);
+      stopCamera();
+      setPhase('standby');
+      setProgress(0);
       return;
     }
 
     verifyingLockRef.current = true;
     clearAllTimers();
     captureFrame();
+    stopCamera();
     setPhase('verifying');
     setProgress(92);
 
     try {
       const checkRes = await identifyCustomerFromCamera(frozenCanvas, enrolledPoolRef.current, {
         mirrored: false,
-        maxDistance: 0.57,
+        maxDistance: 0.47,
+        enforceQuality: true,
         enforceAntiSpoof: true,
         requireLiveness: false,
         livenessSignals: {
@@ -249,18 +268,18 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       if (checkRes.status === 'auth_error') {
         verifyingLockRef.current = false;
         setCapturedPhoto(null);
-        setPhase('align_center');
-        setProgress(30);
-        toast.warning(checkRes.message || 'Thibitisha kuingia kwenye akaunti yako kisha skani tena.');
+        setPhase('standby');
+        setProgress(0);
+        toast.warning(checkRes.message || 'Thibitisha kuingia kwenye akaunti yako kisha washa kamera kuskani tena.');
         return;
       }
 
       if (checkRes.status === 'no_face' || checkRes.status === 'low_quality') {
         verifyingLockRef.current = false;
         setCapturedPhoto(null);
-        setPhase('align_center');
-        setProgress(30);
-        toast.warning(checkRes.message || 'Weka uso wako wazi kwenye mwanga mzuri na jaribu tena.');
+        setPhase('standby');
+        setProgress(0);
+        toast.warning(checkRes.message || 'Uso haukuonekana wazi. Bofya Washa Kamera na ujaribu tena kwenye mwanga mzuri.');
         return;
       }
 
@@ -312,8 +331,10 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       timersRef.current.push(t6);
     } catch {
       verifyingLockRef.current = false;
-      setPhase('align_center');
-      toast.error('Hitilafu ya uthibitishaji wa uso. Tafadhali jaribu tena.');
+      stopCamera();
+      setPhase('standby');
+      setProgress(0);
+      toast.error('Hitilafu ya uthibitishaji wa uso. Bofya Washa Kamera kujaribu tena.');
     }
   };
 
@@ -362,6 +383,8 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
+      cameraStartedAtRef.current = Date.now();
+      setIsCameraOpen(true);
 
       ensureFaceModelsLoaded().catch(() => {});
       const pool = await loadRegisteredFaceCustomers();
@@ -384,6 +407,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       playStepBeep(640, 100);
       speakInstruction('Weka uso wako katikati ya mduara');
     } catch {
+      stopCamera();
       setPhase('error');
       setErrorMessage('Kamera haijapatikana. Tafadhali ruhusu kamera ili uthibitishe uso wako.');
       toast.error('Kamera inahitajika kuthibitisha uso kwa malipo!');
@@ -392,6 +416,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
   // Real-time 68-landmark & EAR blink / smile liveness state machine
   const handleFaceTracked = (info: FaceTrackResult) => {
+    if (!isCameraOpenRef.current) return;
     setFaceConfidence(info.confidence);
     setLightingQuality(info.brightness);
     setDistanceCm(info.distanceCm);
@@ -422,6 +447,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       if (spoofTicksRef.current >= 6) {
         spoofTicksRef.current = 0;
         clearAllTimers();
+        stopCamera();
         verifyingLockRef.current = false;
         setPhase('spoof_rejected');
         setLivenessScore(info.antiSpoofScore ?? 18);
@@ -435,9 +461,13 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       spoofTicksRef.current = 0;
     }
 
-    if (currentPhase === 'align_center' && info.qualityOk) {
+    if (currentPhase === 'align_center' && Date.now() - cameraStartedAtRef.current < 900) {
+      return;
+    }
+
+    if (currentPhase === 'align_center' && info.usingRealLandmarks && info.qualityOk) {
       alignTicksRef.current += 1;
-      if (alignTicksRef.current >= 3) {
+      if (alignTicksRef.current >= 4) {
         alignTicksRef.current = 0;
         blinkBaseRef.current = info.blinkCount;
         setPhase('blink_detect');
@@ -485,7 +515,12 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      startCamera();
+      stopCamera();
+      ensureFaceModelsLoaded().catch(() => {});
+      setPhase('standby');
+      setProgress(0);
+      setCapturedPhoto(null);
+      setErrorMessage(null);
       const fpsInterval = setInterval(() => {
         setFps(Math.floor(28 + Math.random() * 4));
       }, 1500);
@@ -493,7 +528,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     } else {
       clearAllTimers();
       stopCamera();
-      setPhase('initializing');
+      setPhase('standby');
       setProgress(0);
       setCapturedPhoto(null);
     }
@@ -638,13 +673,16 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                 playsInline
                 muted
                 autoPlay
-                className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
+                className={`absolute inset-0 w-full h-full object-cover scale-x-[-1] transition-opacity duration-200 ${
+                  isCameraOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
               />
 
               <BiometricFaceCanvas
                 videoRef={videoRef}
+                isVideoActive={isCameraOpen}
                 onFaceTracked={handleFaceTracked}
-                phase={phase}
+                phase={phase === 'standby' ? 'align_center' : phase}
                 isUnregistered={phase === 'unregistered'}
                 hudMode={hudMode}
                 faceConfidence={faceConfidence}
@@ -658,6 +696,24 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
               {capturedPhoto && (
                 <img src={capturedPhoto} alt="Face" className="absolute inset-0 w-full h-full object-cover" />
+              )}
+
+              {/* Standby Overlay before clicking Camera button */}
+              {!isCameraOpen && phase === 'standby' && (
+                <div className="absolute inset-0 bg-[#060b16]/95 backdrop-blur-md flex flex-col items-center justify-center p-5 text-center z-20 space-y-2.5">
+                  <div className="w-14 h-14 rounded-2xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 flex items-center justify-center">
+                    <Camera className="w-7 h-7" />
+                  </div>
+                  <p className="text-xs font-black text-white">Kamera Imezimwa (Standby)</p>
+                  <button
+                    type="button"
+                    onClick={() => startCamera()}
+                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Washa Kamera</span>
+                  </button>
+                </div>
               )}
 
               {/* Spoof Rejected Overlay */}
@@ -716,6 +772,18 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
             {/* Instruction Banner & Interactive Prompt */}
             <div className="mt-3 text-center max-w-xs space-y-1">
+              {phase === 'standby' && (
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-center gap-2 text-cyan-300 font-black text-sm">
+                    <Camera className="w-4 h-4" />
+                    <span>Kamera Ipo Tayari</span>
+                  </div>
+                  <p className="text-[11px] text-neutral-400">
+                    Bofya &ldquo;Washa Kamera&rdquo; ili kuanza kuskani uso wako.
+                  </p>
+                </div>
+              )}
+
               {phase === 'initializing' && (
                 <div className="flex items-center justify-center gap-2 text-cyan-400 font-bold text-sm">
                   <RefreshCw className="w-4 h-4 animate-spin" />
@@ -849,8 +917,14 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
               }}
               className="flex-1 min-h-[44px] py-2.5 rounded-2xl bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/30 text-cyan-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>{phase === 'spoof_rejected' ? 'Rudia Ukiwa Uso Halisi' : 'Rudia Utambuzi'}</span>
+              {isCameraOpen ? <RefreshCw className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+              <span>
+                {phase === 'spoof_rejected'
+                  ? 'Washa Kamera (Uso Halisi)'
+                  : !isCameraOpen
+                  ? 'Washa Kamera Kuskani'
+                  : 'Rudia Utambuzi'}
+              </span>
             </button>
             <button
               type="button"

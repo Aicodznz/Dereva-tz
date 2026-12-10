@@ -807,7 +807,7 @@ export async function identifyCustomerFromCamera(
 }> {
   const probe = await extractFaceBiometrics(source, {
     mirrored: options?.mirrored ?? true,
-    enforceQuality: options?.enforceQuality ?? false
+    enforceQuality: options?.enforceQuality ?? true
   });
   if (!probe.ok) {
     return {
@@ -855,7 +855,7 @@ export async function identifyCustomerFromCamera(
     };
   }
 
-  const maxDist = options?.maxDistance ?? 0.57;
+  const maxDist = Math.min(0.48, options?.maxDistance ?? 0.47);
   const waToken = options?.waToken || getWaTokenFromLocation();
   const headers = await getBiometricRequestHeaders();
 
@@ -876,40 +876,7 @@ export async function identifyCustomerFromCamera(
     return { status: res.status, json };
   };
 
-  let { status: httpStatus, json } = await callServerVerify(probe.descriptor);
-
-  // Mirror-invariant retry if initial orientation didn't match (unless ambiguous or throttled/unauthorized)
-  if (
-    httpStatus === 200 &&
-    json?.ok &&
-    !json?.matched &&
-    json?.reasonCode !== 'ambiguous_match' &&
-    json?.reasonCode !== 'no_enrolled_vectors' &&
-    json?.reasonCode !== 'needs_reenroll'
-  ) {
-    const flippedProbe = await withTimeout(
-      extractFaceBiometrics(source, {
-        mirrored: !(options?.mirrored ?? true),
-        enforceQuality: false,
-        allowAngledPose: true
-      }),
-      3500,
-      null as any
-    );
-    if (flippedProbe && flippedProbe.ok) {
-      const flippedAttempt = await callServerVerify(flippedProbe.descriptor);
-      if (
-        flippedAttempt.status === 200 &&
-        (flippedAttempt.json?.matched ||
-          (typeof flippedAttempt.json?.distance === 'number' &&
-            typeof json?.distance === 'number' &&
-            flippedAttempt.json.distance < json.distance))
-      ) {
-        httpStatus = flippedAttempt.status;
-        json = flippedAttempt.json;
-      }
-    }
-  }
+  const { status: httpStatus, json } = await callServerVerify(probe.descriptor);
 
   if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) {
     return {

@@ -977,10 +977,16 @@ export async function verifyFaceProbeServer(
     };
   }
 
-  const perCandidateBest: Array<{ rec: InternalBiometricRecord; bestDist: number; bestCos: number }> = [];
+  const perCandidateBest: Array<{
+    rec: InternalBiometricRecord;
+    bestDist: number;
+    bestCos: number;
+    centroidDist: number;
+  }> = [];
   for (const rec of candidates) {
     const vectors: number[][] = [];
-    if (rec.faceDescriptor) vectors.push(l2NormalizeServer(rec.faceDescriptor));
+    const normCentroid = rec.faceDescriptor ? l2NormalizeServer(rec.faceDescriptor) : null;
+    if (normCentroid) vectors.push(normCentroid);
     if (rec.faceTemplates) {
       for (const t of rec.faceTemplates) vectors.push(l2NormalizeServer(t.descriptor));
     }
@@ -994,19 +1000,26 @@ export async function verifyFaceProbeServer(
         bestCos = cos;
       }
     }
-    perCandidateBest.push({ rec, bestDist, bestCos });
+    const centroidDist = normCentroid ? euclideanDistance(probe, normCentroid) : bestDist;
+    perCandidateBest.push({ rec, bestDist, bestCos, centroidDist });
   }
 
-  perCandidateBest.sort((a, b) => a.bestDist - b.bestDist);
+  perCandidateBest.sort((a, b) => a.bestDist - b.bestDist || b.bestCos - a.bestCos);
   const top = perCandidateBest[0];
   const second = perCandidateBest[1];
 
   const reqMax = Number(params.maxDistance);
-  const MAX_FACE_DIST = Number.isFinite(reqMax) ? Math.min(0.59, Math.max(0.38, reqMax)) : 0.57;
-  const minCosine = 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2;
-  const MIN_AMBIGUITY_GAP = 0.025;
+  // Strict 1:N ResNet-34 face verification threshold (prevents unregistered strangers from false-matching on warmup/low-contrast frames)
+  const MAX_FACE_DIST = Number.isFinite(reqMax) ? Math.min(0.48, Math.max(0.36, reqMax)) : 0.47;
+  const minCosine = Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
+  const MIN_AMBIGUITY_GAP = 0.045;
 
-  if (!top || (top.bestDist > MAX_FACE_DIST && top.bestCos < minCosine)) {
+  if (
+    !top ||
+    top.bestDist > MAX_FACE_DIST ||
+    top.bestCos < minCosine ||
+    top.centroidDist > MAX_FACE_DIST + 0.055
+  ) {
     return {
       ok: true,
       matched: false,
@@ -1022,8 +1035,8 @@ export async function verifyFaceProbeServer(
   if (
     second &&
     second.rec.dto.id !== top.rec.dto.id &&
-    second.bestDist <= MAX_FACE_DIST &&
-    top.bestDist > 0.45 &&
+    second.bestDist <= MAX_FACE_DIST + 0.03 &&
+    top.bestDist > 0.36 &&
     second.bestDist - top.bestDist < MIN_AMBIGUITY_GAP
   ) {
     return {

@@ -13,7 +13,7 @@ import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
 import { PalmRegistrationModal } from './PalmRegistrationModal';
 import { AirVirtualKeyboard } from './AirVirtualKeyboard';
-import { ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
+import { captureFrozenVideoCanvas, ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
 import { ensurePalmModelsLoaded, PalmTemplateEntry } from '../../lib/palmBiometrics';
 import {
   subscribeEnrolledFaceCustomers,
@@ -153,6 +153,14 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const isCameraOpenRef = useRef<boolean>(false);
+  isCameraOpenRef.current = isCameraOpen;
+  const cameraStartedAtRef = useRef<number>(0);
+  const [pendingAutoScan, setPendingAutoScan] = useState(false);
+  const pendingAutoScanRef = useRef<boolean>(false);
+  pendingAutoScanRef.current = pendingAutoScan;
+  const autoScanDebounceRef = useRef<number>(0);
 
   // Price presets based on Mode
   const getModeFare = (mode: KioskMode) => {
@@ -184,29 +192,57 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
     } catch {}
   };
 
-  const startCamera = async () => {
-    try {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
+  const stopCamera = () => {
+    autoScanDebounceRef.current = 0;
+    setPendingAutoScan(false);
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach(t => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      const existing = videoRef.current.srcObject as MediaStream | null;
+      if (existing) {
+        existing.getTracks().forEach(t => t.stop());
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false
-      });
+      videoRef.current.srcObject = null;
+    }
+    setIsCameraOpen(false);
+  };
+
+  const startCamera = async (): Promise<boolean> => {
+    try {
+      stopCamera();
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: false
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      }
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
+      cameraStartedAtRef.current = Date.now();
+      autoScanDebounceRef.current = 0;
+      setFaceRecognitionStatus('idle');
+      setIsCameraOpen(true);
+      return true;
     } catch (err) {
-      console.warn("Kiosk camera using simulation fallback", err);
-    }
-  };
-
-  const stopCamera = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      mediaStreamRef.current = null;
+      console.warn("Kiosk camera open error", err);
+      stopCamera();
+      toast.error('Kamera haikufunguka. Tafadhali ruhusu kamera kwenye kivinjari chako.');
+      return false;
     }
   };
 
@@ -246,7 +282,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      startCamera();
+      stopCamera();
       setSelectedCustomer(null);
       setFaceRecognitionStatus('idle');
       const interval = setInterval(() => {
@@ -262,9 +298,17 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
     return () => stopCamera();
   }, [isOpen]);
 
+  useEffect(() => {
+    if (isKioskEnrollOpen || isKioskPalmEnrollOpen) {
+      stopCamera();
+    }
+  }, [isKioskEnrollOpen, isKioskPalmEnrollOpen]);
+
   // Execute Real-Time Face or Palm Recognition & Payment
-  const triggerFaceRecognitionPass = async () => {
+  const runFrozenKioskScan = async () => {
     if (isScanning) return;
+    setPendingAutoScan(false);
+    autoScanDebounceRef.current = 0;
     setIsScanning(true);
     setIsGateOpen(false);
     setFaceRecognitionStatus('idle');
@@ -277,8 +321,12 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
     try {
       let target: SimulatedCustomer | null = null;
 
-      if (!videoRef.current || videoRef.current.readyState < 2 || videoRef.current.videoWidth === 0) {
-        toast.error('Kamera haiko hewani! Ruhusu kamera ili kuskani bayometriki.');
+      const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
+      // Close hardware camera immediately after capturing the probe frame
+      stopCamera();
+
+      if (!frozenCanvas) {
+        toast.error('Kamera haiko hewani! Washa kamera kisha ujaribu tena.');
         setIsScanning(false);
         return;
       }
@@ -305,8 +353,9 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             source: c.source
           }));
 
-        const res = await identifyCustomerByPalm(videoRef.current, palmPool, {
-          mirrored: true,
+        const res = await identifyCustomerByPalm(frozenCanvas, palmPool, {
+          mirrored: false,
+          sourceAlreadyMirrored: true,
           maxDistance: 0.70,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
@@ -384,9 +433,9 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
             source: c.source
           }));
 
-        const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
-          mirrored: true,
-          maxDistance: 0.57,
+        const res = await identifyCustomerFromCamera(frozenCanvas, livePool, {
+          mirrored: false,
+          maxDistance: 0.47,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {
@@ -618,6 +667,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  stopCamera();
                   setBiometricMode('face');
                   setFaceRecognitionStatus('idle');
                   setSelectedCustomer(null);
@@ -634,6 +684,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  stopCamera();
                   setBiometricMode('palm');
                   setFaceRecognitionStatus('idle');
                   setSelectedCustomer(null);
@@ -664,17 +715,37 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                   playsInline
                   muted
                   autoPlay
-                  className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
+                  className={`absolute inset-0 w-full h-full object-cover scale-x-[-1] transition-opacity duration-200 ${
+                    isCameraOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
                 />
 
                 {/* Live Face Mesh or Palm HandLandmarker Biometric HUD */}
                 {biometricMode === 'palm' ? (
                   <BiometricPalmCanvas
                     videoRef={videoRef}
+                    isVideoActive={isCameraOpen}
                     onPalmTracked={(track) => {
+                      if (!isCameraOpenRef.current) return;
                       setLivePalmTrack(track);
                       if (requireSmileOrBlink) {
                         setActiveChallenge((prev) => (prev.mode === 'palm' ? evaluatePalmChallengeFrame(prev, track) : prev));
+                      }
+                      if (
+                        pendingAutoScanRef.current &&
+                        !isScanning &&
+                        Date.now() - cameraStartedAtRef.current >= 900 &&
+                        (!requireSmileOrBlink || activeChallenge.completed) &&
+                        track.detected &&
+                        track.isPalmFacing &&
+                        track.isPalmOpen &&
+                        track.qualityOk
+                      ) {
+                        autoScanDebounceRef.current += 1;
+                        if (autoScanDebounceRef.current >= 3) {
+                          autoScanDebounceRef.current = 0;
+                          runFrozenKioskScan();
+                        }
                       }
                     }}
                     mirrored={true}
@@ -697,12 +768,31 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                 ) : (
                   <BiometricFaceCanvas
                     videoRef={videoRef}
+                    isVideoActive={isCameraOpen}
                     onFaceTracked={(track) => {
+                      if (!isCameraOpenRef.current) return;
                       setLiveTrack(track);
                       if (requireSmileOrBlink) {
                         setActiveChallenge((prev) =>
                           prev.mode === 'face' ? evaluateFaceChallengeFrame(prev, { ...track, yawDeg: track.headYaw }) : prev
                         );
+                      }
+                      if (
+                        pendingAutoScanRef.current &&
+                        !isScanning &&
+                        Date.now() - cameraStartedAtRef.current >= 900 &&
+                        (!requireSmileOrBlink || activeChallenge.completed) &&
+                        track.detected &&
+                        track.usingRealLandmarks &&
+                        track.qualityOk &&
+                        track.qualityScore >= 52 &&
+                        track.sharpness >= 18
+                      ) {
+                        autoScanDebounceRef.current += 1;
+                        if (autoScanDebounceRef.current >= 3) {
+                          autoScanDebounceRef.current = 0;
+                          runFrozenKioskScan();
+                        }
                       }
                     }}
                     phase={
@@ -722,11 +812,39 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                   />
                 )}
 
+                {/* Standby Overlay when Camera is Closed */}
+                {!isCameraOpen && !isGateOpen && faceRecognitionStatus !== 'unregistered' && (
+                  <div className="absolute inset-0 z-30 bg-[#060b16]/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-3">
+                    <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_25px_rgba(6,182,212,0.2)]">
+                      <Camera className="w-8 h-8" />
+                    </div>
+                    <div className="space-y-1 max-w-xs">
+                      <h4 className="text-sm sm:text-base font-black text-white">
+                        Kamera Imezimwa (Standby)
+                      </h4>
+                      <p className="text-[11px] text-neutral-400 leading-relaxed">
+                        Bofya kitufe hapa chini kufungua kamera kwa {biometricMode === 'palm' ? 'Palm Pay' : 'Face ID'}. Baada ya kuskani itajifunga kiotomatiki.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => startCamera()}
+                      className="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Washa Kamera Kuskani</span>
+                    </button>
+                  </div>
+                )}
+
                 {/* HUD Top Bar */}
                 <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono text-cyan-300 bg-black/70 px-3 py-1.5 rounded-2xl backdrop-blur-md border border-cyan-500/30 tabular-nums">
                   <div className="flex items-center gap-2">
                     <span className={`w-2 h-2 rounded-full ${
-                      (biometricMode === 'palm' ? livePalmTrack.detected : liveTrack.detected)
+                      !isCameraOpen
+                        ? 'bg-neutral-500'
+                        : (biometricMode === 'palm' ? livePalmTrack.detected : liveTrack.detected)
                         ? 'bg-emerald-400'
                         : 'bg-amber-400'
                     }`} />
@@ -734,7 +852,9 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                       {biometricMode === 'palm' ? 'KIOSK-PALM' : 'KIOSK-CAM'}
                     </span>
                     <span className="hidden sm:inline text-cyan-300">
-                      {biometricMode === 'palm'
+                      {!isCameraOpen
+                        ? 'Kamera Imezimwa'
+                        : biometricMode === 'palm'
                         ? livePalmTrack.detected
                           ? `${fps} FPS · ${livePalmTrack.qualityHint}`
                           : 'Inasubiri Kiganja'
@@ -742,6 +862,16 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                         ? `${fps} FPS · ${liveTrack.qualityHint}`
                         : 'Inasubiri Uso'}
                     </span>
+                    {isCameraOpen && (
+                      <button
+                        type="button"
+                        onClick={() => stopCamera()}
+                        className="px-2 py-0.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Funga</span>
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 bg-black/60 p-0.5 rounded-lg border border-white/10">
                     {(['mesh', 'neural_box', 'liveness_depth'] as BiometricHudMode[]).map((m) => (
@@ -760,7 +890,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                 </div>
 
                 {/* Active Liveness Challenge Prompt */}
-                {requireSmileOrBlink && !selectedCustomer && !isGateOpen && faceRecognitionStatus !== 'unregistered' && (
+                {isCameraOpen && requireSmileOrBlink && !selectedCustomer && !isGateOpen && faceRecognitionStatus !== 'unregistered' && (
                   <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
                     <div
                       className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border backdrop-blur-md flex items-center gap-2 ${
@@ -859,10 +989,14 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setFaceRecognitionStatus('idle')}
-                        className="px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs transition-colors cursor-pointer"
+                        onClick={() => {
+                          setFaceRecognitionStatus('idle');
+                          startCamera();
+                        }}
+                        className="px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
-                        Funga Ilani
+                        <Camera className="w-4 h-4" />
+                        <span>Skani Tena</span>
                       </button>
                     </div>
                   </motion.div>
@@ -874,7 +1008,25 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                 <button
                   type="button"
                   disabled={isScanning}
-                  onClick={triggerFaceRecognitionPass}
+                  onClick={async () => {
+                    if (!isCameraOpenRef.current) {
+                      const ok = await startCamera();
+                      if (!ok) return;
+                      setPendingAutoScan(true);
+                      if (requireSmileOrBlink && !activeChallenge.completed) {
+                        toast.info(`Kamera imewashwa. ${activeChallenge.promptSw}`);
+                        speak(activeChallenge.promptSw);
+                      } else {
+                        speak(
+                          biometricMode === 'palm'
+                            ? 'Kamera imewashwa. Weka kiganja mbele ya kamera.'
+                            : 'Kamera imewashwa. Tazama mbele ya kamera.'
+                        );
+                      }
+                      return;
+                    }
+                    await runFrozenKioskScan();
+                  }}
                   className="flex-1 min-h-[46px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm shadow-xl shadow-cyan-600/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60 cursor-pointer"
                 >
                   {isScanning ? (
@@ -882,6 +1034,15 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                       <RefreshCw className="w-5 h-5 animate-spin" />
                       <span>
                         {biometricMode === 'palm' ? 'Inachanganua Alama 96-D...' : 'Inachanganua Alama 128-D...'}
+                      </span>
+                    </>
+                  ) : !isCameraOpen ? (
+                    <>
+                      <Camera className="w-5 h-5" />
+                      <span>
+                        {kioskMode === 'transit_gate'
+                          ? `Washa Kamera • Fungua Geti`
+                          : `Washa Kamera • Lipa TZS ${getModeFare(kioskMode).toLocaleString()}`}
                       </span>
                     </>
                   ) : (

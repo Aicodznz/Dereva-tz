@@ -57,6 +57,7 @@ interface BiometricFaceCanvasProps {
   distanceCm?: number;
   className?: string;
   videoRef?: React.RefObject<HTMLVideoElement | null>;
+  isVideoActive?: boolean;
   onFaceTracked?: (info: FaceTrackResult) => void;
 }
 
@@ -116,6 +117,7 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
   distanceCm = 45,
   className = '',
   videoRef,
+  isVideoActive = true,
   onFaceTracked
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -130,6 +132,7 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
     mirrored,
     lightingQuality,
     distanceCm,
+    isVideoActive,
     onFaceTracked
   });
   propsRef.current = {
@@ -139,6 +142,7 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
     mirrored,
     lightingQuality,
     distanceCm,
+    isVideoActive,
     onFaceTracked
   };
 
@@ -333,13 +337,29 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
 
       const video = videoRef?.current;
       const isVideoActive = Boolean(
-        video &&
+        propsRef.current.isVideoActive !== false &&
+          video &&
+          video.srcObject &&
           video.readyState >= 2 &&
           !video.paused &&
           !video.ended &&
           video.videoWidth > 0 &&
           video.videoHeight > 0
       );
+
+      if (!isVideoActive) {
+        cachedNeuralAnalysis = null;
+        cachedNativeFace = null;
+        lastNeuralSuccessTime = 0;
+        lastDetectedRef.current = false;
+        targetLandmarksNormRef.current = [];
+        smoothLandmarksRef.current = [];
+        noseDepthHistoryRef.current = [];
+        targetCoordsRef.current.usingRealLandmarks = false;
+        targetCoordsRef.current.qualityOk = false;
+        targetCoordsRef.current.qualityScore = 0;
+        targetCoordsRef.current.confidence = 0;
+      }
 
       // Compute exact CSS object-cover video->canvas projection so 68-mesh/YOLO/Depth align 1:1 on mobile & desktop
       const proj = isVideoActive && video
@@ -483,10 +503,10 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
                   lux: measuredLuxVal,
                   dist: Math.max(25, Math.min(90, Math.round(4800 / (targetWVal + 10)))),
                   yaw: 0,
-                  confidence: 90,
-                  qualityOk: measuredLuxVal >= 18,
-                  qualityScore: measuredLuxVal >= 18 ? 78 : 42,
-                  qualityHint: measuredLuxVal >= 18 ? 'Uso umepatikana' : 'Mwanga ni mdogo',
+                  confidence: 62,
+                  qualityOk: false,
+                  qualityScore: measuredLuxVal >= 18 ? 38 : 22,
+                  qualityHint: measuredLuxVal >= 18 ? 'Inasawazisha alama za uso...' : 'Mwanga ni mdogo',
                   usingRealLandmarks: false
                 };
               } else {
@@ -532,10 +552,10 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
                   lux: measuredLuxVal,
                   dist: Math.max(25, Math.min(95, Math.round(5200 / (targetWVal + 10)))),
                   yaw: Math.round(((sumX / skinPixelCount) - (minX + maxX) / 2) * 1.8),
-                  confidence: 86,
-                  qualityOk: measuredLuxVal >= 18,
-                  qualityScore: 72,
-                  qualityHint: 'Uso umeonekana',
+                  confidence: 55,
+                  qualityOk: false,
+                  qualityScore: 28,
+                  qualityHint: 'Inasawazisha alama 68 za uso...',
                   usingRealLandmarks: false
                 };
               } else {

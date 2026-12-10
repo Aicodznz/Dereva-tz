@@ -552,8 +552,25 @@ export default function PapoPayHome() {
     }
   }, [profile?.phoneNumber, profile?.phone, linkedPhone]);
 
-  // NFC & Face Payment Interactive state
-  const [nfcSubCategory, setNfcSubCategory] = useState<'restaurant' | 'services' | 'transit' | 'face' | 'vision_checkout'>('restaurant');
+  // NFC & Face Payment Interactive state (100% live server-backed — no demo presets)
+  const [nfcSubCategory, setNfcSubCategory] = useState<'nfc_qr' | 'face' | 'vision_checkout'>('nfc_qr');
+  const [verifiedStations, setVerifiedStations] = useState<Array<{
+    uid: string;
+    stationCode: string;
+    businessName: string;
+    role: 'merchant' | 'wakala';
+    location: string;
+    category: string;
+  }>>([]);
+  const [stationsLoading, setStationsLoading] = useState(false);
+  const [nfcCategoryChoice, setNfcCategoryChoice] = useState<'restaurant' | 'transport' | 'retail'>('restaurant');
+  const [nfcMerchantQuery, setNfcMerchantQuery] = useState('');
+  const [nfcSelectedStationCode, setNfcSelectedStationCode] = useState('');
+  const [nfcMerchantNameInput, setNfcMerchantNameInput] = useState('');
+  const [nfcReferenceInput, setNfcReferenceInput] = useState('');
+  const [nfcAmountInput, setNfcAmountInput] = useState('');
+  const [nfcPinInput, setNfcPinInput] = useState('');
+  const [isWebNfcScanning, setIsWebNfcScanning] = useState(false);
   const [isFacePayModalOpen, setIsFacePayModalOpen] = useState(false);
   const [isKioskModalOpen, setIsKioskModalOpen] = useState(false);
   const [isVisionCheckoutOpen, setIsVisionCheckoutOpen] = useState(false);
@@ -958,10 +975,10 @@ export default function PapoPayHome() {
     }
   };
   const [faceDailyLimit, setFaceDailyLimit] = useState(500000);
-  const [facePayTarget, setFacePayTarget] = useState<{ amount: number; recipient: string; service: string }>({
-    amount: 25500,
-    recipient: 'Papo Hapo Ocean View Grill',
-    service: 'Meza No. 04 - Chakula'
+  const [facePayTarget, setFacePayTarget] = useState<{ amount: number; recipient: string; service: string; stationCode?: string }>({
+    amount: 0,
+    recipient: '',
+    service: 'Malipo ya Uso (Face Pay)'
   });
   const [whatsappFaceMeta, setWhatsappFaceMeta] = useState<{
     active: boolean;
@@ -992,7 +1009,7 @@ export default function PapoPayHome() {
     } catch {}
   };
 
-  const handleTriggerFacePayment = (target: { amount: number; recipient: string; service: string }) => {
+  const handleTriggerFacePayment = (target: { amount: number; recipient: string; service: string; stationCode?: string }) => {
     setWhatsappFaceMeta({
       active: false,
       recipientPhone: '',
@@ -1113,17 +1130,35 @@ export default function PapoPayHome() {
   const [toppingUpCardId, setToppingUpCardId] = useState<string | null>(null);
 
   const loadVirtualAndStudentCards = React.useCallback(async () => {
-    if (!user?.uid) {
+    if (!user?.uid && !waToken) {
       setVirtualCard(null);
       setStudentCards([]);
+      setVerifiedStations([]);
       return;
     }
+    setStationsLoading(true);
     try {
       const headers = await getAuthHeaders({}, false);
-      if (!headers.Authorization) return;
-      const [vcRes, scRes] = await Promise.all([
+      const waQs = !headers.Authorization && waToken && (linkedPhone || profile?.phoneNumber || profile?.phone)
+        ? `?phone=${encodeURIComponent(String(linkedPhone || profile?.phoneNumber || profile?.phone || ''))}&waToken=${encodeURIComponent(waToken)}`
+        : '';
+      const stationReq = (headers.Authorization || waQs)
+        ? fetch(`/api/wallet/stations${waQs}`, headers.Authorization ? { headers } : undefined)
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null);
+
+      if (!headers.Authorization) {
+        const stRes = await stationReq;
+        if (stRes?.ok && Array.isArray(stRes.stations)) {
+          setVerifiedStations(stRes.stations);
+        }
+        return;
+      }
+      const [vcRes, scRes, stRes] = await Promise.all([
         fetch('/api/wallet/virtual-card', { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch('/api/wallet/student-cards', { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        stationReq,
       ]);
       if (vcRes?.ok && vcRes.card) {
         setVirtualCard(vcRes.card);
@@ -1133,8 +1168,13 @@ export default function PapoPayHome() {
       if (scRes?.ok && Array.isArray(scRes.cards)) {
         setStudentCards(scRes.cards);
       }
-    } catch {}
-  }, [user?.uid]);
+      if (stRes?.ok && Array.isArray(stRes.stations)) {
+        setVerifiedStations(stRes.stations);
+      }
+    } catch {} finally {
+      setStationsLoading(false);
+    }
+  }, [user?.uid, waToken, linkedPhone]);
 
   useEffect(() => {
     loadVirtualAndStudentCards();
@@ -1535,6 +1575,177 @@ export default function PapoPayHome() {
     } finally {
       setIsNfcPayingRestaurant(false);
     }
+  };
+
+  const handleStartWebNfcScan = async () => {
+    const NdefCtor = (window as any)?.NDEFReader;
+    if (!NdefCtor) {
+      toast.info('Kivinjari au kifaa hiki hakina kisomaji cha Web NFC. Chagua kituo au weka Namba ya Kituo hapo chini.');
+      return;
+    }
+    setIsWebNfcScanning(true);
+    try {
+      const reader = new NdefCtor();
+      await reader.scan();
+      toast.info('Sogeza simu yako karibu na stika au kadi ya NFC ya PapoPay...');
+      reader.onreading = (event: any) => {
+        try {
+          const records = event?.message?.records || [];
+          let decoded = '';
+          for (const rec of records) {
+            if (rec.data) {
+              decoded += new TextDecoder().decode(rec.data) + ' ';
+            }
+          }
+          const text = decoded.trim();
+          if (text) {
+            try {
+              const parsed = JSON.parse(text);
+              if (parsed.stationCode) setNfcSelectedStationCode(String(parsed.stationCode).toUpperCase());
+              if (parsed.merchantName || parsed.businessName) setNfcMerchantNameInput(String(parsed.merchantName || parsed.businessName));
+              if (parsed.amount) setNfcAmountInput(String(parsed.amount));
+              if (parsed.reference || parsed.table) setNfcReferenceInput(String(parsed.reference || parsed.table));
+            } catch {
+              const upper = text.toUpperCase();
+              const matched = verifiedStations.find((s) => upper.includes(s.stationCode));
+              if (matched) {
+                setNfcSelectedStationCode(matched.stationCode);
+                setNfcMerchantNameInput(matched.businessName);
+              } else {
+                setNfcSelectedStationCode(upper.slice(0, 40));
+              }
+            }
+            toast.success('Stika ya NFC imesomwa! Hakikisha kiasi na PIN kisha uthibitishe.');
+          }
+        } catch {}
+        setIsWebNfcScanning(false);
+      };
+      reader.onreadingerror = () => {
+        setIsWebNfcScanning(false);
+        toast.error('Imeshindikana kusoma stika ya NFC. Jaribu tena.');
+      };
+    } catch (err: any) {
+      setIsWebNfcScanning(false);
+      toast.error(err?.message || 'Ruhusa ya NFC imekataliwa au kifaa hakiauni NFC.');
+    }
+  };
+
+  const handleWriteCustomerNfcTag = async () => {
+    const wId = String(linkedWalletInfo?.walletId || profile?.walletId || user?.uid || '').trim();
+    if (!wId) {
+      toast.error('Wallet ID haijapatikana bado. Tafadhali subiri sekunde chache.');
+      return;
+    }
+    const payload = `papopay://pay?wallet=${encodeURIComponent(wId)}`;
+    const NdefCtor = (window as any)?.NDEFReader;
+    if (!NdefCtor) {
+      navigator.clipboard?.writeText(wId).catch(() => {});
+      toast.info(`Kivinjari hakiauni kuandika kadi ya NFC moja kwa moja — Wallet ID yako (${wId}) imenakiliwa ili kuitumia kwenye POS.`);
+      return;
+    }
+    try {
+      const ndef = new NdefCtor();
+      toast.info('Gusa kadi au stika tupu ya NFC nyuma ya simu yako kuiunganisha na PapoWallet...');
+      await ndef.write({
+        records: [{ recordType: 'url', data: payload }],
+      });
+      toast.success(`Kadi ya NFCPay imeandikwa kikamilifu (${wId})! Sasa itumie kugusa kwenye Merchant POS.`);
+    } catch (err: any) {
+      toast.warning(err?.message || `Imeshindikana kuandika kadi ya NFC. Tumia Wallet ID (${wId}) au QR Pass dukani.`);
+    }
+  };
+
+  const handleSubmitLiveNfcOrStationPayment = async (pinOverride?: string) => {
+    const amt = Math.round(Number(nfcAmountInput || 0));
+    const cleanStation = nfcSelectedStationCode.trim().toUpperCase();
+    const cleanMerchant = nfcMerchantNameInput.trim();
+    const cleanRef = nfcReferenceInput.trim() || (nfcCategoryChoice === 'transport' ? 'Nauli' : 'Malipo ya Kaunta');
+
+    if (!cleanStation && cleanMerchant.length < 2) {
+      toast.error('Chagua kituo kilichothibitishwa au weka jina/namba ya muuzaji.');
+      return;
+    }
+    if (!Number.isFinite(amt) || amt < 500) {
+      toast.error('Weka kiasi halisi kuanzia TZS 500.');
+      return;
+    }
+
+    const effectivePin = (pinOverride || nfcPinInput).trim();
+    if (cleanStation) {
+      if (!user?.uid && !waToken) {
+        toast.error('Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza.');
+        return;
+      }
+      if (balanceTZS < amt) {
+        toast.error(`Salio lako halitoshi (Una TZS ${balanceTZS.toLocaleString()}).`);
+        setIsTopUpModalOpen(true);
+        return;
+      }
+      if (!/^\d{4,6}$/.test(effectivePin)) {
+        setPendingPinInput('');
+        setPendingPinAction({
+          title: `Thibitisha Malipo (${cleanMerchant || cleanStation})`,
+          subtitle: `Weka PIN yako kuidhinisha malipo ya TZS ${amt.toLocaleString()}.`,
+          actionLabel: `Lipa TZS ${amt.toLocaleString()}`,
+          onConfirm: async (pin) => {
+            await handleSubmitLiveNfcOrStationPayment(pin);
+          },
+        });
+        return;
+      }
+      setIsNfcPayingRestaurant(true);
+      try {
+        const headers = await getAuthHeaders();
+        const senderPhone = linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
+        const resp = await fetch('/api/wallet/station-pay', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            stationCode: cleanStation,
+            operation: 'merchant_pay',
+            amount: amt,
+            pin: effectivePin,
+            note: cleanRef,
+            phone: senderPhone || undefined,
+            waToken: waToken || undefined,
+          }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || !json?.ok) {
+          toast.error(json?.error || 'Imeshindikana kukamilisha malipo kwa kituo.');
+          return;
+        }
+        if (typeof json.newBalance === 'number') setBalanceTZS(json.newBalance);
+        setNfcPinInput('');
+        setNfcAmountInput('');
+        setNfcReferenceInput('');
+        const newTx = mapServerTxToItem(
+          json.txRecord || {
+            id: json.txId,
+            transactionId: json.txId,
+            title: `Lipa Duka / POS (${json.stationName || cleanMerchant || cleanStation})`,
+            subtitle: `${cleanStation} • ${cleanRef}`,
+            amount: amt,
+            category: nfcCategoryChoice === 'transport' ? 'transit' : 'merchant',
+          },
+          `Malipo (${json.stationName || cleanStation})`
+        );
+        setTransactions((prev) => [newTx, ...prev.filter((p) => p.id !== newTx.id)]);
+        setSelectedReceipt(newTx);
+        setIsReceiptModalOpen(true);
+        toast.success(json.message || `Malipo ya TZS ${amt.toLocaleString()} yamekamilika!`);
+      } catch (err: any) {
+        toast.error(err?.message || 'Hitilafu ya mtandao.');
+      } finally {
+        setIsNfcPayingRestaurant(false);
+      }
+      return;
+    }
+
+    await handleNfcRestaurantPay(cleanMerchant, cleanRef, cleanMerchant, amt, nfcCategoryChoice, effectivePin || undefined);
+    setNfcPinInput('');
+    setNfcAmountInput('');
+    setNfcReferenceInput('');
   };
 
   // Auto-search verified PapoPay recipient by @username, Wallet ID, or Phone
@@ -3948,18 +4159,18 @@ export default function PapoPayHome() {
                   </div>
                 </div>
 
-                {/* NFC Tap & Daladala Compact Banner */}
+                {/* NFC Tap & FacePay Compact Banner */}
                 <div className="p-4 rounded-2xl sm:rounded-3xl bg-gradient-to-r from-blue-900 via-indigo-950 to-neutral-900 text-white shadow-md flex flex-col justify-between gap-3">
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold border border-emerald-500/30">
                       <Radio className="w-3 h-3 animate-pulse" />
-                      <span>NFC Tap &amp; Pay Tanzania 🇹🇿</span>
+                      <span>NFC, QR &amp; Lipa kwa Uso</span>
                     </div>
                     <h3 className="text-sm sm:text-base font-black tracking-tight">
-                      Lipa Mgahawani au Nauli ya Daladala kwa Kugusa
+                      Lipa Duka, Mgahawa au Kituo Papo Hapo
                     </h3>
                     <p className="text-[11px] sm:text-xs text-neutral-300 line-clamp-2">
-                      Gusa simu yako au kadi ya PapoPay kwenye meza au kwa konda bila kusubiri chenji.
+                      Chagua kituo kilichothibitishwa au weka Namba ya Kituo kulipa kwa NFC, QR, PIN au Uso.
                     </p>
                   </div>
 
@@ -3968,24 +4179,24 @@ export default function PapoPayHome() {
                       type="button"
                       onClick={() => {
                         selectSection('make_payment');
-                        setNfcSubCategory('restaurant');
+                        setNfcSubCategory('nfc_qr');
                       }}
                       className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-xs flex items-center justify-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
                     >
-                      <Utensils className="w-3.5 h-3.5" />
-                      <span>Mgahawani</span>
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>Lipa Kituo / NFC</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => {
                         selectSection('make_payment');
-                        setNfcSubCategory('transit');
+                        setNfcSubCategory('face');
                       }}
                       className="min-h-[40px] px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white font-black text-xs flex items-center justify-center gap-1.5 backdrop-blur-md transition-transform active:scale-95 cursor-pointer"
                     >
-                      <Bus className="w-3.5 h-3.5" />
-                      <span>Daladala</span>
+                      <ScanFace className="w-3.5 h-3.5" />
+                      <span>Uso &amp; Kiganja</span>
                     </button>
                   </div>
                 </div>
@@ -4350,6 +4561,30 @@ export default function PapoPayHome() {
                       <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
                         Namba ya Kituo cha Wakala / Duka (Station Code)
                       </label>
+                      {verifiedStations.filter((st) => (stationOperationType === 'wakala_withdraw' ? st.role === 'wakala' : st.role === 'merchant')).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mb-2">
+                          {verifiedStations
+                            .filter((st) => (stationOperationType === 'wakala_withdraw' ? st.role === 'wakala' : st.role === 'merchant'))
+                            .slice(0, 6)
+                            .map((st) => (
+                              <button
+                                key={st.uid}
+                                type="button"
+                                onClick={() => {
+                                  setStationCodeInput(st.stationCode);
+                                  setSelectedAgent(st.stationCode);
+                                }}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                                  (stationCodeInput || selectedAgent) === st.stationCode
+                                    ? 'bg-rose-600 text-white border-rose-600'
+                                    : 'bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-rose-400'
+                                }`}
+                              >
+                                {st.businessName} ({st.stationCode})
+                              </button>
+                            ))}
+                        </div>
+                      )}
                       <input
                         type="text"
                         placeholder="Mfano: TZ-WAKALA-9689-DAR au TZ-POS-..."
@@ -4418,583 +4653,537 @@ export default function PapoPayHome() {
           )}
 
           {/* ========================================================================= */}
-          {/* TAB 3: MAKE PAYMENT (NFC TAP IN RESTAURANTS, DALADALA & SHOPS) */}
+          {/* TAB 3: REAL SERVER-BACKED NFC, QR & BIOMETRIC PAYMENTS (NO DEMO DATA) */}
           {/* ========================================================================= */}
           {activeSection === 'make_payment' && (
             <div className="space-y-6">
-              
-              {/* Category Pills */}
-              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800">
-                <div>
-                  <h3 className="text-base font-black text-neutral-900 dark:text-white flex items-center gap-2">
-                    <Radio className="w-5 h-5 text-emerald-600 animate-pulse" />
-                    <span>NFC Tap &amp; Pay Ecosystem 🇹🇿</span>
-                  </h3>
-                  <p className="text-xs text-neutral-500">
-                    Chagua aina ya huduma kisha gusisha simu au kadi mezani au kwa konda
-                  </p>
+              {/* Clean Segmented Navigation Header */}
+              <div className="p-4 sm:p-5 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-black text-neutral-900 dark:text-white flex items-center gap-2">
+                      <Radio className="w-5 h-5 text-emerald-600" />
+                      <span>Malipo ya NFCPay, FacePay &amp; PalmPay</span>
+                    </h3>
+                    <p className="text-xs text-neutral-500">
+                      Onyesha QR/NFC Pass yako kwenye Merchant POS (au sajili Uso na Kiganja), kisha weka PIN yako kuthibitisha malipo dukani au weka namba ya kituo hapa chini.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    { id: 'restaurant', label: '🍽️ Migahawani & Cafe' },
-                    { id: 'transit', label: '🚌 Daladala & BRT' },
-                    { id: 'services', label: '🛍️ Maduka & Saluni' },
-                    { id: 'face', label: '✨ Lipa kwa Uso (Face Pay)' },
-                    ...(isOperatorUser ? [{ id: 'vision_checkout', label: '🛒 Kaunta ya Vitu (YOLO)' }] : []),
-                  ].map((cat) => (
+                <div className={`grid gap-2 p-1 rounded-2xl bg-neutral-100 dark:bg-neutral-900 ${isOperatorUser ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                  <button
+                    type="button"
+                    onClick={() => setNfcSubCategory('nfc_qr')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      nfcSubCategory === 'nfc_qr'
+                        ? 'bg-[#3b66f5] text-white shadow-sm'
+                        : 'text-neutral-600 dark:text-neutral-300 hover:bg-white/60 dark:hover:bg-neutral-800'
+                    }`}
+                  >
+                    <QrCode className="w-4 h-4 shrink-0" />
+                    <span>Lipa Kituo / NFC</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setNfcSubCategory('face')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      nfcSubCategory === 'face'
+                        ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-sm'
+                        : 'text-neutral-600 dark:text-neutral-300 hover:bg-white/60 dark:hover:bg-neutral-800'
+                    }`}
+                  >
+                    <ScanFace className="w-4 h-4 shrink-0" />
+                    <span>Uso &amp; Kiganja</span>
+                  </button>
+
+                  {isOperatorUser && (
                     <button
-                      key={cat.id}
-                      onClick={() => setNfcSubCategory(cat.id as any)}
-                      className={`px-4 py-2 rounded-2xl text-xs font-bold transition-all ${
-                        nfcSubCategory === cat.id
-                          ? (cat.id === 'face' 
-                              ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-md' 
-                              : cat.id === 'vision_checkout'
-                                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md'
-                                : 'bg-[#3b66f5] text-white shadow-md')
-                          : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200'
+                      type="button"
+                      onClick={() => setNfcSubCategory('vision_checkout')}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                        nfcSubCategory === 'vision_checkout'
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'text-neutral-600 dark:text-neutral-300 hover:bg-white/60 dark:hover:bg-neutral-800'
                       }`}
                     >
-                      {cat.label}
+                      <Scan className="w-4 h-4 shrink-0" />
+                      <span>Kaunta (YOLO)</span>
                     </button>
-                  ))}
+                  )}
                 </div>
               </div>
 
-              {/* 1. RESTAURANT TABLE TAP */}
-              {nfcSubCategory === 'restaurant' && (
+              {/* 1. REAL NFC / QR / MERCHANT STATION PAYMENT */}
+              {nfcSubCategory === 'nfc_qr' && (
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                  
-                  {/* Left: Table Bill Overview */}
+                  {/* Left: Live Merchant Directory + Real Checkout Form */}
                   <div className="lg:col-span-2 p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-5">
-                    <div className="flex items-start justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <span className="text-[10px] font-black uppercase text-amber-700 bg-amber-100 dark:bg-amber-950 dark:text-amber-300 px-2.5 py-1 rounded-md">
-                          MEZA NO. 04 • TERRACE VIEW
-                        </span>
-                        <h3 className="text-xl font-black text-neutral-900 dark:text-white mt-2">
-                          Papo Hapo Ocean View Grill &amp; Cafe
-                        </h3>
-                        <p className="text-xs text-neutral-500">Kivukoni Front, Dar es Salaam • Waiter: Kelvin M.</p>
+                        <h4 className="text-base font-black text-neutral-900 dark:text-white">
+                          Lipa Mfanyabiashara au Kituo Halisi
+                        </h4>
+                        <p className="text-xs text-neutral-500">
+                          Kiasi kinakatwa kwenye salio lako la seva na kuingia moja kwa moja kwenye akaunti ya mpokeaji.
+                        </p>
                       </div>
-                      <div className="text-right">
-                        <span className="text-xs font-bold text-neutral-400 block">Jumla ya Bili</span>
-                        <span className="text-2xl font-black font-mono text-emerald-600">TZS 25,500</span>
-                      </div>
-                    </div>
-
-                    {/* Order items breakdown */}
-                    <div className="border border-neutral-200/80 dark:border-neutral-800 rounded-2xl overflow-hidden divide-y divide-neutral-100 dark:divide-neutral-800">
-                      <div className="p-3.5 flex items-center justify-between text-xs font-bold">
-                        <div>
-                          <span className="text-neutral-900 dark:text-white">1x Samaki wa Kupaka Mzima</span>
-                          <span className="text-[11px] text-neutral-400 block font-normal">Changu wa nazi, kachumbari pembeni</span>
-                        </div>
-                        <span className="font-mono text-neutral-800 dark:text-neutral-200">TZS 18,000</span>
-                      </div>
-                      <div className="p-3.5 flex items-center justify-between text-xs font-bold">
-                        <div>
-                          <span className="text-neutral-900 dark:text-white">1x Chips Kavu Kubwa</span>
-                          <span className="text-[11px] text-neutral-400 block font-normal">Pamoja na pilipili manga</span>
-                        </div>
-                        <span className="font-mono text-neutral-800 dark:text-neutral-200">TZS 4,000</span>
-                      </div>
-                      <div className="p-3.5 flex items-center justify-between text-xs font-bold">
-                        <div>
-                          <span className="text-neutral-900 dark:text-white">1x Juisi Safi ya Embe Baridi</span>
-                          <span className="text-[11px] text-neutral-400 block font-normal">Fresh blended juice</span>
-                        </div>
-                        <span className="font-mono text-neutral-800 dark:text-neutral-200">TZS 3,500</span>
-                      </div>
-                    </div>
-
-                    {/* NFC Tap Action Box */}
-                    <div className="p-5 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 space-y-3">
-                      <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
-                        <Radio className="w-4 h-4 animate-ping" />
-                        <span>Kiguso cha NFC Mezani Kipo Tayari!</span>
-                      </div>
-                      <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                        Gusa simu yako au kadi ya PapoPay kwenye stika ya NFC ya Meza No. 04. Mfumo utakusanya bili, kuwajulisha jikoni kuwa umelipa, na kukupatia Stakabadhi ya EFD ya TRA papo hapo.
-                      </p>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <button
-                          disabled={isNfcPayingRestaurant}
-                          onClick={() => handleNfcRestaurantPay('Papo Hapo Ocean View Grill', 'Meza No. 04', 'Samaki wa Kupaka + Chips + Juice', 25500)}
-                          className="py-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 active:scale-95 transition-all"
-                        >
-                          {isNfcPayingRestaurant ? (
-                            <RefreshCw className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Radio className="w-4 h-4" />
-                          )}
-                          <span>Gusisha NFC (TZS 25,500)</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFacePayTarget({
-                              amount: 25500,
-                              recipient: 'Papo Hapo Ocean View Grill',
-                              service: 'Meza No. 04 - Bili ya Chakula'
-                            });
-                            setIsFacePayModalOpen(true);
-                          }}
-                          className="py-4 rounded-2xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-600/20 flex items-center justify-center gap-2 active:scale-95 transition-all"
-                        >
-                          <ScanFace className="w-4 h-4 animate-pulse" />
-                          <span>Lipa kwa Uso (Face Pay) ⚡</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right: Split Table Bill & QR Code */}
-                  <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-5 text-center flex flex-col justify-between">
-                    <div className="space-y-3">
-                      <h4 className="text-sm font-black text-neutral-900 dark:text-white">
-                        Skani QR ya Meza No. 04
-                      </h4>
-                      <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800 inline-block mx-auto border border-neutral-200 dark:border-neutral-700">
-                        <QRCodeSVG value="https://papo.tz/restaurant/table/04?bill=25500" size={140} />
-                      </div>
-                      <p className="text-[11px] text-neutral-400">
-                        Kama huna NFC, skani QR hii kwa kamera au app yoyote ya benki.
-                      </p>
-                    </div>
-
-                    <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-2">
-                      <span className="text-xs font-bold text-neutral-600 dark:text-neutral-400 block">
-                        Mko wengi mezani? Gawana bili:
-                      </span>
                       <button
-                        onClick={() => {
-                          setActiveSection('transfer_exchange');
-                          setSplitTotal('25500');
-                        }}
-                        className="w-full py-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#3b66f5] font-black text-xs uppercase hover:bg-blue-100 transition-colors"
+                        type="button"
+                        disabled={isWebNfcScanning}
+                        onClick={handleStartWebNfcScan}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer"
                       >
-                        Gawana Bili ya Meza (Split)
+                        <Radio className={`w-3.5 h-3.5 ${isWebNfcScanning ? 'animate-ping' : ''}`} />
+                        <span>{isWebNfcScanning ? 'Inasubiri NFC...' : 'Soma Stika ya NFC'}</span>
+                      </button>
+                    </div>
+
+                    {/* Category Selector */}
+                    <div className="grid grid-cols-3 gap-2">
+                      {[
+                        { id: 'restaurant', label: 'Mgahawa / Chakula', icon: Utensils },
+                        { id: 'transport', label: 'Usafiri / Nauli', icon: Bus },
+                        { id: 'retail', label: 'Duka / Huduma', icon: Store },
+                      ].map((opt) => {
+                        const Icon = opt.icon;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setNfcCategoryChoice(opt.id as any)}
+                            className={`p-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                              nfcCategoryChoice === opt.id
+                                ? 'bg-[#3b66f5]/10 text-[#3b66f5] border-[#3b66f5]'
+                                : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Live Approved Stations Directory */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold uppercase text-neutral-400">
+                          Vituo Vilivyothibitishwa ({verifiedStations.length})
+                        </label>
+                        <div className="relative w-48 sm:w-60">
+                          <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={nfcMerchantQuery}
+                            onChange={(e) => setNfcMerchantQuery(e.target.value)}
+                            placeholder="Tafuta jina au kodi..."
+                            className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-xs focus:outline-none focus:border-[#3b66f5]"
+                          />
+                        </div>
+                      </div>
+
+                      {stationsLoading ? (
+                        <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-900 text-xs text-neutral-500 flex items-center gap-2">
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Inapakia vituo vilivyothibitishwa...</span>
+                        </div>
+                      ) : (() => {
+                        const q = nfcMerchantQuery.trim().toLowerCase();
+                        const filtered = verifiedStations.filter((st) => {
+                          if (!q) return true;
+                          return (
+                            st.businessName.toLowerCase().includes(q) ||
+                            st.stationCode.toLowerCase().includes(q) ||
+                            st.location.toLowerCase().includes(q)
+                          );
+                        });
+                        if (filtered.length === 0) {
+                          return (
+                            <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-900/70 border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500">
+                              {verifiedStations.length === 0
+                                ? 'Hakuna maduka au vituo vilivyothibitishwa kwenye orodha kwa sasa. Weka Namba ya Kituo (Station Code) au Jina la Muuzaji hapa chini.'
+                                : 'Hakuna kituo kinacholingana na utafutaji wako.'}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-48 overflow-y-auto pr-1">
+                            {filtered.map((st) => {
+                              const isSelected = nfcSelectedStationCode === st.stationCode;
+                              return (
+                                <button
+                                  key={st.uid}
+                                  type="button"
+                                  onClick={() => {
+                                    setNfcSelectedStationCode(st.stationCode);
+                                    setNfcMerchantNameInput(st.businessName);
+                                  }}
+                                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500 ring-1 ring-emerald-500/40'
+                                      : 'bg-neutral-50 dark:bg-neutral-900/60 border-neutral-200 dark:border-neutral-800 hover:border-[#3b66f5]'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-black text-neutral-900 dark:text-white truncate">
+                                      {st.businessName}
+                                    </span>
+                                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
+                                      {st.role === 'merchant' ? 'POS' : 'WAKALA'}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-neutral-500 mt-0.5 truncate">
+                                    {st.stationCode} • {st.location}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+                    </div>
+
+                    {/* Real Payment Input Form */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
+                          Namba ya Kituo (Station Code - Hiari)
+                        </label>
+                        <input
+                          type="text"
+                          value={nfcSelectedStationCode}
+                          onChange={(e) => setNfcSelectedStationCode(e.target.value.toUpperCase())}
+                          placeholder="Mfano: TZ-POS-..."
+                          className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold uppercase focus:outline-none focus:border-[#3b66f5]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
+                          Jina la Muuzaji / Huduma *
+                        </label>
+                        <input
+                          type="text"
+                          value={nfcMerchantNameInput}
+                          onChange={(e) => setNfcMerchantNameInput(e.target.value)}
+                          placeholder="Weka jina la duka, mgahawa au chombo"
+                          className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-bold focus:outline-none focus:border-[#3b66f5]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
+                          Kiasi cha Kulipa (TZS) *
+                        </label>
+                        <input
+                          type="number"
+                          min={500}
+                          value={nfcAmountInput}
+                          onChange={(e) => setNfcAmountInput(e.target.value)}
+                          placeholder="Mfano: 10000"
+                          className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-base font-mono font-black focus:outline-none focus:border-[#3b66f5]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
+                          Kumbukumbu / Meza / Ruti (Hiari)
+                        </label>
+                        <input
+                          type="text"
+                          value={nfcReferenceInput}
+                          onChange={(e) => setNfcReferenceInput(e.target.value)}
+                          placeholder="Mfano: Kaunta / Risiti / Nauli"
+                          className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm focus:outline-none focus:border-[#3b66f5]"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
+                        Transaction PIN Yako (Tarakimu 4–6)
+                      </label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={nfcPinInput}
+                        onChange={(e) => setNfcPinInput(e.target.value.replace(/\D/g, ''))}
+                        placeholder="••••"
+                        className="w-full sm:w-56 bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-base font-mono font-bold tracking-widest focus:outline-none focus:border-[#3b66f5]"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={isNfcPayingRestaurant}
+                        onClick={() => handleSubmitLiveNfcOrStationPayment()}
+                        className="py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer"
+                      >
+                        {isNfcPayingRestaurant ? <RefreshCw className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                        <span>
+                          Thibitisha &amp; Lipa{Number(nfcAmountInput) > 0 ? ` TZS ${Number(nfcAmountInput).toLocaleString()}` : ''}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const amt = Math.round(Number(nfcAmountInput || 0));
+                          const recipient = nfcMerchantNameInput.trim() || nfcSelectedStationCode.trim();
+                          if (!recipient || !Number.isFinite(amt) || amt < 500) {
+                            toast.error('Chagua au weka jina la mpokeaji na kiasi kuanzia TZS 500 kwanza.');
+                            return;
+                          }
+                          handleTriggerFacePayment({
+                            amount: amt,
+                            recipient,
+                            service: nfcReferenceInput.trim() || 'Malipo ya Uso (Face Pay)',
+                            stationCode: nfcSelectedStationCode.trim().toUpperCase() || undefined,
+                          });
+                        }}
+                        className="py-3.5 px-4 rounded-2xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer"
+                      >
+                        <ScanFace className="w-4 h-4" />
+                        <span>Lipa kwa Uso (Face Pay)</span>
                       </button>
                     </div>
                   </div>
 
-                </div>
-              )}
-
-              {/* 2. TRANSIT DALADALA & BRT TAP */}
-              {nfcSubCategory === 'transit' && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  
-                  {/* Daladala Kivukoni ➔ Mwenge */}
-                  <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-5">
-                    <div className="flex items-center gap-3">
-                      <div className="w-12 h-12 rounded-2xl bg-blue-600 text-white flex items-center justify-center font-black">
-                        <Bus className="w-6 h-6" />
+                  {/* Right: Customer NFCPay Pass, QR & Split Bill for Merchant POS */}
+                  <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-4 text-center flex flex-col justify-between">
+                    <div className="space-y-3">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-300 text-[10px] font-black uppercase tracking-wider">
+                        <Radio className="w-3.5 h-3.5" />
+                        <span>Pasi Yako ya Merchant POS (NFCPay &amp; QR)</span>
                       </div>
-                      <div>
-                        <h4 className="text-base font-black text-neutral-900 dark:text-white">
-                          Daladala T 482 DFP
-                        </h4>
-                        <p className="text-xs text-neutral-500">Ruti: Kivukoni ➔ Morocco ➔ Mwenge</p>
+                      <h4 className="text-sm font-black text-neutral-900 dark:text-white">
+                        QR &amp; NFC Pass ya PapoWallet
+                      </h4>
+                      <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800 inline-block mx-auto border border-neutral-200 dark:border-neutral-700">
+                        <QRCodeSVG
+                          value={`papopay://pay?wallet=${encodeURIComponent(String(linkedWalletInfo?.walletId || profile?.walletId || user?.uid || 'PAPO'))}`}
+                          size={140}
+                        />
                       </div>
-                    </div>
-
-                    <div className="p-4 rounded-2xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200/60 dark:border-blue-900/40 space-y-2">
-                      <div className="flex justify-between text-xs font-bold">
-                        <span className="text-neutral-600 dark:text-neutral-300">Nauli ya Mtu Mzima:</span>
-                        <span className="font-mono text-neutral-900 dark:text-white font-black">TZS 600</span>
-                      </div>
-                      <div className="flex justify-between text-xs font-bold text-emerald-600">
-                        <span>Nauli ya Mwanafunzi (Smart NFC):</span>
-                        <span className="font-mono font-black">TZS 200 (50% Off)</span>
-                      </div>
-                      <div className="flex justify-between text-xs text-neutral-400">
-                        <span>Konda: Juma Omari</span>
-                        <span>POS ID: DALA-POS-902</span>
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={() => handleNfcRestaurantPay('Daladala T 482 DFP', 'Kiti No. 12', 'Kivukoni - Mwenge', 600, 'transport')}
-                      className="w-full py-4 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-95 transition-all"
-                    >
-                      <Radio className="w-4 h-4" />
-                      <span>Gusisha kwa Konda (Lipa Nauli TZS 600)</span>
-                    </button>
-                  </div>
-
-                  {/* BRT Mwendokasi Kimara ➔ Kivukoni */}
-                  <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-5">
-                    <div className="flex items-center gap-3">
-                      <div className="w-12 h-12 rounded-2xl bg-amber-500 text-white flex items-center justify-center font-black">
-                        <Bus className="w-6 h-6" />
-                      </div>
-                      <div>
-                        <h4 className="text-base font-black text-neutral-900 dark:text-white">
-                          BRT Mwendokasi Express
-                        </h4>
-                        <p className="text-xs text-neutral-500">Kituo: Kimara Terminal ➔ Kivukoni</p>
-                      </div>
-                    </div>
-
-                    <div className="p-4 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-900/40 space-y-2">
-                      <div className="flex justify-between text-xs font-bold">
-                        <span className="text-neutral-600 dark:text-neutral-300">Nauli ya BRT:</span>
-                        <span className="font-mono text-neutral-900 dark:text-white font-black">TZS 750</span>
-                      </div>
-                      <div className="flex justify-between text-xs font-bold text-emerald-600">
-                        <span>PapoPay Turnstile Tap:</span>
-                        <span className="font-mono font-black">Mlango unafunguka papo hapo</span>
-                      </div>
-                    </div>
-
-                    <button
-                      onClick={() => handleNfcRestaurantPay('BRT Mwendokasi', 'Turnstile Gate 3', 'Kimara - Kivukoni', 750, 'transport')}
-                      className="w-full py-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-md flex items-center justify-center gap-2 active:scale-95 transition-all"
-                    >
-                      <Radio className="w-4 h-4" />
-                      <span>Gusisha Kwenye Geti (Lipa TZS 750)</span>
-                    </button>
-                  </div>
-
-                </div>
-              )}
-
-              {/* 3. SHOPS & SALONS */}
-              {nfcSubCategory === 'services' && (
-                <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-4">
-                  <h4 className="text-base font-black text-neutral-900 dark:text-white">
-                    Maduka, Saluni na Vinyozi Vinavyotumia PapoPay NFC
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {[
-                      { name: 'Kipepeo Beauty Saloon', loc: 'Sinza Mori', price: 15000, desc: 'Kusuka na Kusafisha Kucha' },
-                      { name: 'Executive Kinyozi & Spa', loc: 'Mikocheni', price: 7000, desc: 'Kunyoa & Steaming' },
-                      { name: 'Afya Bora Pharmacy', loc: 'Kariakoo', price: 12000, desc: 'Dawa na Huduma ya Kwanza' }
-                    ].map((s) => (
-                      <div key={s.name} className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800 space-y-2 border border-neutral-200 dark:border-neutral-700">
-                        <h5 className="text-sm font-black text-neutral-900 dark:text-white">{s.name}</h5>
-                        <p className="text-[11px] text-neutral-400">{s.desc} • {s.loc}</p>
-                        <div className="flex items-center justify-between pt-2">
-                          <span className="text-sm font-mono font-black text-emerald-600">TZS {s.price.toLocaleString()}</span>
-                          <button
-                            onClick={() => handleNfcRestaurantPay(s.name, 'Kaunta', s.desc, s.price, 'retail')}
-                            className="px-3 py-1.5 rounded-xl bg-[#3b66f5] text-white text-xs font-bold"
-                          >
-                            Lipa kwa NFC
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* 4. DEDICATED FACE PAYMENT SHOWCASE & QUICK PAY (NICHOLAS RENOTTE & MURTAZA AI) */}
-              {nfcSubCategory === 'face' && (
-                <div className="space-y-6">
-                  {/* Hero Banner for Face Pay */}
-                  <div className="p-8 rounded-[36px] bg-gradient-to-br from-[#0b162c] via-[#102447] to-[#0d121f] text-white border border-cyan-500/30 shadow-2xl relative overflow-hidden">
-                    <div className="absolute top-0 right-0 w-96 h-96 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-                    
-                    <div className="relative z-10 max-w-2xl space-y-4">
-                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-400/10 border border-cyan-400/30 text-cyan-300 text-xs font-black uppercase tracking-wider">
-                        <ScanFace className="w-3.5 h-3.5 animate-pulse" />
-                        <span>Smile-to-Pay Biometric Revolution ⚡</span>
-                      </div>
-
-                      <h3 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-                        Lipa kwa Tabasamu: Hakuna Simu ya Mkononi, Hakuna Kadi wala PIN!
-                      </h3>
-
-                      <p className="text-sm text-cyan-100/80 leading-relaxed">
-                        Teknolojia ya kisasa ya Computer Vision &amp; Deep Learning (Face Biometrics yenye 468 facial mesh points na liveness detection). Unaangalia kamera ya muuzaji au dereva, unatabasamu, na malipo yanapita papo hapo kwa sekunde 2.
-                      </p>
-
-                      <div className="pt-2 flex flex-wrap gap-4">
+                      <div className="flex items-center justify-center gap-2">
+                        <p className="text-xs font-mono font-black text-neutral-800 dark:text-neutral-100 bg-neutral-100 dark:bg-neutral-800 px-3 py-1 rounded-lg">
+                          {linkedWalletInfo?.walletId || profile?.walletId || profile?.username || 'PapoWallet'}
+                        </p>
                         <button
                           type="button"
                           onClick={() => {
-                            handleTriggerFacePayment({
-                              amount: 5000,
-                              recipient: 'PapoPay Demo Checkout',
-                              service: 'Jaribio la Biometric Liveness Scan'
-                            });
+                            const wId = String(linkedWalletInfo?.walletId || profile?.walletId || user?.uid || '');
+                            if (wId) {
+                              navigator.clipboard?.writeText(wId).catch(() => {});
+                              toast.success(`Wallet ID (${wId}) imenakiliwa!`);
+                            }
                           }}
-                          className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/25 flex items-center gap-2 active:scale-95 transition-all"
+                          className="p-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                          title="Nakili Wallet ID"
                         >
-                          <ScanFace className="w-4 h-4" />
-                          <span>Jaribu Kulipa kwa Uso Sasa (Demo)</span>
+                          <Copy className="w-3.5 h-3.5" />
                         </button>
+                      </div>
+                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                        Kwenye kaunta ya <strong>Merchant POS</strong>, muuzaji anaweka kiasi kisha unagusa simu/kadi hii (NFCPay), au unaonyesha QR/Wallet ID hii, au unatumia <strong>FacePay / PalmPay</strong> na kuweka PIN yako.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleWriteCustomerNfcTag}
+                        className="w-full py-2.5 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        <span>Andika Pasi Kwenye Kadi ya NFC</span>
+                      </button>
+                    </div>
 
+                    <div className="pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-2">
+                      <span className="text-xs font-bold text-neutral-600 dark:text-neutral-400 block">
+                        Mko wengi? Gawana bili:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSection('transfer_exchange');
+                          if (Number(nfcAmountInput) > 0) setSplitTotal(String(Math.round(Number(nfcAmountInput))));
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-[#3b66f5] font-black text-xs uppercase hover:bg-blue-100 transition-colors cursor-pointer"
+                      >
+                        Gawana Bili (Split Bill)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 2. REAL BIOMETRICS: FACE & PALM ENROLLMENT + REAL MERCHANT PAYMENT */}
+              {nfcSubCategory === 'face' && (
+                <div className="space-y-6">
+                  {/* Biometric Enrollment Hero (Real Server Status Only) */}
+                  <div className="p-6 sm:p-8 rounded-[32px] bg-gradient-to-br from-[#0b162c] via-[#102447] to-[#0d121f] text-white border border-cyan-500/30 shadow-2xl relative overflow-hidden">
+                    <div className="absolute top-0 right-0 w-72 h-72 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+                    <div className="relative z-10 max-w-2xl space-y-4">
+                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-400/10 border border-cyan-400/30 text-cyan-300 text-xs font-black uppercase tracking-wider">
+                        <ScanFace className="w-3.5 h-3.5" />
+                        <span>Face Pay &amp; Palm Pay</span>
+                      </div>
+
+                      <h3 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+                        Sajili Uso au Kiganja kwa Malipo Salama
+                      </h3>
+
+                      <p className="text-sm text-cyan-100/80 leading-relaxed">
+                        Ukishasajili uso au kiganja chako kwenye mfumo, unaweza kulipa kwa mfanyabiashara au kutoa pesa kwa wakala kwa uthibitisho wa kamera na uhai (active liveness).
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
                         <button
                           type="button"
                           onClick={() => setIsFaceRegisterModalOpen(true)}
-                          className="px-5 py-3.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                          className="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
                         >
-                          <UserPlus className="w-4 h-4 text-cyan-300" />
-                          <span>{isFaceRegistered ? 'Sasisha Uso Wako' : 'Sajili Uso Wako Sasa'}</span>
+                          <UserPlus className="w-4 h-4" />
+                          <span>{isFaceRegistered ? 'Sasisha Uso Wako' : 'Sajili Uso Wako'}</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => setIsPalmRegisterModalOpen(true)}
-                          className="px-5 py-3.5 rounded-2xl bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40 text-teal-200 font-black text-xs uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+                          className="px-5 py-3 rounded-2xl bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40 text-teal-200 font-black text-xs uppercase tracking-wider flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
                         >
                           <Hand className="w-4 h-4 text-teal-300" />
-                          <span>{isPalmRegistered ? 'Sasisha Kiganja (Palm)' : 'Sajili Kiganja (Palm Pay)'}</span>
+                          <span>{isPalmRegistered ? 'Sasisha Kiganja (Palm)' : 'Sajili Kiganja (Palm)'}</span>
                         </button>
 
-                        <div className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-white/5 border border-white/10 text-xs font-mono">
+                        <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-xs font-bold">
                           {isFaceRegistered ? (
-                            <div className="flex items-center gap-1.5 text-emerald-400">
-                              <CheckCircle2 className="w-4 h-4" />
-                              <span className="font-bold">Uso Umesajiliwa</span>
-                            </div>
+                            <span className="text-emerald-400 flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4" /> Uso Umesajiliwa
+                            </span>
                           ) : (
-                            <div className="flex items-center gap-1.5 text-amber-400">
-                              <UserX className="w-4 h-4" />
-                              <span className="font-bold">Haujasajiliwa (Unregistered)</span>
-                            </div>
+                            <span className="text-amber-300 flex items-center gap-1.5">
+                              <UserX className="w-4 h-4" /> Uso Haujasajiliwa
+                            </span>
                           )}
                         </div>
-
-                        {/* Quick Test Toggle for Registered vs Unregistered Face */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsFaceRegistered(prev => !prev);
-                            toast.info(`Hali ya majaribio ya uso imebadilishwa kuwa: ${!isFaceRegistered ? 'Umesajiliwa' : 'Haujasajiliwa'}`);
-                          }}
-                          className="px-3 py-2 rounded-xl bg-black/40 hover:bg-black/60 border border-white/10 text-[11px] font-mono text-neutral-300 flex items-center gap-1.5 transition-colors"
-                          title="Bofya kubadili hali ya usajili ili kupima utambuzi wa mtu asiyesajiliwa"
-                        >
-                          <span>Majaribio:</span>
-                          <span className={isFaceRegistered ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                            {isFaceRegistered ? '✓ Aliyesajiliwa' : '⚠️ Asiyesajiliwa'}
-                          </span>
-                        </button>
                       </div>
                     </div>
                   </div>
 
-                  {/* 3 Quick Face-Payment Merchant Presets */}
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                    {[
-                      {
-                        title: 'Kahawa & Pastry (Cafe)',
-                        merchant: 'Kariakoo Specialty Coffee',
-                        amount: 6500,
-                        tag: 'SMILE TO PAY',
-                        desc: 'Cappuccino kubwa + Croissant'
-                      },
-                      {
-                        title: 'Supermarket Express Check-out',
-                        merchant: 'Shoppers Plaza Mikocheni',
-                        amount: 32000,
-                        tag: 'FACE KIOSK',
-                        desc: 'Bila kusubiri foleni kaunta'
-                      },
-                      {
-                        title: 'Nauli ya Bolt / Papo Hapo',
-                        merchant: 'Dereva Hamisi (Toyota Crown)',
-                        amount: 14500,
-                        tag: 'RIDE PAY',
-                        desc: 'Masaki ➔ Uwanja wa Ndege (JNIA)'
-                      }
-                    ].map((item, idx) => (
-                      <div 
-                        key={idx}
-                        className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-cyan-500/20 dark:border-cyan-500/10 shadow-xs hover:border-cyan-500/40 transition-all flex flex-col justify-between space-y-4"
+                  {/* Direct Face Payment for Real Station / Merchant */}
+                  <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-4">
+                    <h4 className="text-base font-black text-neutral-900 dark:text-white">
+                      Lipa Mfanyabiashara kwa Uso
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <input
+                        type="text"
+                        value={nfcMerchantNameInput}
+                        onChange={(e) => setNfcMerchantNameInput(e.target.value)}
+                        placeholder="Jina la Duka / Mpokeaji"
+                        className="bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-bold focus:outline-none focus:border-cyan-500"
+                      />
+                      <input
+                        type="number"
+                        min={500}
+                        value={nfcAmountInput}
+                        onChange={(e) => setNfcAmountInput(e.target.value)}
+                        placeholder="Kiasi (TZS)"
+                        className="bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold focus:outline-none focus:border-cyan-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const amt = Math.round(Number(nfcAmountInput || 0));
+                          const recipient = nfcMerchantNameInput.trim() || nfcSelectedStationCode.trim();
+                          if (!recipient || !Number.isFinite(amt) || amt < 500) {
+                            toast.error('Weka jina la mpokeaji na kiasi kuanzia TZS 500.');
+                            return;
+                          }
+                          handleTriggerFacePayment({
+                            amount: amt,
+                            recipient,
+                            service: nfcReferenceInput.trim() || 'Malipo ya Uso (Face Pay)',
+                            stationCode: nfcSelectedStationCode.trim().toUpperCase() || undefined,
+                          });
+                        }}
+                        className="py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
                       >
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-black uppercase text-cyan-600 dark:text-cyan-400 bg-cyan-50 dark:bg-cyan-950/60 px-2.5 py-0.5 rounded-full border border-cyan-200 dark:border-cyan-800">
-                              {item.tag}
-                            </span>
-                            <span className="font-mono text-base font-black text-neutral-900 dark:text-white">
-                              TZS {item.amount.toLocaleString()}
-                            </span>
-                          </div>
-                          <h4 className="text-base font-black text-neutral-900 dark:text-white">
-                            {item.title}
-                          </h4>
-                          <p className="text-xs text-neutral-500">
-                            {item.merchant} &bull; {item.desc}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleTriggerFacePayment({
-                              amount: item.amount,
-                              recipient: item.merchant,
-                              service: item.title
-                            });
-                          }}
-                          className="w-full py-3 rounded-2xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md transition-all active:scale-95"
-                        >
-                          <ScanFace className="w-4 h-4" />
-                          <span>Lipa TZS {item.amount.toLocaleString()} kwa Uso</span>
-                        </button>
-                      </div>
-                    ))}
+                        <ScanFace className="w-4 h-4" />
+                        <span>Anzisha Malipo ya Uso</span>
+                      </button>
+                    </div>
                   </div>
 
+                  {/* Operator Terminals Shortcut (Strictly Hidden for Normal Customers) */}
                   {isOperatorUser && (
-                    <>
-                      {/* KIOSK TERMINAL LAUNCHER BANNER (MURTAZA'S WORKSHOP) */}
-                      <div className="p-6 rounded-3xl bg-gradient-to-r from-blue-900/40 via-cyan-900/30 to-indigo-900/40 border border-cyan-400/40 flex flex-col md:flex-row items-center justify-between gap-5">
-                        <div className="flex items-center gap-4">
-                          <div className="w-14 h-14 rounded-2xl bg-cyan-500/20 border border-cyan-400 text-cyan-400 flex items-center justify-center shrink-0 shadow-lg shadow-cyan-500/20">
-                            <Store className="w-7 h-7" />
-                          </div>
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <h4 className="text-base font-black text-white">
-                                PapoPay Express Terminal (Kiosk &amp; Mageti ya BRT)
-                              </h4>
-                              <span className="px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 text-[10px] font-bold">
-                                Murtaza AI
-                              </span>
-                            </div>
-                            <p className="text-xs text-neutral-300">
-                              Mfumo wa Skrini ya Kaunta, Self-Checkout na Mageti ya Moja kwa Moja ya Treni/BRT (Turnstile Auto Gate Passage).
-                            </p>
-                          </div>
+                    <div className="p-6 rounded-3xl bg-gradient-to-r from-emerald-950/60 via-teal-950/40 to-cyan-950/60 border border-emerald-400/50 flex flex-col lg:flex-row items-center justify-between gap-4">
+                      <div className="flex items-center gap-3">
+                        <div className="w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-400 text-emerald-400 flex items-center justify-center shrink-0">
+                          <Building2 className="w-6 h-6" />
                         </div>
+                        <div>
+                          <h4 className="text-sm font-black text-white">Portals za Wakala, Kiosk &amp; Merchant POS</h4>
+                          <p className="text-xs text-neutral-300">Fungua skrini yako ya kazi ya Wakala, POS au Kiosk.</p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Link to="/wakala" className="px-4 py-2.5 rounded-xl bg-emerald-500 text-neutral-950 font-black text-xs">
+                          Panel ya Wakala
+                        </Link>
+                        <Link to="/merchant" className="px-4 py-2.5 rounded-xl bg-cyan-500 text-neutral-950 font-black text-xs">
+                          Merchant POS
+                        </Link>
                         <button
                           type="button"
                           onClick={() => setIsKioskModalOpen(true)}
-                          className="w-full md:w-auto px-6 py-3.5 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 shrink-0 transition-all active:scale-95"
+                          className="px-4 py-2.5 rounded-xl bg-white/10 text-white font-bold text-xs cursor-pointer"
                         >
-                          <ScanFace className="w-4 h-4" />
-                          <span>Fungua Kiosk Terminal Hapa</span>
+                          Kiosk Mode
                         </button>
                       </div>
-
-                      {/* WAKALA & MERCHANT POS BANNER (DEDICATED PANELS) */}
-                      <div className="p-6 rounded-3xl bg-gradient-to-r from-emerald-950/60 via-teal-950/40 to-cyan-950/60 border border-emerald-400/50 flex flex-col lg:flex-row items-center justify-between gap-5 shadow-xl">
-                        <div className="flex items-center gap-4">
-                          <div className="w-14 h-14 rounded-2xl bg-emerald-500/20 border border-emerald-400 text-emerald-400 flex items-center justify-center shrink-0 shadow-lg shadow-emerald-500/20">
-                            <Building2 className="w-7 h-7" />
-                          </div>
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h4 className="text-base font-black text-white">
-                                Portals za Wakala &amp; Merchant POS (Panel Zao Maalum)
-                              </h4>
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 text-[10px] font-bold border border-emerald-400/30">
-                                PANEL ZA KUJITEGEMEA
-                              </span>
-                            </div>
-                            <p className="text-xs text-neutral-300">
-                              Mawakala na Wamiliki wa Maduka, Migahawa &amp; Hoteli wana paneli zao maalum za kujisajili, kulogin, na kusimamia malipo ya uso bila kuwa sawa na watumiaji wa kawaida!
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2.5 shrink-0 w-full lg:w-auto">
-                          <Link
-                            to="/wakala"
-                            className="flex-1 lg:flex-initial px-5 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-emerald-500/30 flex items-center justify-center gap-2 transition-all active:scale-95"
-                          >
-                            <Banknote className="w-4 h-4" />
-                            <span>Fungua Panel ya Wakala</span>
-                          </Link>
-
-                          <Link
-                            to="/merchant"
-                            className="flex-1 lg:flex-initial px-5 py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 transition-all active:scale-95"
-                          >
-                            <ScanFace className="w-4 h-4" />
-                            <span>Fungua Merchant POS</span>
-                          </Link>
-
-                          <button
-                            type="button"
-                            onClick={() => setIsWakalaModalOpen(true)}
-                            className="p-3.5 rounded-2xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition-colors"
-                            title="Fungua terminal ya haraka hapa"
-                          >
-                            <Store className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    </>
+                    </div>
                   )}
 
-                  {/* BIOMETRIC ENROLLMENT & ANTI-SPOOFING MANAGEMENT (MURTAZA SECURITY ENGINE) */}
-                  <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-5">
-                    <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800/80 pb-4">
+                  {/* Real Biometric Profile & Limit Card */}
+                  <div className="p-6 rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 dark:border-neutral-800 pb-4">
                       <div className="flex items-center gap-3">
                         <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center">
                           <ShieldCheck className="w-5 h-5" />
                         </div>
                         <div>
                           <h4 className="text-sm font-black text-neutral-900 dark:text-white">
-                            Usimamizi wa Face ID &amp; Anti-Spoofing Profile
+                            Usalama wa Face ID &amp; Palm Pay
                           </h4>
                           <p className="text-xs text-neutral-400">
-                            Usalama wa kibayometriki &bull; Murtaza OpenCV + MediaPipe Engine
+                            Uthibitisho wa uhai (Active Liveness) &bull; Kikomo cha siku: TZS {faceDailyLimit.toLocaleString()}
                           </p>
                         </div>
                       </div>
+
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={`px-2.5 py-1 rounded-full text-xs font-black flex items-center gap-1.5 ${
-                          isFaceRegistered 
-                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30' 
-                            : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30'
+                        <span className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                          isFaceRegistered ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'
                         }`}>
-                          <span className={`w-2 h-2 rounded-full ${isFaceRegistered ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
-                          {isFaceRegistered ? 'Uso: Umesajiliwa' : 'Uso: Bado Haujasajiliwa'}
+                          {isFaceRegistered ? 'Uso: Umesajiliwa' : 'Uso: Bado'}
                         </span>
-                        <span className={`px-2.5 py-1 rounded-full text-xs font-black flex items-center gap-1.5 ${
-                          isFaceIdActive 
-                            ? 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30' 
-                            : 'bg-neutral-500/10 text-neutral-500'
+                        <span className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                          isPalmRegistered ? 'bg-teal-500/10 text-teal-600' : 'bg-neutral-500/10 text-neutral-500'
                         }`}>
-                          <span className={`w-2 h-2 rounded-full ${isFaceIdActive ? 'bg-cyan-500' : 'bg-neutral-400'}`} />
-                          {isFaceIdActive ? 'Face ID: Active' : 'Face ID: Imesitishwa'}
+                          {isPalmRegistered ? 'Kiganja: Kimesajiliwa' : 'Kiganja: Bado'}
                         </span>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                      <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-900/60 border border-neutral-200/60 dark:border-neutral-800 space-y-1">
-                        <span className="text-[10px] uppercase font-bold text-neutral-400">Mesh Landmarks</span>
-                        <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 font-mono">
-                          468 Points
-                        </div>
-                        <p className="text-[10px] text-neutral-500">Murtaza cvzone Vector</p>
-                      </div>
-
-                      <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-900/60 border border-neutral-200/60 dark:border-neutral-800 space-y-1">
-                        <span className="text-[10px] uppercase font-bold text-neutral-400">Anti-Spoofing Rating</span>
-                        <div className="text-lg font-black text-emerald-600 dark:text-emerald-400 font-mono">
-                          99.8% Genuine Live
-                        </div>
-                        <p className="text-[10px] text-neutral-500">Ulinzi wa Picha Feki / Video</p>
-                      </div>
-
-                      <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-900/60 border border-neutral-200/60 dark:border-neutral-800 space-y-1">
-                        <span className="text-[10px] uppercase font-bold text-neutral-400">Kikomo kwa Siku</span>
-                        <div className="text-lg font-black text-blue-600 dark:text-blue-400 font-mono">
-                          TZS {faceDailyLimit.toLocaleString()}
-                        </div>
-                        <p className="text-[10px] text-neutral-500">Max Face Transaction</p>
-                      </div>
-                    </div>
-
-                    {/* Limit Selector & Quick Controls */}
-                    <div className="pt-2 flex flex-wrap items-center justify-between gap-3 text-xs">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-neutral-600 dark:text-neutral-400">Kikomo cha Siku:</span>
-                        {[100000, 250000, 500000, 1000000].map(limit => (
+                        {[100000, 250000, 500000, 1000000].map((limit) => (
                           <button
                             key={limit}
                             type="button"
@@ -5002,90 +5191,31 @@ export default function PapoPayHome() {
                               setFaceDailyLimit(limit);
                               toast.success(`Kikomo cha Face Pay kimewekwa kuwa TZS ${limit.toLocaleString()}`);
                             }}
-                            className={`px-2.5 py-1 rounded-xl font-mono font-bold transition-all ${
-                              faceDailyLimit === limit 
-                                ? 'bg-cyan-500 text-white shadow-xs' 
-                                : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
+                            className={`px-2.5 py-1 rounded-lg font-mono font-bold transition-all cursor-pointer ${
+                              faceDailyLimit === limit
+                                ? 'bg-cyan-500 text-white'
+                                : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
                             }`}
                           >
-                            {limit >= 1000000 ? `${limit/1000000}M` : `${limit/1000}k`}
+                            {limit >= 1000000 ? `${limit / 1000000}M` : `${limit / 1000}k`}
                           </button>
                         ))}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        {/* Simulation Toggle: Test Registered vs Unregistered */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const newStatus = !isFaceRegistered;
-                            setIsFaceRegistered(newStatus);
-                            if (!newStatus) {
-                              toast.warning("Hali imebadilishwa kuwa: Mtu Asiyesajiliwa. Jaribu kulipa kwa uso sasa uone jinsi mfumo unavyomwambia ajisajili!");
-                            } else {
-                              toast.success("Hali imebadilishwa kuwa: Uso Umesajiliwa!");
-                            }
-                          }}
-                          className={`px-3 py-1.5 rounded-xl font-bold transition-all border text-xs flex items-center gap-1.5 ${
-                            !isFaceRegistered
-                              ? 'bg-amber-500/20 text-amber-500 border-amber-500/40'
-                              : 'bg-neutral-100 dark:bg-neutral-800/80 text-neutral-600 dark:text-neutral-300 border-neutral-300/40 dark:border-neutral-700'
-                          }`}
-                          title="Jaribu mwitikio wa mfumo wakati mtu asiyesajiliwa anapojaribu kulipa"
-                        >
-                          <UserX className="w-3.5 h-3.5 text-amber-500" />
-                          <span>{!isFaceRegistered ? 'Hali: Asiyesajiliwa (Inajaribiwa)' : 'Jaribu Mtu Asiyesajiliwa'}</span>
-                        </button>
-
-                        {/* Open Face Registration Modal */}
-                        <button
-                          type="button"
-                          onClick={() => setIsFaceRegisterModalOpen(true)}
-                          className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-                        >
-                          <UserPlus className="w-3.5 h-3.5" />
-                          <span>{isFaceRegistered ? 'Sajili / Badili Uso' : 'Sajili Uso Wako Sasa'}</span>
-                        </button>
-
-                        {/* Open Palm Registration Modal */}
-                        <button
-                          type="button"
-                          onClick={() => setIsPalmRegisterModalOpen(true)}
-                          className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-                        >
-                          <Hand className="w-3.5 h-3.5" />
-                          <span>{isPalmRegistered ? 'Palm Pay: Imesajiliwa ✓' : 'Sajili Kiganja (Palm)'}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsFaceIdActive(!isFaceIdActive);
-                            toast(isFaceIdActive ? 'Face Pay imesitishwa kwa muda' : 'Face Pay imewashwa tena!');
-                          }}
-                          className={`px-3 py-1.5 rounded-xl font-bold transition-all text-xs ${
-                            isFaceIdActive 
-                              ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 border border-rose-500/30' 
-                              : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 border border-emerald-500/30'
-                          }`}
-                        >
-                          {isFaceIdActive ? 'Sitisha' : 'Washa'}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            handleTriggerFacePayment({
-                              amount: 2500,
-                              recipient: 'PapoPay Biometric Health Test',
-                              service: 'Uhakiki wa Uhai & Kupepesa Macho'
-                            });
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-cyan-600/10 hover:bg-cyan-600/20 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30 font-bold text-xs"
-                        >
-                          Jaribio la Liveness
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsFaceIdActive(!isFaceIdActive);
+                          toast(isFaceIdActive ? 'Face Pay imesitishwa kwa muda' : 'Face Pay imewashwa tena!');
+                        }}
+                        className={`px-3 py-1.5 rounded-xl font-bold text-xs cursor-pointer ${
+                          isFaceIdActive
+                            ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 border border-rose-500/30'
+                            : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 border border-emerald-500/30'
+                        }`}
+                      >
+                        {isFaceIdActive ? 'Sitisha Face Pay' : 'Washa Face Pay'}
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -6994,57 +7124,50 @@ export default function PapoPayHome() {
           let finalRefCode = whatsappFaceMeta.refCode || receipt.txId;
           let settledRemotely = false;
 
-          if (whatsappFaceMeta.active || receipt.matchedCustomer?.phone || receipt.matchedCustomer?.id) {
-            try {
-              const resp = await fetch('/api/payments/papopay-face-checkout', {
-                method: 'POST',
-                headers: await getAuthHeaders(),
-                body: JSON.stringify({
-                  amount: val,
-                  payerPhone:
-                    receipt.matchedCustomer?.phone ||
-                    whatsappFaceMeta.whatsappPhone ||
-                    expressBuyerPhone ||
-                    profile?.phoneNumber ||
-                    '',
-                  payerUid: receipt.matchedCustomer?.id || profile?.uid || '',
-                  payerName: receipt.matchedCustomer?.name || profile?.displayName || '',
-                  biometricAssertionToken: receipt.matchedCustomer?.biometricAssertionToken || '',
-                  recipientName: facePayTarget.recipient,
-                  recipientPhone: whatsappFaceMeta.recipientPhone,
-                  title: facePayTarget.service,
-                  purpose: whatsappFaceMeta.purpose || 'pay_vendor',
-                  orderId: whatsappFaceMeta.orderId,
-                  referenceId: finalRefCode,
-                  faceScore: receipt.faceScore,
-                  whatsappPhone: whatsappFaceMeta.whatsappPhone || receipt.matchedCustomer?.phone || '',
-                }),
-              });
-              const data = await resp.json().catch(() => ({}));
-              if (resp.ok && data?.ok) {
-                settledRemotely = true;
-                finalRefCode = data.referenceId || finalRefCode;
-                if (typeof data.newBalance === 'number') {
-                  setBalanceTZS(data.newBalance);
-                } else {
-                  setBalanceTZS((prev) => Math.max(0, prev - val));
-                }
-                toast.success('Malipo ya Face Pay yamekamilika & risiti imetumwa WhatsApp!');
-              } else if (whatsappFaceMeta.active || resp.status === 402) {
-                toast.error(data?.error || 'Imeshindikana kukamilisha malipo ya PapoWallet.');
-                return;
+          try {
+            const resp = await fetch('/api/payments/papopay-face-checkout', {
+              method: 'POST',
+              headers: await getAuthHeaders(),
+              body: JSON.stringify({
+                amount: val,
+                payerPhone:
+                  receipt.matchedCustomer?.phone ||
+                  whatsappFaceMeta.whatsappPhone ||
+                  expressBuyerPhone ||
+                  profile?.phoneNumber ||
+                  '',
+                payerUid: receipt.matchedCustomer?.id || user?.uid || profile?.uid || '',
+                payerName: receipt.matchedCustomer?.name || profile?.displayName || '',
+                biometricAssertionToken: receipt.matchedCustomer?.biometricAssertionToken || '',
+                recipientName: facePayTarget.recipient,
+                recipientPhone: whatsappFaceMeta.recipientPhone,
+                stationCode: facePayTarget.stationCode,
+                title: facePayTarget.service,
+                purpose: whatsappFaceMeta.purpose || 'pay_vendor',
+                orderId: whatsappFaceMeta.orderId,
+                referenceId: finalRefCode,
+                faceScore: receipt.faceScore,
+                whatsappPhone: whatsappFaceMeta.whatsappPhone || receipt.matchedCustomer?.phone || '',
+              }),
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && data?.ok) {
+              settledRemotely = true;
+              finalRefCode = data.referenceId || finalRefCode;
+              if (typeof data.newBalance === 'number') {
+                setBalanceTZS(data.newBalance);
               }
-            } catch {
-              if (whatsappFaceMeta.active) {
-                toast.error('Hitilafu ya mtandao wakati wa kukamilisha malipo.');
-                return;
-              }
+              toast.success('Malipo ya Face Pay yamekamilika na kuhifadhiwa kwenye seva!');
+            } else {
+              toast.error(data?.error || 'Imeshindikana kukamilisha malipo ya PapoWallet.');
+              return;
             }
+          } catch {
+            toast.error('Hitilafu ya mtandao wakati wa kukamilisha malipo.');
+            return;
           }
 
-          if (!settledRemotely) {
-            setBalanceTZS((prev) => Math.max(0, prev - val));
-          }
+          if (!settledRemotely) return;
 
           const newTx: TransactionItem = {
             id: `tx_${Date.now()}`,

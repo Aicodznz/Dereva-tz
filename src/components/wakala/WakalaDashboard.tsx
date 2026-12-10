@@ -385,6 +385,7 @@ export default function WakalaDashboard() {
       clearTimeout(unregisteredRetryTimerRef.current);
       unregisteredRetryTimerRef.current = null;
     }
+    stopCamera();
     biometricModeRef.current = nextMode;
     setBiometricMode(nextMode);
     setActiveChallenge(createRandomLivenessChallenge(nextMode));
@@ -518,6 +519,9 @@ export default function WakalaDashboard() {
   const [mobileTab, setMobileTab] = useState<'camera' | 'pos' | 'customers' | 'ledger'>('camera');
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const [isMetricsCollapsed, setIsMetricsCollapsed] = useState<boolean>(false);
+  const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
+  const isCameraOpenRef = useRef<boolean>(false);
+  const cameraStartedAtRef = useRef<number>(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -535,11 +539,31 @@ export default function WakalaDashboard() {
     } catch {}
   };
 
+  const stopCamera = () => {
+    isCameraOpenRef.current = false;
+    setIsCameraOpen(false);
+    setLiveFaceDetected(false);
+    setLiveConfidence(0);
+    facePresenceCountRef.current = 0;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach(t => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      const srcObj = videoRef.current.srcObject as MediaStream | null;
+      if (srcObj && typeof srcObj.getTracks === 'function') {
+        srcObj.getTracks().forEach(t => t.stop());
+      }
+      videoRef.current.srcObject = null;
+    }
+  };
+
   const startCamera = async (facingModeParam?: 'user' | 'environment') => {
     try {
       setCameraError(null);
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach(t => t.stop());
+        mediaStreamRef.current = null;
       }
       const mode = facingModeParam || cameraFacing;
       let stream: MediaStream;
@@ -562,29 +586,61 @@ export default function WakalaDashboard() {
         }
       }
       mediaStreamRef.current = stream;
+      cameraStartedAtRef.current = Date.now();
+      facePresenceCountRef.current = 0;
+      isCameraOpenRef.current = true;
+      setIsCameraOpen(true);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
     } catch (err: any) {
       console.warn("Camera fallback active in Wakala", err);
+      isCameraOpenRef.current = false;
+      setIsCameraOpen(false);
       setCameraError("Kamera haipatikani au imezuiwa kwenye kivinjari. Unaweza kuchagua mteja hapa chini kuthibitisha.");
+      toast.error("Kamera haikuweza kufunguka. Hakikisha ruhusa ya kamera imewashwa.");
     }
+  };
+
+  const openCameraForScan = async (keepPendingCashIn = false) => {
+    searchRunIdRef.current++;
+    isSearchingRef.current = false;
+    facePresenceCountRef.current = 0;
+    if (faceAbsentTimeoutRef.current) {
+      clearTimeout(faceAbsentTimeoutRef.current);
+      faceAbsentTimeoutRef.current = null;
+    }
+    if (unregisteredRetryTimerRef.current) {
+      clearTimeout(unregisteredRetryTimerRef.current);
+      unregisteredRetryTimerRef.current = null;
+    }
+    if (!keepPendingCashIn) {
+      setPendingCashInFromStandby(false);
+    }
+    setDetectionMode('live_camera');
+    setSearchState('idle_no_face');
+    setMatchedCustomer(null);
+    setActiveSubject(null);
+    setIsCustomerConfirmed(false);
+    setCapturedScanPreview(null);
+    triggerHapticTap();
+    await startCamera();
+    speak(
+      biometricModeRef.current === 'palm'
+        ? 'Kamera imewashwa. Mteja aweke ndani ya kiganja chake mbele ya kamera.'
+        : 'Kamera imewashwa. Mteja atazame kamera moja kwa moja.'
+    );
   };
 
   const toggleCameraFacing = async () => {
     const nextMode = cameraFacing === 'user' ? 'environment' : 'user';
     setCameraFacing(nextMode);
-    await startCamera(nextMode);
+    if (isCameraOpenRef.current) {
+      await startCamera(nextMode);
+    }
     triggerHapticTap();
     toast.info(`Kamera imebadilishwa: ${nextMode === 'environment' ? 'Kamera ya Nyuma (Kaunta)' : 'Kamera ya Mbele (Selfie)'}`, { icon: '📷' });
-  };
-
-  const stopCamera = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      mediaStreamRef.current = null;
-    }
   };
 
   const isSearchingRef = useRef<boolean>(false);
@@ -593,7 +649,7 @@ export default function WakalaDashboard() {
 
   // Capture current video frame as high quality image
   const captureCurrentFrame = (): string => {
-    if (videoRef.current) {
+    if (videoRef.current && videoRef.current.readyState >= 2 && videoRef.current.videoWidth > 0) {
       try {
         const vid = videoRef.current;
         const canvas = document.createElement('canvas');
@@ -608,17 +664,23 @@ export default function WakalaDashboard() {
         }
       } catch {}
     }
-    return 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80';
+    return capturedScanPreview || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80';
   };
 
   const lastCloudDescriptorSigRef = useRef<string>('');
   const unregisteredRetryTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    startCamera();
+    if (portalMode !== 'wakala_kiosk' || isEnrollOpen || isPalmEnrollOpen || isNewCustomerModalOpen) {
+      stopCamera();
+    }
+  }, [portalMode, isEnrollOpen, isPalmEnrollOpen, isNewCustomerModalOpen]);
+
+  useEffect(() => {
+    // Camera MUST stay closed until the user explicitly presses the Camera button
     ensureFaceModelsLoaded().catch(() => {});
     ensurePalmModelsLoaded().catch(() => {});
-    speak(`Karibu kwenye Kituo cha Wakala cha PapoPay. Mfumo uko tayari kusubiri mteja.`);
+    speak(`Karibu kwenye Kituo cha Wakala cha PapoPay. Bonyeza kitufe cha kamera kuskani mteja.`);
     setSearchState('idle_no_face');
     setMatchedCustomer(null);
     setIsCustomerConfirmed(false);
@@ -667,7 +729,7 @@ export default function WakalaDashboard() {
   const facePresenceCountRef = useRef<number>(0);
 
   const handleFaceTracked = (data: FaceTrackResult) => {
-    if (biometricModeRef.current !== 'face') return;
+    if (!isCameraOpenRef.current || biometricModeRef.current !== 'face') return;
     setLiveConfidence(data.confidence);
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
@@ -701,65 +763,31 @@ export default function WakalaDashboard() {
         faceAbsentTimeoutRef.current = null;
       }
 
-      const readyToVerify = data.qualityOk || data.confidence >= 72;
+      // Enforce 900ms camera exposure/focus warmup and crisp neural landmark quality before auto-scanning
+      const cameraWarmedUp = Date.now() - cameraStartedAtRef.current >= 900;
+      const readyToVerify =
+        cameraWarmedUp &&
+        Boolean(data.usingRealLandmarks) &&
+        Boolean(data.qualityOk) &&
+        data.qualityScore >= 52 &&
+        data.sharpness >= 18;
+
       if (readyToVerify && searchState === 'idle_no_face' && !isSearchingRef.current) {
         facePresenceCountRef.current++;
-        if (facePresenceCountRef.current >= 3) {
+        if (facePresenceCountRef.current >= 4) {
           facePresenceCountRef.current = 0;
           executeLiveCameraSearch();
         }
-      } else if (
-        readyToVerify &&
-        searchState === 'unregistered' &&
-        !isSearchingRef.current &&
-        !isEnrollOpen &&
-        !isPalmEnrollOpen &&
-        !isQuickEnrolling &&
-        !isNewCustomerModalOpen &&
-        !quickEnrollName.trim() &&
-        !quickEnrollPhone.trim() &&
-        !unregisteredRetryTimerRef.current
-      ) {
-        unregisteredRetryTimerRef.current = setTimeout(() => {
-          unregisteredRetryTimerRef.current = null;
-          if (searchStateRef.current === 'unregistered' && !isSearchingRef.current && !isNewCustomerModalOpen && !isEnrollOpen && !isPalmEnrollOpen) {
-            setSearchState('idle_no_face');
-          }
-        }, 4500);
       } else if (!readyToVerify) {
         facePresenceCountRef.current = 0;
       }
     } else {
       facePresenceCountRef.current = 0;
-      if (unregisteredRetryTimerRef.current) {
-        clearTimeout(unregisteredRetryTimerRef.current);
-        unregisteredRetryTimerRef.current = null;
-      }
-
-      if (
-        (searchState === 'customer_found' || searchState === 'unregistered') &&
-        !isCustomerConfirmed &&
-        !isEnrollOpen &&
-        !isPalmEnrollOpen &&
-        !isQuickEnrolling &&
-        !quickEnrollName.trim() &&
-        !quickEnrollPhone.trim() &&
-        !faceAbsentTimeoutRef.current
-      ) {
-        faceAbsentTimeoutRef.current = setTimeout(() => {
-          if (!isCustomerConfirmed && !isEnrollOpen && !isPalmEnrollOpen && !isQuickEnrolling) {
-            setSearchState('idle_no_face');
-            setMatchedCustomer(null);
-            setActiveSubject(null);
-          }
-          faceAbsentTimeoutRef.current = null;
-        }, searchState === 'unregistered' ? 5000 : 4000);
-      }
     }
   };
 
   const handlePalmTracked = (data: PalmTrackResult) => {
-    if (biometricModeRef.current !== 'palm') return;
+    if (!isCameraOpenRef.current || biometricModeRef.current !== 'palm') return;
     setLiveConfidence(data.confidence);
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
@@ -791,54 +819,19 @@ export default function WakalaDashboard() {
         clearTimeout(faceAbsentTimeoutRef.current);
         faceAbsentTimeoutRef.current = null;
       }
-      // Strictly require inner palm surface facing the camera + open fingers + good quality
-      const readyToVerify = data.isPalmFacing && data.isPalmOpen && data.qualityOk;
+      const cameraWarmedUp = Date.now() - cameraStartedAtRef.current >= 850;
+      const readyToVerify = cameraWarmedUp && data.isPalmFacing && data.isPalmOpen && data.qualityOk;
       if (readyToVerify && searchState === 'idle_no_face' && !isSearchingRef.current) {
         facePresenceCountRef.current++;
-        if (facePresenceCountRef.current >= 3) {
+        if (facePresenceCountRef.current >= 4) {
           facePresenceCountRef.current = 0;
           executeLiveCameraSearch();
         }
-      } else if (
-        readyToVerify &&
-        searchState === 'unregistered' &&
-        !isSearchingRef.current &&
-        !isEnrollOpen &&
-        !isPalmEnrollOpen &&
-        !isQuickEnrolling &&
-        !unregisteredRetryTimerRef.current
-      ) {
-        unregisteredRetryTimerRef.current = setTimeout(() => {
-          unregisteredRetryTimerRef.current = null;
-          if (searchStateRef.current === 'unregistered' && !isSearchingRef.current && !isPalmEnrollOpen) {
-            setSearchState('idle_no_face');
-          }
-        }, 4500);
       } else if (!readyToVerify) {
         facePresenceCountRef.current = 0;
       }
     } else {
       facePresenceCountRef.current = 0;
-      if (unregisteredRetryTimerRef.current) {
-        clearTimeout(unregisteredRetryTimerRef.current);
-        unregisteredRetryTimerRef.current = null;
-      }
-      if (
-        (searchState === 'customer_found' || searchState === 'unregistered') &&
-        !isCustomerConfirmed &&
-        !isEnrollOpen &&
-        !isPalmEnrollOpen &&
-        !faceAbsentTimeoutRef.current
-      ) {
-        faceAbsentTimeoutRef.current = setTimeout(() => {
-          if (!isCustomerConfirmed && !isEnrollOpen && !isPalmEnrollOpen) {
-            setSearchState('idle_no_face');
-            setMatchedCustomer(null);
-            setActiveSubject(null);
-          }
-          faceAbsentTimeoutRef.current = null;
-        }, 4500);
-      }
     }
   };
 
@@ -877,19 +870,18 @@ export default function WakalaDashboard() {
     if (isSearchingRef.current) return;
 
     const videoEl = videoRef.current;
-    if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) {
-      setSearchState('idle_no_face');
-      toast.error("Kamera bado haijaanza kutoa picha. Hakikisha ruhusa ya kamera imewashwa au tumia orodha ya wateja.", { icon: '📷' });
+    if (!isCameraOpenRef.current || !videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) {
+      await openCameraForScan(pendingCashInFromStandby);
       return;
     }
 
-    // CAPTURE FROZEN FRAME IMMEDIATELY AT T=0 BEFORE ANY NETWORK WAIT OR OVERLAY!
-    // This guarantees that even if the customer steps out of camera while it says "Inatafuta...", we already captured their face!
+    // CAPTURE FROZEN FRAME IMMEDIATELY AT T=0 BEFORE STOPPING CAMERA!
     const isMirrored = cameraFacing === 'user';
     const frozenCanvas = captureFrozenVideoCanvas(videoEl, isMirrored, 640);
     if (!frozenCanvas) {
+      stopCamera();
       setSearchState('idle_no_face');
-      toast.error("Picha ya kamera haikupatikana. Tafadhali jaribu tena.", { icon: '📷' });
+      toast.error("Picha ya kamera haikupatikana. Bonyeza kitufe cha kamera kujaribu tena.", { icon: '📷' });
       return;
     }
 
@@ -897,6 +889,9 @@ export default function WakalaDashboard() {
     try {
       frozenPreviewUrl = frozenCanvas.toDataURL('image/jpeg', 0.85);
     } catch {}
+
+    // Close hardware camera immediately after capturing the frame so it stays closed until pressed again
+    stopCamera();
 
     const runId = ++searchRunIdRef.current;
     const activeBiometricMode = biometricModeRef.current;
@@ -1093,9 +1088,9 @@ export default function WakalaDashboard() {
       }
 
       const result = await identifyCustomerFromCamera(frozenCanvas, candidates, {
-        mirrored: false, // frozenCanvas was already mirrored when captured (with mirror-invariance fallback inside)
-        maxDistance: 0.57,
-        enforceQuality: false,
+        mirrored: false, // frozenCanvas was already mirrored when captured
+        maxDistance: 0.47,
+        enforceQuality: true,
         requireLiveness: requireSmileOrBlink,
         livenessSignals: {
           blinkCount: blinkSnap,
@@ -1461,7 +1456,7 @@ export default function WakalaDashboard() {
   };
 
   // 1. KUWEKA PESA (CASH-IN DEPOSIT: AMOUNT -> FACE -> IDENTITY CONFIRM -> PIN)
-  const handleStartStandbyCashInScan = () => {
+  const handleStartStandbyCashInScan = async () => {
     if (depositAmount <= 0) {
       toast.error('Weka kiasi sahihi cha kuweka pesa kwanza!');
       return;
@@ -1484,7 +1479,11 @@ export default function WakalaDashboard() {
         ? `Kiasi cha shilingi ${depositAmount.toLocaleString()} kimewekwa. Mteja aweke ndani ya kiganja chake mbele ya kamera sasa.`
         : `Kiasi cha shilingi ${depositAmount.toLocaleString()} kimewekwa. Mteja aweke sura yake mbele ya kamera sasa.`
     );
-    executeLiveCameraSearch();
+    if (isCameraOpenRef.current && videoRef.current && videoRef.current.readyState >= 2) {
+      executeLiveCameraSearch();
+    } else {
+      await openCameraForScan(true);
+    }
   };
 
   const handleConfirmCashInIdentity = () => {
@@ -2716,20 +2715,21 @@ export default function WakalaDashboard() {
               <button
                 type="button"
                 onClick={() => {
-                  setDetectionMode('live_camera');
-                  setSearchState('idle_no_face');
-                  setMatchedCustomer(null);
-                  setIsCustomerConfirmed(false);
-                  speak("Umechagua utambuzi wa kamera ya moja kwa moja. Simama mbele ya kamera.");
+                  if (isCameraOpen) {
+                    stopCamera();
+                    toast.info('Kamera imefungwa.');
+                  } else {
+                    openCameraForScan();
+                  }
                 }}
                 className={`px-3 py-1.5 rounded-xl font-bold flex items-center justify-center gap-1.5 transition-all text-xs cursor-pointer ${
-                  detectionMode === 'live_camera'
-                    ? 'bg-cyan-500 text-neutral-950 shadow-md'
-                    : 'text-neutral-400 hover:text-white'
+                  isCameraOpen
+                    ? 'bg-emerald-500 text-neutral-950 shadow-md'
+                    : 'bg-cyan-500 text-neutral-950 shadow-md hover:bg-cyan-400'
                 }`}
               >
                 <Camera className="w-3.5 h-3.5 shrink-0" />
-                <span>Live Camera</span>
+                <span>{isCameraOpen ? 'Funga Kamera' : 'Washa Kamera'}</span>
               </button>
             </div>
 
@@ -2737,7 +2737,7 @@ export default function WakalaDashboard() {
               type="button"
               onClick={() => {
                 if (detectionMode === 'live_camera') {
-                  executeLiveCameraSearch();
+                  openCameraForScan();
                 } else {
                   triggerFaceSearch(activeSubject);
                 }
@@ -2763,52 +2763,94 @@ export default function WakalaDashboard() {
                   playsInline
                   muted
                   autoPlay
-                  className={`absolute inset-0 w-full h-full object-cover ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''}`}
+                  className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+                    isCameraOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  } ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''}`}
                 />
 
-                {/* Biometric Face or Palm Mesh & Real Video Tracking HUD */}
-                {biometricMode === 'palm' ? (
-                  <BiometricPalmCanvas
-                    videoRef={videoRef}
-                    onPalmTracked={handlePalmTracked}
-                    mirrored={cameraFacing === 'user'}
-                    phase={
-                      searchState === 'unregistered'
-                        ? 'unregistered'
-                        : searchState === 'customer_found'
-                        ? 'success'
-                        : searchState === 'searching_db'
-                        ? 'verifying'
-                        : 'align_center'
-                    }
-                    isUnregistered={searchState === 'unregistered'}
-                    hudMode={hudMode}
-                    palmConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
-                    lightingQuality={liveLux}
-                    distanceCm={liveDistance}
-                    showCornerStats={false}
+                {!isCameraOpen && capturedScanPreview && searchState !== 'idle_no_face' && (
+                  <img
+                    src={capturedScanPreview}
+                    alt="Picha Iliyoskaniwa"
+                    className="absolute inset-0 w-full h-full object-cover opacity-35"
                   />
-                ) : (
-                  <BiometricFaceCanvas
-                    videoRef={videoRef}
-                    onFaceTracked={handleFaceTracked}
-                    mirrored={cameraFacing === 'user'}
-                    phase={
-                      searchState === 'unregistered'
-                        ? 'unregistered'
-                        : searchState === 'customer_found'
-                        ? 'success'
-                        : searchState === 'searching_db'
-                        ? 'verifying'
-                        : 'align_center'
-                    }
-                    isUnregistered={searchState === 'unregistered'}
-                    hudMode={hudMode}
-                    faceConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
-                    lightingQuality={liveLux}
-                    distanceCm={liveDistance}
-                    headYaw={liveYaw}
-                  />
+                )}
+
+                {/* Biometric Face or Palm Mesh & Real Video Tracking HUD (runs ONLY while camera is open) */}
+                {isCameraOpen && (
+                  biometricMode === 'palm' ? (
+                    <BiometricPalmCanvas
+                      videoRef={videoRef}
+                      onPalmTracked={handlePalmTracked}
+                      mirrored={cameraFacing === 'user'}
+                      phase={
+                        searchState === 'unregistered'
+                          ? 'unregistered'
+                          : searchState === 'customer_found'
+                          ? 'success'
+                          : searchState === 'searching_db'
+                          ? 'verifying'
+                          : 'align_center'
+                      }
+                      isUnregistered={searchState === 'unregistered'}
+                      hudMode={hudMode}
+                      palmConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
+                      lightingQuality={liveLux}
+                      distanceCm={liveDistance}
+                      showCornerStats={false}
+                    />
+                  ) : (
+                    <BiometricFaceCanvas
+                      videoRef={videoRef}
+                      onFaceTracked={handleFaceTracked}
+                      mirrored={cameraFacing === 'user'}
+                      phase={
+                        searchState === 'unregistered'
+                          ? 'unregistered'
+                          : searchState === 'customer_found'
+                          ? 'success'
+                          : searchState === 'searching_db'
+                          ? 'verifying'
+                          : 'align_center'
+                      }
+                      isUnregistered={searchState === 'unregistered'}
+                      hudMode={hudMode}
+                      faceConfidence={searchState === 'customer_found' ? (matchedCustomer?.matchConfidence ?? liveConfidence) : liveConfidence}
+                      lightingQuality={liveLux}
+                      distanceCm={liveDistance}
+                      headYaw={liveYaw}
+                    />
+                  )
+                )}
+
+                {/* STANDBY CAMERA CLOSED PROMPT OVERLAY */}
+                {!isCameraOpen && searchState === 'idle_no_face' && (
+                  <div className="absolute inset-0 z-20 bg-gradient-to-br from-[#070f1d] via-[#091526] to-[#050a14] flex flex-col items-center justify-center p-5 text-center space-y-3">
+                    <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center shadow-[0_0_28px_rgba(6,182,212,0.2)]">
+                      {biometricMode === 'palm' ? <Hand className="w-8 h-8" /> : <Camera className="w-8 h-8" />}
+                    </div>
+                    <div className="space-y-1 max-w-xs">
+                      <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-mono text-neutral-300">
+                        Kamera Imezimwa (Standby)
+                      </span>
+                      <h3 className="text-sm sm:text-base font-black text-white">
+                        {biometricMode === 'palm'
+                          ? 'Bonyeza Kufungua Kamera ya Kiganja'
+                          : 'Bonyeza Kufungua Kamera ya Uso'}
+                      </h3>
+                      <p className="text-[11px] text-neutral-400 leading-relaxed">
+                        Kamera itawaka ukibonyeza kitufe hiki na itafunga automatiki mara tu baada ya kuskani mteja.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openCameraForScan()}
+                      className="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-lg shadow-cyan-500/25 active:scale-95 transition-all cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4 shrink-0" />
+                      <span>Washa Kamera Kuskani</span>
+                    </button>
+                  </div>
                 )}
 
                 {/* Top Floating Glass Header (Sleek, Single-Row, Zero-Collision) */}
@@ -2822,7 +2864,7 @@ export default function WakalaDashboard() {
                         ? 'bg-cyan-950/90 text-cyan-300 border-cyan-500/40 animate-pulse'
                         : searchState === 'unregistered'
                         ? 'bg-amber-950/90 text-amber-300 border-amber-500/40'
-                        : liveFaceDetected
+                        : isCameraOpen && liveFaceDetected
                         ? 'bg-cyan-950/90 text-cyan-200 border-cyan-400/45 shadow-cyan-950/50'
                         : 'bg-black/75 text-neutral-300 border-white/10'
                     }`}>
@@ -2833,8 +2875,10 @@ export default function WakalaDashboard() {
                           ? 'bg-cyan-400 animate-ping'
                           : searchState === 'unregistered'
                           ? 'bg-amber-400'
-                          : liveFaceDetected
+                          : isCameraOpen && liveFaceDetected
                           ? 'bg-cyan-400 shadow-[0_0_8px_#22d3ee]'
+                          : isCameraOpen
+                          ? 'bg-emerald-400'
                           : 'bg-neutral-500'
                       }`} />
                       <span className="font-medium tracking-tight truncate max-w-[185px] sm:max-w-[270px]">
@@ -2844,25 +2888,38 @@ export default function WakalaDashboard() {
                           ? 'Mteja Ametambuliwa ✓'
                           : searchState === 'unregistered'
                           ? biometricMode === 'palm' ? 'Kiganja Hakipo' : 'Sura Haipo'
+                          : !isCameraOpen
+                          ? 'Kamera Imezimwa'
                           : liveFaceDetected
                           ? `${liveQualityHint} · ${Math.round(liveConfidence)}%`
-                          : biometricMode === 'palm' ? 'Standby: Weka Kiganja' : 'Standby: Inasubiri Mteja'}
+                          : biometricMode === 'palm' ? 'Weka Kiganja Wazi' : 'Tazama Kamera Moja kwa Moja'}
                       </span>
                     </span>
                   </div>
 
-                  {/* Camera Flip Button */}
-                  <div className="pointer-events-auto flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={toggleCameraFacing}
-                      className="px-2.5 py-1 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md text-cyan-300 border border-white/15 flex items-center gap-1.5 text-[10px] sm:text-[11px] font-bold shadow-lg cursor-pointer active:scale-95 transition-all"
-                      title="Geuza Kamera (Mbele / Nyuma)"
-                    >
-                      <SwitchCamera className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      <span className="hidden sm:inline">{cameraFacing === 'user' ? 'Mbele' : 'Nyuma'}</span>
-                    </button>
-                  </div>
+                  {/* Camera Flip / Close Buttons */}
+                  {isCameraOpen && (
+                    <div className="pointer-events-auto flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={toggleCameraFacing}
+                        className="px-2.5 py-1 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-md text-cyan-300 border border-white/15 flex items-center gap-1.5 text-[10px] sm:text-[11px] font-bold shadow-lg cursor-pointer active:scale-95 transition-all"
+                        title="Geuza Kamera (Mbele / Nyuma)"
+                      >
+                        <SwitchCamera className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="hidden sm:inline">{cameraFacing === 'user' ? 'Mbele' : 'Nyuma'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={stopCamera}
+                        className="px-2.5 py-1 rounded-full bg-rose-950/80 hover:bg-rose-900 backdrop-blur-md text-rose-200 border border-rose-500/40 flex items-center gap-1 text-[10px] sm:text-[11px] font-bold shadow-lg cursor-pointer active:scale-95 transition-all"
+                        title="Funga Kamera"
+                      >
+                        <X className="w-3.5 h-3.5 shrink-0" />
+                        <span className="hidden sm:inline">Funga</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* SYSTEM SEARCHING OVERLAY (INATAFUTA KWENYE SISTIM) */}
@@ -2950,20 +3007,30 @@ export default function WakalaDashboard() {
                         : 'Sura hii haipo kwenye mfumo wa PapoPay. Mteja hawezi kuweka pesa hadi asajiliwe.'}
                     </p>
 
-                    <button
-                      type="button"
-                      onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsEnrollOpen(true))}
-                      className="mt-3 sm:mt-4 px-4 sm:px-6 py-2.5 sm:py-3.5 rounded-xl sm:rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
-                    >
-                      {biometricMode === 'palm' ? <Hand className="w-4 h-4 shrink-0" /> : <UserPlus className="w-4 h-4 shrink-0" />}
-                      <span className="truncate">
-                        {biometricMode === 'palm'
-                          ? 'Sajili Kiganja cha Mteja Sasa'
-                          : activeSubject?.hasAccountButNoFace
-                          ? 'Weka Uso wa Mteja Sasa (Enroll Face)'
-                          : 'Sajili Mteja Mpya kwa Uso Hapa'}
-                      </span>
-                    </button>
+                    <div className="mt-3 sm:mt-4 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsEnrollOpen(true))}
+                        className="px-4 sm:px-5 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
+                      >
+                        {biometricMode === 'palm' ? <Hand className="w-4 h-4 shrink-0" /> : <UserPlus className="w-4 h-4 shrink-0" />}
+                        <span className="truncate">
+                          {biometricMode === 'palm'
+                            ? 'Sajili Kiganja cha Mteja Sasa'
+                            : activeSubject?.hasAccountButNoFace
+                            ? 'Weka Uso wa Mteja Sasa (Enroll Face)'
+                            : 'Sajili Mteja Mpya kwa Uso Hapa'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openCameraForScan()}
+                        className="px-4 py-2.5 sm:py-3 rounded-xl sm:rounded-2xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center gap-2 border border-white/15 active:scale-95 transition-all cursor-pointer"
+                      >
+                        <Camera className="w-4 h-4 text-cyan-300 shrink-0" />
+                        <span>Skani Tena</span>
+                      </button>
+                    </div>
                   </motion.div>
                 )}
 
@@ -3017,41 +3084,45 @@ export default function WakalaDashboard() {
 
               {/* DEDICATED CAMERA ACTION & CONTROL STRIP (SLEEK & UNCLUTTERED) */}
               <div className="w-full bg-[#0c1322] p-2.5 sm:p-3.5 rounded-2xl border border-white/10 flex flex-wrap items-center justify-between gap-2.5 shadow-xl">
-                {/* Primary Scan Button */}
+                {/* Primary Scan / Camera Open Button */}
                 <div className="flex items-center gap-2 flex-1 sm:flex-initial">
-                  {searchState === 'idle_no_face' ? (
+                  {searchState === 'searching_db' ? (
                     <button
                       type="button"
-                      onClick={() => executeLiveCameraSearch()}
-                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 active:scale-95 transition-all cursor-pointer"
-                    >
-                      <ScanFace className="w-4 h-4 shrink-0" />
-                      <span>Skani Mteja Sasa</span>
-                    </button>
-                  ) : searchState === 'customer_found' ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearchState('idle_no_face');
-                        setMatchedCustomer(null);
-                        setActiveSubject(null);
-                        setIsCustomerConfirmed(false);
-                      }}
-                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center justify-center gap-2 border border-white/10 active:scale-95 transition-all cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      <span>Skani Mteja Mwingine</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => executeLiveCameraSearch()}
-                      disabled={isSearchingRef.current}
+                      disabled
                       className="w-full sm:w-auto px-4 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-400/30 text-xs font-bold flex items-center justify-center gap-2"
                     >
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                       <span>Inachanganua...</span>
                     </button>
+                  ) : !isCameraOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => openCameraForScan()}
+                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/25 active:scale-95 transition-all cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4 shrink-0" />
+                      <span>{searchState === 'customer_found' || searchState === 'unregistered' ? 'Washa Kamera (Skani Mwingine)' : 'Washa Kamera Kuskani'}</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => executeLiveCameraSearch()}
+                        className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 active:scale-95 transition-all cursor-pointer"
+                      >
+                        <ScanFace className="w-4 h-4 shrink-0" />
+                        <span>Skani Mteja Sasa</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={stopCamera}
+                        className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Funga</span>
+                      </button>
+                    </>
                   )}
                 </div>
 
@@ -3258,13 +3329,17 @@ export default function WakalaDashboard() {
                     {detectionMode === 'live_camera' && (
                       <div className="mt-2.5 pt-2 border-t border-white/5 flex items-center justify-between text-[11px]">
                         <div className="flex items-center gap-2">
-                          <span className={`w-2 h-2 rounded-full ${liveFaceDetected ? 'bg-emerald-400 animate-pulse' : 'bg-neutral-600'}`} />
+                          <span className={`w-2 h-2 rounded-full ${isCameraOpen && liveFaceDetected ? 'bg-emerald-400 animate-pulse' : isCameraOpen ? 'bg-cyan-400' : 'bg-neutral-600'}`} />
                           <span className="text-neutral-300">
-                            {liveFaceDetected ? '📸 Uso Upo Kwenye Lensi (Tracking Active)' : 'Kamera inasubiri uso mbele ya simu/kamera'}
+                            {!isCameraOpen
+                              ? 'Kamera imezimwa (Bofya Washa Kamera Kuskani)'
+                              : liveFaceDetected
+                              ? '📸 Uso Upo Kwenye Lensi (Tracking Active)'
+                              : 'Kamera inasubiri uso mbele ya simu/kamera'}
                           </span>
                         </div>
                         <span className="text-[10px] text-cyan-400 font-mono">
-                          {liveFaceDetected ? `Alama: ${liveConfidence}% | Umbali: ~${liveDistance}cm` : 'Mteja asimame mbele ya lenzi'}
+                          {isCameraOpen && liveFaceDetected ? `Alama: ${liveConfidence}% | Umbali: ~${liveDistance}cm` : isCameraOpen ? 'Mteja asimame mbele ya lenzi' : 'Standby'}
                         </span>
                       </div>
                     )}
@@ -3273,12 +3348,16 @@ export default function WakalaDashboard() {
                   <div className="p-3.5 rounded-2xl border border-dashed border-cyan-500/30 bg-cyan-950/20 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <div className="w-11 h-11 rounded-2xl bg-cyan-500/20 text-cyan-400 border border-cyan-400/30 flex items-center justify-center shrink-0">
-                        <ScanFace className="w-5 h-5 animate-pulse" />
+                        {isCameraOpen ? <ScanFace className="w-5 h-5 animate-pulse" /> : <Camera className="w-5 h-5" />}
                       </div>
                       <div>
-                        <p className="text-xs font-black text-white">Kamera Inasubiri Mteja Husika</p>
+                        <p className="text-xs font-black text-white">
+                          {isCameraOpen ? 'Kamera Inasubiri Mteja Husika' : 'Kamera Imezimwa (Standby)'}
+                        </p>
                         <p className="text-[11px] text-neutral-400">
-                          {liveFaceDetected
+                          {!isCameraOpen
+                            ? 'Bofya kitufe cha kamera kufungua lenzi, kisha itajifunga kiotomatiki baada ya skani.'
+                            : liveFaceDetected
                             ? 'Uso umegundulika! Inachanganua kanzidata...'
                             : 'Mteja asimame mbele ya kamera, au chagua kwenye orodha hapa chini.'}
                         </p>

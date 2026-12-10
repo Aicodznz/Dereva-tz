@@ -372,19 +372,19 @@ export function evaluateFaceRoiQuality(
   let hint = 'Uso uko tayari';
   let ok = true;
 
-  if (brightness < 16) {
+  if (brightness < 18) {
     ok = false;
     hint = 'Mwanga ni mdogo sana';
-  } else if (brightness > 95) {
+  } else if (brightness > 94) {
     ok = false;
     hint = 'Mwanga mkali mno (punguza mwanga nyuma)';
-  } else if (relWidth < 0.13 || box.width < 40) {
+  } else if (relWidth < 0.14 || box.width < 44 || (pose.interOcularPx > 0 && pose.interOcularPx < 22)) {
     ok = false;
     hint = 'Sogea karibu na kamera';
   } else if (relWidth > 0.80) {
     ok = false;
     hint = 'Rudi nyuma kidogo';
-  } else if (sharpness < 12) {
+  } else if (sharpness < 18) {
     ok = false;
     hint = 'Picha ina ukungu — tulia sekunde 1';
   } else if (Math.abs(pose.yawDeg) > maxYaw) {
@@ -877,11 +877,10 @@ export async function detectLiveFaceFrame(
     const quality = evaluateFaceRoiQuality(detectCanvas, box, pts, { allowAngledPose: true });
     // Evaluate anti-spoof on raw frame to avoid distorting screen glare / Moiré signatures
     const antiSpoof = evaluateFaceAntiSpoof(workCanvas, box, pts);
-    // TinyFaceDetector's raw sigmoid score often reports 0.35..0.75 in indoor backlighting even when 68 landmarks lock solidly
     const calibratedConfidence =
       pts.length === 68
-        ? Math.min(99.2, Math.max(76, 62 + det.detection.score * 38))
-        : Math.min(98, Math.max(55, det.detection.score * 100));
+        ? Math.min(99.2, Math.max(42, det.detection.score * 92 + (quality.ok ? 10 : 0)))
+        : Math.min(96, Math.max(40, det.detection.score * 95));
 
     return {
       detected: true,
@@ -972,7 +971,7 @@ export async function extractFaceBiometrics(
     let activeCanvas = lowLightEnhanced ? enhanceLowLightCanvas(workCanvas) : workCanvas;
 
     let detections = await faceapi
-      .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: options?.isReferencePortrait ? 0.30 : 0.42 }))
+      .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: options?.isReferencePortrait ? 0.30 : 0.45 }))
       .withFaceLandmarks()
       .withFaceExpressions()
       .withFaceDescriptors();
@@ -983,20 +982,20 @@ export async function extractFaceBiometrics(
         activeCanvas = enhanceLowLightCanvas(workCanvas);
       }
       detections = await faceapi
-        .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.28 }))
+        .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: options?.isReferencePortrait ? 0.28 : 0.36 }))
         .withFaceLandmarks()
         .withFaceExpressions()
         .withFaceDescriptors();
     }
 
-    // Pass 3: Padded reference fallback for tightly cropped selfies / WhatsApp avatars / compressed frames
-    if (!detections || detections.length === 0) {
+    // Pass 3: Padded reference fallback ONLY for tightly cropped reference portraits (avoid generating garbage live-camera descriptors)
+    if ((!detections || detections.length === 0) && options?.isReferencePortrait) {
       const paddedRaw = buildPaddedReferenceCanvas(workCanvas, 0.38);
       const paddedEnhanced = rawBrightness < 55 ? enhanceLowLightCanvas(paddedRaw) : paddedRaw;
       const paddedDet = await faceapi
         .detectAllFaces(
           paddedEnhanced,
-          new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: options?.isReferencePortrait ? 0.18 : 0.24 })
+          new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.22 })
         )
         .withFaceLandmarks()
         .withFaceExpressions()
@@ -1045,7 +1044,7 @@ export async function extractFaceBiometrics(
     });
     const antiSpoof = evaluateFaceAntiSpoof(workCanvas, box, ptsPx);
 
-    if (options?.enforceQuality && !quality.ok && quality.score < 38) {
+    if (options?.enforceQuality && (!quality.ok || quality.score < 46 || quality.sharpness < 18)) {
       return {
         ok: false,
         reason: 'low_quality',
@@ -1174,7 +1173,7 @@ export function captureRawVideoSnapshot(video: HTMLVideoElement | null, mirrored
 export function matchFaceDescriptor<T extends BiometricCandidate>(
   probeDescriptor: number[],
   candidates: T[],
-  maxDistance = 0.57
+  maxDistance = 0.47
 ): FaceMatchResult<T> {
   const validCandidates = candidates.filter((c) => {
     if (c.isRegistered === false) return false;
@@ -1235,9 +1234,10 @@ export function matchFaceDescriptor<T extends BiometricCandidate>(
   const second = scored[1];
   const conf = distanceToConfidencePct(best.distance);
   // Equivalent Cosine Similarity boundary for L2-normalized vectors: cos >= 1 - (maxDistance^2)/2
-  const minCosine = 1 - (maxDistance * maxDistance) / 2;
+  const effectiveMaxDist = Math.min(0.48, Math.max(0.36, maxDistance));
+  const minCosine = Math.max(0.885, 1 - (effectiveMaxDist * effectiveMaxDist) / 2);
 
-  if (best.distance > maxDistance && best.cosine < minCosine) {
+  if (best.distance > effectiveMaxDist || best.cosine < minCosine) {
     return {
       matched: false,
       candidate: best.candidate,
@@ -1250,8 +1250,8 @@ export function matchFaceDescriptor<T extends BiometricCandidate>(
     };
   }
 
-  // Only flag ambiguous when BOTH candidates legitimately fall inside the match threshold and are nearly tied
-  if (second && second.distance <= maxDistance && best.distance > 0.45 && second.distance - best.distance < 0.018) {
+  // Flag ambiguous when BOTH candidates fall near threshold and separation margin is narrow
+  if (second && second.distance <= effectiveMaxDist + 0.03 && best.distance > 0.36 && second.distance - best.distance < 0.045) {
     return {
       matched: false,
       candidate: best.candidate,

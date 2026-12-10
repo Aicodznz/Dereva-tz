@@ -5,7 +5,7 @@ import {
   ScanFace, Hand, CheckCircle2, AlertCircle, X, ShieldCheck, RefreshCw, 
   Volume2, VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, Clock, 
-  ShoppingBag, Plus, Trash2, Coins, ArrowRight, User, Keyboard
+  ShoppingBag, Plus, Trash2, Coins, ArrowRight, User, Keyboard, Camera
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
@@ -170,6 +170,10 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const isCameraOpenRef = useRef<boolean>(false);
+  isCameraOpenRef.current = isCameraOpen;
+  const cameraStartedAtRef = useRef<number>(0);
   const isPosSearchingRef = useRef<boolean>(false);
   const posFaceDebounceRef = useRef<number>(0);
   const posPalmDebounceRef = useRef<number>(0);
@@ -183,6 +187,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     posFaceDebounceRef.current = 0;
     posPalmDebounceRef.current = 0;
     biometricModeRef.current = nextMode;
+    stopCamera();
     setBiometricMode(nextMode);
     setMatchedCustomer(null);
     setFaceSystemStatus('scanning');
@@ -205,11 +210,26 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     } catch {}
   };
 
-  const startCamera = async () => {
-    try {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
+  const stopCamera = () => {
+    posFaceDebounceRef.current = 0;
+    posPalmDebounceRef.current = 0;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach(t => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      const existing = videoRef.current.srcObject as MediaStream | null;
+      if (existing) {
+        existing.getTracks().forEach(t => t.stop());
       }
+      videoRef.current.srcObject = null;
+    }
+    setIsCameraOpen(false);
+  };
+
+  const startCamera = async (): Promise<boolean> => {
+    try {
+      stopCamera();
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
@@ -234,15 +254,18 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
+      cameraStartedAtRef.current = Date.now();
+      posFaceDebounceRef.current = 0;
+      posPalmDebounceRef.current = 0;
+      setMatchedCustomer(null);
+      setFaceSystemStatus('scanning');
+      setIsCameraOpen(true);
+      return true;
     } catch (err) {
       console.warn("Camera fallback active in PapoPayWakalaPOS", err);
-    }
-  };
-
-  const stopCamera = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      mediaStreamRef.current = null;
+      stopCamera();
+      toast.error('Kamera haikufunguka. Tafadhali ruhusu kamera kwenye kivinjari chako.');
+      return false;
     }
   };
 
@@ -257,16 +280,16 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     return () => unsub();
   }, [isOpen]);
 
-  // Open modal lifecycle
+  // Open modal lifecycle — keep camera closed until user clicks camera button
   useEffect(() => {
     if (isOpen) {
-      startCamera();
+      stopCamera();
       setMatchedCustomer(null);
       setFaceSystemStatus('scanning');
       setTxSuccess(false);
       setCustomerPinInput('');
       setIsDepositIdentityConfirmed(false);
-      speak("Kamera ya Wakala ipo hewani. Weka kiasi kisha mteja asimame mbele ya kamera.");
+      speak("Kituo cha Wakala kipo tayari. Weka kiasi kisha bofya kitufe cha kamera kuskani mteja.");
     } else {
       stopCamera();
       setMatchedCustomer(null);
@@ -277,8 +300,19 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     return () => stopCamera();
   }, [isOpen]);
 
+  useEffect(() => {
+    if (isFaceEnrollOpen || isPalmEnrollOpen) {
+      stopCamera();
+    }
+  }, [isFaceEnrollOpen, isPalmEnrollOpen]);
+
   // REAL 1:N BIOMETRIC SYSTEM SEARCH (FACE ID OR PALM PAY)
   const executeLiveSystemSearch = async () => {
+    if (!isCameraOpenRef.current) {
+      await startCamera();
+      return;
+    }
+
     const activeMode = biometricModeRef.current;
     const runId = ++searchRunIdRef.current;
     isPosSearchingRef.current = true;
@@ -294,12 +328,14 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     );
 
     try {
-      // LIVE 1:N BIOMETRIC RECOGNITION — capture frozen frame synchronously before lookup
+      // LIVE 1:N BIOMETRIC RECOGNITION — capture frozen frame synchronously before closing camera
       const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
+      stopCamera();
+
       if (!frozenCanvas) {
         if (searchRunIdRef.current === runId) {
           setFaceSystemStatus('scanning');
-          toast.error('Kamera haiko hewani. Ruhusu kamera kuskani.');
+          toast.error('Kamera haiko hewani. Washa kamera kuskani.');
         }
         return;
       }
@@ -385,8 +421,8 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       const enrolledCandidates = registeredPool.filter((c) => c.isRegistered);
       const res = await identifyCustomerFromCamera(frozenCanvas, enrolledCandidates, {
         mirrored: false,
-        maxDistance: 0.57,
-        enforceQuality: false,
+        maxDistance: 0.47,
+        enforceQuality: true,
         requireLiveness: requireSmileOrBlink,
         livenessSignals: {
           blinkCount: liveBlinks,
@@ -457,6 +493,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       speak("Samahani, uso huu haujasajiliwa kwenye mfumo wa PapoPay. Tafadhali sajili uso wa mteja kwanza.");
       toast.error(res.message || "Uso Haujasajiliwa Kwenye Mfumo!", { icon: '⚠️' });
     } finally {
+      stopCamera();
       if (searchRunIdRef.current === runId) {
         isPosSearchingRef.current = false;
       }
@@ -464,6 +501,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   };
 
   const handleFaceTracked = (data: FaceTrackResult) => {
+    if (!isCameraOpenRef.current) return;
     setLiveConfidence(data.confidence);
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
@@ -479,11 +517,18 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     }
 
     if (biometricModeRef.current !== 'face') return;
+    if (Date.now() - cameraStartedAtRef.current < 900) return;
 
-    if (data.detected && (data.qualityOk || data.confidence >= 72)) {
+    if (
+      data.detected &&
+      data.usingRealLandmarks &&
+      data.qualityOk &&
+      data.qualityScore >= 52 &&
+      data.sharpness >= 18
+    ) {
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
         posFaceDebounceRef.current++;
-        if (posFaceDebounceRef.current >= 3) {
+        if (posFaceDebounceRef.current >= 4) {
           posFaceDebounceRef.current = 0;
           executeLiveSystemSearch();
         }
@@ -494,6 +539,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   };
 
   const handlePalmTracked = (data: PalmTrackResult) => {
+    if (!isCameraOpenRef.current) return;
     setLivePalmConfidence(data.confidence);
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
@@ -505,6 +551,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     }
 
     if (biometricModeRef.current !== 'palm') return;
+    if (Date.now() - cameraStartedAtRef.current < 900) return;
 
     if (data.detected && data.isPalmFacing && data.isPalmOpen && data.qualityOk) {
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
@@ -1026,13 +1073,16 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 playsInline
                 muted
                 autoPlay
-                className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
+                className={`absolute inset-0 w-full h-full object-cover scale-x-[-1] transition-opacity duration-200 ${
+                  isCameraOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
               />
 
               {/* Biometric Canvas Overlay: Face Mesh or Palm HandLandmarker */}
               {biometricMode === 'palm' ? (
                 <BiometricPalmCanvas
                   videoRef={videoRef}
+                  isVideoActive={isCameraOpen}
                   onPalmTracked={handlePalmTracked}
                   mirrored={true}
                   phase={
@@ -1053,6 +1103,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
               ) : (
                 <BiometricFaceCanvas
                   videoRef={videoRef}
+                  isVideoActive={isCameraOpen}
                   onFaceTracked={handleFaceTracked}
                   mirrored={true}
                   phase={
@@ -1073,8 +1124,33 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 />
               )}
 
-              {/* Top Corner AI Badge */}
-              <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[58%]">
+              {/* Standby Overlay when Camera is Closed */}
+              {!isCameraOpen && faceSystemStatus === 'scanning' && !txSuccess && (
+                <div className="absolute inset-0 z-30 bg-[#060b16]/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_25px_rgba(6,182,212,0.2)]">
+                    <Camera className="w-8 h-8" />
+                  </div>
+                  <div className="space-y-1 max-w-xs">
+                    <h4 className="text-sm sm:text-base font-black text-white">
+                      Kamera Imezimwa (Standby)
+                    </h4>
+                    <p className="text-[11px] text-neutral-400 leading-relaxed">
+                      Bofya kitufe hapa chini kufungua kamera kwa {biometricMode === 'palm' ? 'Kiganja (Palm Pay)' : 'Uso (Face ID)'}. Baada ya kuskani itajifunga kiotomatiki.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => startCamera()}
+                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 cursor-pointer active:scale-95 transition-all"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Washa Kamera Kuskani</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Top Corner AI Badge + Manual Close */}
+              <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[64%]">
                 <span className={`px-2.5 py-1 rounded-xl backdrop-blur-md text-[10px] font-mono border flex items-center gap-1.5 truncate tabular-nums ${
                   faceSystemStatus === 'matched'
                     ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
@@ -1096,11 +1172,23 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                       ? `${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} Imethibitishwa ${(matchedCustomer?.matchConfidence ?? 96.5).toFixed(1)}%`
                       : faceSystemStatus === 'unregistered'
                       ? `${biometricMode === 'palm' ? 'Kiganja Hakipo' : 'Sura Haipo'} Kwenye Mfumo`
+                      : !isCameraOpen
+                      ? 'Kamera Imezimwa'
                       : biometricMode === 'palm'
                       ? `${livePalmQualityHint} · ${Math.round(livePalmConfidence)}%`
                       : `${liveQualityHint} · Uwazi ${Math.round(liveSharpness)}%`}
                   </span>
                 </span>
+                {isCameraOpen && (
+                  <button
+                    type="button"
+                    onClick={() => stopCamera()}
+                    className="px-2.5 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Funga</span>
+                  </button>
+                )}
               </div>
 
               {/* HUD Mode Switcher button */}
@@ -1141,18 +1229,28 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                       : 'Sura yako haijapatikana kwenye kanzidata ya PapoPay. Ili uweze kuweka au kutoa pesa, tafadhali bofya kitufe cha chini ili usajiliwe hapo hapo.'}
                   </p>
 
-                  <button
-                    type="button"
-                    onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsFaceEnrollOpen(true))}
-                    className="mt-4 px-6 py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>
-                      {biometricMode === 'palm'
-                        ? 'Sajili Kiganja Chako Sasa'
-                        : 'Sajili Uso Wako Sasa (Fomu ya Usajili)'}
-                    </span>
-                  </button>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsFaceEnrollOpen(true))}
+                      className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>
+                        {biometricMode === 'palm'
+                          ? 'Sajili Kiganja Chako Sasa'
+                          : 'Sajili Uso Wako Sasa (Fomu ya Usajili)'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startCamera()}
+                      className="px-4 py-3.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Skani Tena</span>
+                    </button>
+                  </div>
                 </motion.div>
               )}
 
@@ -1232,12 +1330,30 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => executeLiveSystemSearch()}
+                  onClick={() => (isCameraOpen ? executeLiveSystemSearch() : startCamera())}
                   className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{biometricMode === 'palm' ? 'Scan Upya Kiganja' : 'Scan Upya Sura'}</span>
+                  {isCameraOpen ? <RefreshCw className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+                  <span>
+                    {isCameraOpen
+                      ? biometricMode === 'palm'
+                        ? 'Scan Kiganja Sasa'
+                        : 'Scan Sura Sasa'
+                      : biometricMode === 'palm'
+                      ? 'Washa Kamera (Kiganja)'
+                      : 'Washa Kamera Kuskani'}
+                  </span>
                 </button>
+                {isCameraOpen && (
+                  <button
+                    type="button"
+                    onClick={() => stopCamera()}
+                    className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-300 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Funga Kamera</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

@@ -6,6 +6,7 @@ export type { PalmTrackResult };
 
 interface BiometricPalmCanvasProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  isVideoActive?: boolean;
   onPalmTracked?: (result: PalmTrackResult) => void;
   phase?: 'align_center' | 'smile_blink' | 'turn_head' | 'verifying' | 'success' | 'unregistered';
   isUnregistered?: boolean;
@@ -32,6 +33,7 @@ const PALMAR_MESH: Array<[number, number]> = [
 
 export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
   videoRef,
+  isVideoActive = true,
   onPalmTracked,
   phase = 'align_center',
   isUnregistered = false,
@@ -51,11 +53,19 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
   });
   const onPalmTrackedRef = useRef(onPalmTracked);
   onPalmTrackedRef.current = onPalmTracked;
+  const isVideoActiveRef = useRef(isVideoActive);
+  isVideoActiveRef.current = isVideoActive;
 
   // Reset pinch state if camera orientation changes
   useEffect(() => {
     pinchStateRef.current = { closed: false, pinchCount: 0, livenessObserved: false };
   }, [mirrored]);
+
+  useEffect(() => {
+    if (!isVideoActive) {
+      lastTrackRef.current = null;
+    }
+  }, [isVideoActive]);
 
   // Periodic MediaPipe hand landmark detection (~10Hz)
   useEffect(() => {
@@ -65,7 +75,7 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
     const runDetect = async () => {
       if (!mounted) return;
       const vid = videoRef.current;
-      if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+      if (isVideoActiveRef.current && vid && vid.srcObject && vid.readyState >= 2 && vid.videoWidth > 0) {
         const res = await detectPalmInFrame(vid, {
           mirrored,
           previousPinchState: pinchStateRef.current,
@@ -80,6 +90,8 @@ export const BiometricPalmCanvas: React.FC<BiometricPalmCanvasProps> = ({
         }
         lastTrackRef.current = res;
         onPalmTrackedRef.current?.(res);
+      } else {
+        lastTrackRef.current = null;
       }
       if (mounted) {
         timer = setTimeout(runDetect, 105);

@@ -96,6 +96,7 @@ import {
   deleteMerchantProduct,
   executeCustomerBillPayment,
   executeCustomerNfcPay,
+  executeMerchantNfcPosCheckout,
   executeStationQrPayment,
   getMerchantPortalProfile,
   getOrInitCustomerVirtualCard,
@@ -103,6 +104,8 @@ import {
   listCustomerNotifications,
   listCustomerStudentCards,
   listMerchantCatalog,
+  listPublicVerifiedStations,
+  lookupCustomerForMerchantNfc,
   lookupPublicReceiptById,
   markCustomerNotificationsRead,
   saveCustomerStudentCard,
@@ -2215,6 +2218,60 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
+  app.post("/api/merchant/nfc-lookup", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "wakala",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const identifier = String(req.body?.identifier || req.body?.walletId || req.body?.phone || "");
+      const result = await lookupCustomerForMerchantNfc(dbAdmin, roleCheck.user.uid, identifier);
+      if (!result.ok) return res.status(404).json(result);
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to look up NFC customer" });
+    }
+  });
+
+  app.post("/api/merchant/nfc-checkout", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "wakala",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await executeMerchantNfcPosCheckout(dbAdmin, roleCheck.user.uid, {
+        txId: typeof body.txId === "string" ? body.txId : undefined,
+        identifier: String(body.identifier || body.customerUid || body.walletId || body.phone || ""),
+        amount: Number(body.amount || 0),
+        pin: String(body.pin || ""),
+        merchantName: typeof body.merchantName === "string" ? body.merchantName : undefined,
+        posTerminalId: typeof body.posTerminalId === "string" ? body.posTerminalId : undefined,
+        nfcMedium:
+          body.nfcMedium === "nfc_card" || body.nfcMedium === "qr_wallet" ? body.nfcMedium : "phone_nfc",
+        cartItems: Array.isArray(body.cartItems) ? body.cartItems : undefined,
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "NFC POS checkout failed" });
+    }
+  });
+
   // Wakala Profile, Float Top-Up & Commission Withdrawal Endpoints
   app.get("/api/wakala/profile", async (req, res) => {
     try {
@@ -3267,6 +3324,28 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       return res.json(result);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Station payment failed" });
+    }
+  });
+
+  app.get("/api/wallet/stations", async (req, res) => {
+    try {
+      let authorized = false;
+      if (req.headers.authorization) {
+        const authRes = await verifyUserBearerToken(req.headers.authorization);
+        if (authRes.ok && authRes.user) authorized = true;
+      }
+      const phone = typeof req.query.phone === "string" ? req.query.phone.trim() : "";
+      const waToken = typeof req.query.waToken === "string" ? req.query.waToken.trim() : "";
+      if (!authorized && phone && waToken && verifyWhatsAppWalletToken(waToken, phone)) {
+        authorized = true;
+      }
+      if (!authorized) {
+        return res.status(401).json({ ok: false, stations: [], error: "Unauthorized" });
+      }
+      const stations = await listPublicVerifiedStations(dbAdmin);
+      return res.json({ ok: true, stations });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, stations: [], error: err?.message || "Failed to load stations" });
     }
   });
 

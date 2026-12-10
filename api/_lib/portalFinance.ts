@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { cleanUndefined } from './getFirestoreDb.js';
 import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
-import { verifyAndConsumePinAttempt } from './walletEngine.js';
+import { lookupP2PRecipientVerified, verifyAndConsumePinAttempt } from './walletEngine.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
 
 function makePortalRef(prefix: string): string {
@@ -1517,3 +1517,476 @@ export async function lookupPublicReceiptById(dbAdmin: any, id: string) {
 
   return { ok: false, error: 'Risiti hii haikupatikana kwenye mfumo rasmi wa PapoPay.' };
 }
+
+function safeStationLocationText(loc: any): string {
+  if (!loc) return 'Tanzania';
+  if (typeof loc === 'string') return loc.trim() || 'Tanzania';
+  if (typeof loc === 'object') {
+    const label = loc.address || loc.label || loc.city || loc.region || loc.ward;
+    if (typeof label === 'string' && label.trim()) return label.trim();
+    if (typeof loc.lat === 'number' && typeof loc.lng === 'number') {
+      return `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`;
+    }
+  }
+  return 'Tanzania';
+}
+
+export async function listPublicVerifiedStations(dbAdmin: any) {
+  if (!dbAdmin) return [];
+  const snap = await dbAdmin.collection('users').limit(300).get().catch(() => ({ docs: [] }));
+  const stations: Array<{
+    uid: string;
+    stationCode: string;
+    businessName: string;
+    role: 'merchant' | 'wakala';
+    location: string;
+    category: string;
+  }> = [];
+
+  for (const d of snap.docs || []) {
+    const ud = d.data() || {};
+    const role = String(ud.role || '').toLowerCase();
+    const isMerchant = role === 'merchant' || role === 'vendor' || role === 'merchant_pos' || Boolean(ud.merchantStationId);
+    const isWakala = role === 'wakala' || role === 'agent' || Boolean(ud.wakalaStationId || ud.wakalaCode);
+    if (!isMerchant && !isWakala) continue;
+    if (ud.status === 'blocked' || ud.approvalStatus === 'suspended' || ud.approvalStatus === 'rejected') {
+      continue;
+    }
+
+    const stationCode = String(
+      (isMerchant ? ud.merchantStationId : ud.wakalaStationId) ||
+        ud.wakalaCode ||
+        ud.merchantStationId ||
+        ud.wakalaStationId ||
+        d.id.slice(0, 8)
+    )
+      .trim()
+      .toUpperCase();
+    if (!stationCode) continue;
+
+    const businessName = String(
+      ud.businessName || ud.shopName || ud.merchantName || ud.displayName || ud.name || stationCode
+    ).trim();
+    const loc = safeStationLocationText(ud.businessLocation || ud.location || ud.address || ud.city || ud.ward);
+    stations.push({
+      uid: d.id,
+      stationCode,
+      businessName,
+      role: isMerchant ? 'merchant' : 'wakala',
+      location: loc,
+      category: String(ud.businessCategory || ud.merchantCategory || (isMerchant ? 'retail' : 'wakala')),
+    });
+  }
+
+  return stations.sort((a, b) => a.businessName.localeCompare(b.businessName));
+}
+
+// -----------------------------------------------------------------------------
+// MERCHANT POS NFCPay (TAP / QR / WALLET ID + CUSTOMER PIN)
+// -----------------------------------------------------------------------------
+function parseCustomerNfcIdentifier(rawInput: string): string {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return '';
+  if (raw.toLowerCase().includes('papopay://') || raw.includes('wallet=') || raw.includes('uid=')) {
+    try {
+      const normalized = raw.replace(/^papopay:\/\//i, 'https://papopay.local/');
+      const url = new URL(normalized);
+      const w = url.searchParams.get('wallet') || url.searchParams.get('walletId') || url.searchParams.get('uid') || url.searchParams.get('phone');
+      if (w) return w.trim();
+    } catch {}
+    const m = raw.match(/(?:wallet|walletId|uid|phone)=([^&\s]+)/i);
+    if (m?.[1]) return decodeURIComponent(m[1]).trim();
+  }
+  return raw;
+}
+
+function maskPhoneForPos(raw?: string | null): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length < 6) return '***';
+  return `${digits.slice(0, 4)}***${digits.slice(-3)}`;
+}
+
+async function resolveNfcCustomerAccount(dbAdmin: any, rawIdentifier: string): Promise<{
+  ok: boolean;
+  uid?: string;
+  data?: any;
+  error?: string;
+}> {
+  const cleanId = parseCustomerNfcIdentifier(rawIdentifier).slice(0, 140);
+  if (!cleanId || cleanId.length < 3) {
+    return { ok: false, error: 'Skani NFC, QR Pass, Wallet ID au namba ya simu ya mteja.' };
+  }
+
+  // 1. Direct user doc ID or nfcTagId match
+  if (/^[A-Za-z0-9_-]{16,64}$/.test(cleanId)) {
+    const directSnap = await dbAdmin.collection('users').doc(cleanId).get().catch(() => null);
+    if (directSnap?.exists) {
+      return { ok: true, uid: directSnap.id, data: directSnap.data() || {} };
+    }
+  }
+
+  const nfcTagSnap = await dbAdmin
+    .collection('users')
+    .where('nfcTagId', '==', cleanId)
+    .limit(1)
+    .get()
+    .catch(() => null);
+  if (nfcTagSnap && !nfcTagSnap.empty) {
+    const d = nfcTagSnap.docs[0];
+    return { ok: true, uid: d.id, data: d.data() || {} };
+  }
+
+  // 2. Canonical lookup via walletId, @username, or phone
+  const verified = await lookupP2PRecipientVerified(dbAdmin, cleanId);
+  if (verified.found && verified.uid) {
+    const snap = await dbAdmin.collection('users').doc(verified.uid).get().catch(() => null);
+    if (snap?.exists) {
+      return { ok: true, uid: snap.id, data: snap.data() || {} };
+    }
+  }
+
+  return { ok: false, error: 'Akaunti ya PapoWallet ya mteja haikupatikana. Hakiki NFC Pass, Wallet ID au namba ya simu.' };
+}
+
+export async function lookupCustomerForMerchantNfc(
+  dbAdmin: any,
+  merchantUid: string,
+  identifier: string
+): Promise<{
+  ok: boolean;
+  customer?: {
+    uid: string;
+    name: string;
+    maskedPhone: string;
+    walletId: string;
+    photoUrl?: string;
+    hasPin: boolean;
+    blocked: boolean;
+  };
+  error?: string;
+}> {
+  if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
+  const resolved = await resolveNfcCustomerAccount(dbAdmin, identifier);
+  if (!resolved.ok || !resolved.uid) {
+    return { ok: false, error: resolved.error || 'Mteja hakupatikana.' };
+  }
+  if (resolved.uid === merchantUid) {
+    return { ok: false, error: 'Huwezi kujilipa mwenyewe kwenye Merchant POS yako.' };
+  }
+  const d = resolved.data || {};
+  const blocked = Boolean(d.walletFrozen || d.isCardFrozen || d.status === 'blocked');
+  if (blocked) {
+    return { ok: false, error: 'Akaunti ya PapoWallet ya mteja huyu imefungwa kwa muda.' };
+  }
+  const hasPin = Boolean(d.walletPinHash || d.walletPin || d.pin);
+  return {
+    ok: true,
+    customer: {
+      uid: resolved.uid,
+      name: String(d.fullName || d.displayName || d.name || 'Mteja wa PapoPay'),
+      maskedPhone: maskPhoneForPos(d.phone || d.phoneNumber || d.normalizedPhone),
+      walletId: String(d.walletId || `PP-${resolved.uid.slice(0, 6).toUpperCase()}`),
+      photoUrl: typeof d.photoURL === 'string' ? d.photoURL : typeof d.photoUrl === 'string' ? d.photoUrl : undefined,
+      hasPin,
+      blocked,
+    },
+  };
+}
+
+export async function executeMerchantNfcPosCheckout(
+  dbAdmin: any,
+  merchantUid: string,
+  params: {
+    txId?: string;
+    identifier: string;
+    amount: number;
+    pin: string;
+    merchantName?: string;
+    posTerminalId?: string;
+    nfcMedium?: 'phone_nfc' | 'nfc_card' | 'qr_wallet';
+    cartItems?: Array<{ productId?: string; id?: string; name?: string; qty: number; price?: number }>;
+  }
+): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  txId?: string;
+  amount?: number;
+  merchantFee?: number;
+  merchantNetCredited?: number;
+  customerName?: string;
+  customerMaskedPhone?: string;
+  newMerchantUnsettledBalance?: number;
+  message?: string;
+  error?: string;
+}> {
+  if (!dbAdmin || !merchantUid) {
+    return { ok: false, statusCode: 503, error: 'Database haipatikani.' };
+  }
+
+  const amt = Math.round(Number(params.amount || 0));
+  if (!Number.isFinite(amt) || amt < 500 || amt > 50_000_000) {
+    return { ok: false, statusCode: 400, error: 'Kiasi cha malipo lazima kiwe kati ya TZS 500 na TZS 50,000,000.' };
+  }
+
+  const cleanPin = String(params.pin || '').trim();
+  if (!/^\d{4,6}$/.test(cleanPin)) {
+    return { ok: false, statusCode: 400, error: 'Mteja aweke PIN sahihi ya tarakimu 4 hadi 6.' };
+  }
+
+  // Verify Merchant terminal is active
+  const merchantRef = dbAdmin.collection('users').doc(merchantUid);
+  const merchantPreSnap = await merchantRef.get().catch(() => null);
+  const mPre = merchantPreSnap?.data() || {};
+  if (mPre.status === 'blocked' || mPre.approvalStatus === 'suspended' || mPre.biometricTerminalBlocked) {
+    return { ok: false, statusCode: 403, error: 'Kituo chako cha Merchant POS kimesimamishwa na Admin.' };
+  }
+
+  // Resolve Customer via NFC/QR/Wallet ID/Phone
+  const resolved = await resolveNfcCustomerAccount(dbAdmin, params.identifier);
+  if (!resolved.ok || !resolved.uid) {
+    return { ok: false, statusCode: 404, error: resolved.error || 'Mteja hakupatikana.' };
+  }
+  const custUid = resolved.uid;
+  if (custUid === merchantUid) {
+    return { ok: false, statusCode: 400, error: 'Huwezi kulipa duka lako mwenyewe kwenye POS.' };
+  }
+
+  // Strictly verify Customer PIN on server (fails closed on PIN_NOT_SET or invalid PIN)
+  const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, custUid, cleanPin);
+  if (!pinCheck.ok) {
+    if (pinCheck.code === 'PIN_NOT_SET') {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'Mteja hajaweka PIN ya PapoPay. Mteja aweke PIN kwenye app yake kwanza.',
+      };
+    }
+    return {
+      ok: false,
+      statusCode: pinCheck.code === 'LOCKED' ? 429 : 403,
+      error: pinCheck.error || 'PIN ya mteja si sahihi.',
+    };
+  }
+
+  const txId =
+    typeof params.txId === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(params.txId.trim())
+      ? params.txId.trim()
+      : makePortalRef('POS-NFC');
+  const now = new Date();
+  const nowMs = Date.now();
+  const nowIso = now.toISOString();
+
+  const normalizedCartItems = Array.isArray(params.cartItems)
+    ? params.cartItems
+        .map((c) => ({
+          productId: String(c?.productId || c?.id || '').trim(),
+          name: String(c?.name || 'Bidhaa').trim().slice(0, 90),
+          qty: Math.max(1, Math.min(1000, Math.round(Number(c?.qty || 1)))),
+          price: Math.max(0, Math.round(Number(c?.price || 0))),
+        }))
+        .filter((c) => c.productId || c.name)
+    : [];
+
+  const custRef = dbAdmin.collection('users').doc(custUid);
+  const paymentRef = dbAdmin.collection('payments').doc(txId);
+
+  const outcome = await dbAdmin
+    .runTransaction(async (tx: any) => {
+      const existingPay = await tx.get(paymentRef);
+      if (existingPay?.exists && existingPay.data()?.status === 'completed') {
+        throw new Error('CONFLICT:Muamala huu tayari umekamilishwa.');
+      }
+
+      const cSnap = await tx.get(custRef);
+      if (!cSnap?.exists) throw new Error('NOT_FOUND:Akaunti ya mteja haikupatikana.');
+      const cData = cSnap.data() || {};
+
+      const mSnap = await tx.get(merchantRef);
+      const mData = mSnap?.exists ? mSnap.data() || {} : {};
+
+      if (cData.walletFrozen || cData.isCardFrozen || cData.status === 'blocked') {
+        throw new Error('FORBIDDEN:Pochi ya mteja imefungwa kwa muda.');
+      }
+      if (mData.status === 'blocked' || mData.approvalStatus === 'suspended' || mData.biometricTerminalBlocked) {
+        throw new Error('FORBIDDEN:Kituo chako cha Merchant POS kimesimamishwa na Admin.');
+      }
+
+      // Check and collect catalog stock snaps
+      const productSnaps: Array<{ ref: any; snap: any; qty: number; name: string }> = [];
+      for (const item of normalizedCartItems) {
+        if (!item.productId) continue;
+        const pRef = dbAdmin.collection('merchant_products').doc(item.productId);
+        const pSnap = await tx.get(pRef);
+        if (pSnap?.exists && pSnap.data()?.merchantUid === merchantUid) {
+          const curStock = Number(pSnap.data()?.stock ?? 0);
+          if (curStock < item.qty) {
+            throw new Error(`BAD_REQUEST:Stoo ya "${pSnap.data()?.name || item.name}" haitoshi (imebaki ${curStock}).`);
+          }
+          productSnaps.push({ ref: pRef, snap: pSnap, qty: item.qty, name: item.name });
+        }
+      }
+
+      const cBal = Number(cData.walletBalance || 0);
+      if (cBal < amt) {
+        throw new Error('LOW_BAL:Salio la mteja halitoshi kukamilisha malipo haya.');
+      }
+
+      const feePct = Math.max(0, Math.min(15, Number(mData.merchantFeeRate ?? 0)));
+      const merchantFeeAmt = Math.round((amt * feePct) / 100);
+      const merchantNet = Math.max(0, amt - merchantFeeAmt);
+
+      const nextCustBal = cBal - amt;
+      const curMerchantWallet = Number(mData.walletBalance || 0);
+      const curUnsettled = Number(mData.merchantUnsettledBalance ?? curMerchantWallet);
+      const nextUnsettled = curUnsettled + merchantNet;
+      const nextSalesTotal = Number(mData.merchantSalesTotal || 0) + amt;
+
+      tx.set(custRef, { walletBalance: nextCustBal, updatedAt: now }, { merge: true });
+      tx.set(
+        merchantRef,
+        {
+          walletBalance: curMerchantWallet + merchantNet,
+          merchantUnsettledBalance: nextUnsettled,
+          merchantSalesTotal: nextSalesTotal,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+
+      for (const ps of productSnaps) {
+        const curStock = Number(ps.snap.data()?.stock ?? 0);
+        tx.set(ps.ref, { stock: Math.max(0, curStock - ps.qty), updatedAt: nowIso }, { merge: true });
+      }
+
+      const storeName = String(
+        params.merchantName || mData.merchantStoreName || mData.businessName || mData.displayName || 'Merchant POS'
+      ).slice(0, 80);
+      const posTerminalId = String(
+        params.posTerminalId || mData.merchantStationId || mData.posTerminalId || `TZ-POS-${merchantUid.slice(-5).toUpperCase()}`
+      ).slice(0, 48);
+      const custName = String(cData.fullName || cData.displayName || cData.name || 'Mteja wa PapoPay');
+      const custPhone = String(cData.phone || cData.phoneNumber || cData.normalizedPhone || '');
+      const nfcMethodLabel =
+        params.nfcMedium === 'nfc_card'
+          ? 'Merchant POS NFCPay (Kadi + PIN)'
+          : params.nfcMedium === 'qr_wallet'
+          ? 'Merchant POS NFCPay (QR/Wallet + PIN)'
+          : 'Merchant POS NFCPay (Simu + PIN)';
+
+      tx.set(
+        paymentRef,
+        cleanUndefined({
+          txId,
+          uid: custUid,
+          customerId: custUid,
+          customerName: custName,
+          customerPhone: custPhone,
+          normalizedPhone: cData.normalizedPhone || undefined,
+          operation: 'merchant_pos',
+          typeLabel: `POS NFCPay (${storeName})`,
+          amount: amt,
+          commission: merchantFeeAmt,
+          fee: merchantFeeAmt,
+          merchantNetCredited: merchantNet,
+          items: normalizedCartItems.length > 0 ? normalizedCartItems : undefined,
+          wakalaId: posTerminalId,
+          wakalaUid: merchantUid,
+          wakalaName: storeName,
+          terminalScope: 'merchant',
+          securityMethod: nfcMethodLabel,
+          status: 'completed',
+          createdAt: now,
+          createdAtMs: nowMs,
+        }),
+        { merge: true }
+      );
+
+      tx.set(
+        dbAdmin.collection('wallet_transactions').doc(txId),
+        cleanUndefined({
+          id: txId,
+          transactionId: txId,
+          refCode: txId,
+          ownerUid: custUid,
+          wakalaUid: merchantUid,
+          wakalaId: posTerminalId,
+          wakalaName: storeName,
+          terminalScope: 'merchant',
+          type: 'MONEY_SENT',
+          typeLabel: `POS NFCPay (${storeName})`,
+          title: `Malipo ya POS (${storeName})`,
+          subtitle: `${storeName} • ${nfcMethodLabel}`,
+          direction: 'debit',
+          amount: amt,
+          fee: 0,
+          balanceAfter: nextCustBal,
+          status: 'completed',
+          paymentMethod: 'PapoPay NFCPay + PIN',
+          createdAt: now,
+          createdAtMs: nowMs,
+        }),
+        { merge: true }
+      );
+
+      return {
+        nextCustBal,
+        nextUnsettled,
+        merchantFeeAmt,
+        merchantNet,
+        storeName,
+        custName,
+        custPhone,
+      };
+    })
+    .catch((e: any) => ({ error: String(e?.message || 'Imeshindikana kukamilisha malipo ya NFCPay.') }));
+
+  if ('error' in outcome) {
+    const raw = outcome.error;
+    const [prefix, ...rest] = raw.includes(':') ? raw.split(':') : ['BAD_REQUEST', raw];
+    const msg = rest.join(':') || raw;
+    const statusCode =
+      prefix === 'CONFLICT'
+        ? 409
+        : prefix === 'NOT_FOUND'
+        ? 404
+        : prefix === 'FORBIDDEN'
+        ? 403
+        : prefix === 'LOW_BAL'
+        ? 402
+        : 400;
+    return { ok: false, statusCode, error: msg };
+  }
+
+  await Promise.allSettled([
+    emitInAppNotification(dbAdmin, {
+      userId: custUid,
+      title: `Malipo ya NFCPay (${outcome.storeName})`,
+      body: `Umelipa TZS ${amt.toLocaleString()} kwa ${outcome.storeName} (#${txId}). Salio: TZS ${outcome.nextCustBal.toLocaleString()}.`,
+      type: 'payment',
+      importance: 'important',
+      actionUrl: '/papopay',
+    }),
+    emitInAppNotification(dbAdmin, {
+      userId: merchantUid,
+      title: 'Umepokea Malipo ya NFCPay POS',
+      body: `${outcome.custName} amelipa TZS ${amt.toLocaleString()} kupitia NFCPay + PIN (#${txId}).`,
+      type: 'merchant',
+      importance: 'important',
+      actionUrl: '/merchant',
+    }),
+  ]);
+
+  return {
+    ok: true,
+    txId,
+    amount: amt,
+    merchantFee: outcome.merchantFeeAmt,
+    merchantNetCredited: outcome.merchantNet,
+    customerName: outcome.custName,
+    customerMaskedPhone: maskPhoneForPos(outcome.custPhone),
+    newMerchantUnsettledBalance: outcome.nextUnsettled,
+    message: `Malipo ya TZS ${amt.toLocaleString()} kupitia NFCPay + PIN yamekamilika!`,
+  };
+}
+
+

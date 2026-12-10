@@ -6,7 +6,7 @@ import {
   VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, 
   Clock, Coins, Plus, Trash2, ArrowRight, User, LogOut, 
-  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users, Lock, Edit3, AlertTriangle
+  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users, Lock, Edit3, AlertTriangle, Radio, Camera
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
@@ -23,7 +23,7 @@ import {
   evaluateFaceChallengeFrame,
   evaluatePalmChallengeFrame,
 } from '../papopay/livenessChallenge';
-import { ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
+import { captureFrozenVideoCanvas, ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
 import { ensurePalmModelsLoaded, PalmTemplateEntry } from '../../lib/palmBiometrics';
 import {
   getBiometricRequestHeaders,
@@ -157,8 +157,11 @@ export default function MerchantPOSDashboard() {
   });
   const [isLoadingMerchantTxs, setIsLoadingMerchantTxs] = useState<boolean>(false);
 
-  // Cart state
+  // Cart & Custom Charge Amount state
   const [cartItems, setCartItems] = useState<{ id: string; name: string; price: number; qty: number; icon: string }[]>([]);
+  const [billingMode, setBillingMode] = useState<'custom' | 'catalog'>('custom');
+  const [customAmountInput, setCustomAmountInput] = useState<string>('');
+  const [customChargeNote, setCustomChargeNote] = useState<string>('');
 
   // Server-persisted Merchant Catalog & Profile state
   const [catalog, setCatalog] = useState<ProductItem[]>([]);
@@ -184,11 +187,27 @@ export default function MerchantPOSDashboard() {
   const [customers, setCustomers] = useState<SimulatedCustomer[]>([]);
   const [selectedCustomer, setSelectedCustomer] = useState<SimulatedCustomer | null>(null);
   const [pendingCheckoutPayer, setPendingCheckoutPayer] = useState<SimulatedCustomer | null>(null);
+  const [pendingNfcCustomer, setPendingNfcCustomer] = useState<{
+    uid: string;
+    name: string;
+    maskedPhone: string;
+    walletId: string;
+    photoUrl?: string;
+    hasPin: boolean;
+    identifier: string;
+  } | null>(null);
+  const [showPinModal, setShowPinModal] = useState(false);
   const [customerPinInput, setCustomerPinInput] = useState('');
   const [isSubmittingPinTx, setIsSubmittingPinTx] = useState(false);
 
-  // Biometric verification state + Randomized Active Liveness Challenge
-  const [biometricMode, setBiometricMode] = useState<'face' | 'palm'>('face');
+  // NFCPay terminal state
+  const [nfcCustomerInput, setNfcCustomerInput] = useState('');
+  const [nfcMedium, setNfcMedium] = useState<'phone_nfc' | 'nfc_card' | 'qr_wallet'>('phone_nfc');
+  const [isNfcReading, setIsNfcReading] = useState(false);
+  const [isLookingUpNfc, setIsLookingUpNfc] = useState(false);
+
+  // Payment method mode: FacePay / NFCPay / PalmPay + Randomized Active Liveness Challenge
+  const [biometricMode, setBiometricMode] = useState<'face' | 'nfc' | 'palm'>('face');
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationPhase, setVerificationPhase] = useState<'idle' | 'align' | 'verifying' | 'success' | 'unregistered'>('idle');
   const [hudMode, setHudMode] = useState<BiometricHudMode>('mesh');
@@ -251,6 +270,14 @@ export default function MerchantPOSDashboard() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const isCameraOpenRef = useRef<boolean>(false);
+  isCameraOpenRef.current = isCameraOpen;
+  const cameraStartedAtRef = useRef<number>(0);
+  const [pendingAutoScanCheckout, setPendingAutoScanCheckout] = useState(false);
+  const pendingAutoScanCheckoutRef = useRef<boolean>(false);
+  pendingAutoScanCheckoutRef.current = pendingAutoScanCheckout;
+  const autoScanDebounceRef = useRef<number>(0);
 
   const speak = (text: string) => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -265,32 +292,60 @@ export default function MerchantPOSDashboard() {
     } catch {}
   };
 
-  const startCamera = async () => {
-    try {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
+  const stopCamera = () => {
+    autoScanDebounceRef.current = 0;
+    setPendingAutoScanCheckout(false);
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach(t => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      const existing = videoRef.current.srcObject as MediaStream | null;
+      if (existing) {
+        existing.getTracks().forEach(t => t.stop());
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
-        audio: false
-      });
+      videoRef.current.srcObject = null;
+    }
+    setIsCameraOpen(false);
+  };
+
+  const startCamera = async (): Promise<boolean> => {
+    try {
+      stopCamera();
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
+          audio: false
+        });
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: false
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      }
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => {});
       }
-    } catch {}
-  };
-
-  const stopCamera = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      mediaStreamRef.current = null;
+      cameraStartedAtRef.current = Date.now();
+      autoScanDebounceRef.current = 0;
+      setVerificationPhase('idle');
+      setIsCameraOpen(true);
+      return true;
+    } catch {
+      stopCamera();
+      toast.error('Kamera haikufunguka. Tafadhali ruhusu kamera kwenye kivinjari chako.');
+      return false;
     }
   };
 
   useEffect(() => {
-    startCamera();
     ensureFaceModelsLoaded().catch(() => {});
     ensurePalmModelsLoaded().catch(() => {});
     const unsub = subscribeEnrolledFaceCustomers((loaded: RegisteredFaceCustomer[]) => {
@@ -325,12 +380,18 @@ export default function MerchantPOSDashboard() {
         }));
       setCustomers(liveMapped);
     });
-    speak(`Karibu kwenye Kaunta ya POS ya ${merchantProfile.merchantStoreName}. Mfumo wa malipo ya uso na kiganja upo tayari.`);
+    speak(`Karibu kwenye Kaunta ya POS ya ${merchantProfile.merchantStoreName}. Mfumo wa malipo upo tayari.`);
     return () => {
       unsub();
       stopCamera();
     };
   }, []);
+
+  useEffect(() => {
+    if (merchantTab !== 'pos' || isEnrollOpen || isPalmEnrollOpen || showPinModal) {
+      stopCamera();
+    }
+  }, [merchantTab, isEnrollOpen, isPalmEnrollOpen, showPinModal]);
 
   // Sync merchant profile to UID-scoped storage
   useEffect(() => {
@@ -428,9 +489,10 @@ export default function MerchantPOSDashboard() {
     loadMerchantServerState();
   }, [user?.uid, merchantProfile.posTerminalId]);
 
-  // Evaluate Active Liveness Challenge frame-by-frame
+  // Keep camera off when switching payment modes until user explicitly opens it
   useEffect(() => {
-    setActiveChallenge((prev) => createRandomLivenessChallenge(biometricMode));
+    stopCamera();
+    setActiveChallenge(createRandomLivenessChallenge(biometricMode === 'palm' ? 'palm' : 'face'));
   }, [biometricMode]);
 
   useEffect(() => {
@@ -476,6 +538,8 @@ export default function MerchantPOSDashboard() {
   const queueCustomers = merchantQueueScope === 'mine' ? myRegisteredCustomers : customers;
 
   const cartTotal = cartItems.reduce((sum, item) => sum + (item.price * item.qty), 0);
+  const customAmountNum = Math.max(0, Math.round(Number(customAmountInput || 0)));
+  const activeBillTotal = billingMode === 'catalog' ? cartTotal : customAmountNum;
 
   // Cart operations (enforcing stock limit)
   const handleAddToCart = (product: ProductItem) => {
@@ -489,6 +553,7 @@ export default function MerchantPOSDashboard() {
       return;
     }
     triggerHapticTap();
+    setBillingMode('catalog');
     setCartItems(prev => {
       const ex = prev.find(i => i.id === product.id);
       if (ex) {
@@ -611,39 +676,147 @@ export default function MerchantPOSDashboard() {
     }
   };
 
-  const handleExecuteFaceCheckout = async () => {
-    if (isVerifying) return;
+  const handleLookupNfcCustomer = async (rawIdentifier?: string, autoPromptPin = true) => {
+    const idQuery = String(rawIdentifier ?? nfcCustomerInput).trim();
+    if (!idQuery || idQuery.length < 3) {
+      toast.error('Skani NFC, QR Pass, Wallet ID au weka namba ya simu ya mteja.');
+      return;
+    }
     if (merchantTerminalBlocked) {
       toast.error('Kituo hiki cha POS kimesimamishwa na Admin kwa sasa.');
       return;
     }
-    if (cartItems.length === 0) {
-      toast.error("Weka bidhaa kwenye bili kwanza!");
+    setIsLookingUpNfc(true);
+    try {
+      const headers = await getBiometricRequestHeaders();
+      const res = await fetch('/api/merchant/nfc-lookup', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ identifier: idQuery }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok || !json?.customer) {
+        toast.error(json?.error || 'Mteja wa NFC/PapoPay hakupatikana.');
+        return;
+      }
+      const c = json.customer;
+      const nfcTarget = {
+        uid: String(c.uid),
+        name: String(c.name || 'Mteja wa PapoPay'),
+        maskedPhone: String(c.maskedPhone || '***'),
+        walletId: String(c.walletId || ''),
+        photoUrl: c.photoUrl,
+        hasPin: Boolean(c.hasPin),
+        identifier: idQuery,
+      };
+      setPendingNfcCustomer(nfcTarget);
+      setPendingCheckoutPayer(null);
+      setNfcCustomerInput(c.walletId || idQuery);
+      triggerHapticTap();
+
+      if (activeBillTotal < 500) {
+        toast.info(`${nfcTarget.name} ametambuliwa! Ingiza kiasi (kuanzia TZS 500) upande wa kulia kisha bofya Omba PIN.`);
+        speak(`${nfcTarget.name.split(' ')[0]} ametambuliwa. Tafadhali ingiza kiasi cha malipo.`);
+        return;
+      }
+
+      if (!c.hasPin) {
+        toast.warning(`${nfcTarget.name} bado hajaweka PIN ya PapoPay kwenye app yake.`);
+        return;
+      }
+
+      if (autoPromptPin) {
+        setCustomerPinInput('');
+        setShowPinModal(true);
+        speak(`${nfcTarget.name.split(' ')[0]} ametambuliwa kwa NFC. Tafadhali mteja aweke PIN yake kuthibitisha malipo.`);
+      }
+    } catch {
+      toast.error('Hitilafu ya mtandao wakati wa kutafuta mteja wa NFC.');
+    } finally {
+      setIsLookingUpNfc(false);
+    }
+  };
+
+  const handleStartPosWebNfcScan = async () => {
+    if (merchantTerminalBlocked) {
+      toast.error('Kituo hiki cha POS kimesimamishwa na Admin kwa sasa.');
       return;
     }
-    if (requireSmileOrBlink && !activeChallenge.completed) {
-      toast.warning(`Kamilisha zoezi la uhai kwanza: ${activeChallenge.promptSw}`);
-      speak(activeChallenge.promptSw);
+    const NdefCtor = typeof window !== 'undefined' ? (window as any).NDEFReader : undefined;
+    if (!NdefCtor) {
+      toast.info('Kivinjari hiki hakina kisoma NFC cha hardware; ingiza Wallet ID (mf. PP...) au namba ya simu ya mteja.');
+      return;
+    }
+    try {
+      setIsNfcReading(true);
+      const reader = new NdefCtor();
+      await reader.scan();
+      toast.success('Kisoma NFC kimewashwa! Mteja agusishe simu au kadi yake karibu na kifaa hiki.');
+      speak('Kisoma NFC kipo tayari. Mteja agusishe simu au kadi yake.');
+      reader.onreading = (event: any) => {
+        try {
+          let payload = String(event?.serialNumber || '').trim();
+          const records = event?.message?.records || [];
+          for (const rec of records) {
+            if (rec?.data) {
+              const decoded = new TextDecoder().decode(rec.data).trim();
+              if (decoded) {
+                payload = decoded;
+                break;
+              }
+            }
+          }
+          setIsNfcReading(false);
+          if (payload) {
+            setNfcCustomerInput(payload);
+            handleLookupNfcCustomer(payload, true);
+          } else {
+            toast.warning('Kadi/NFC haina taarifa za PapoWallet. Jaribu Wallet ID au simu.');
+          }
+        } catch {
+          setIsNfcReading(false);
+        }
+      };
+      reader.onreadingerror = () => {
+        setIsNfcReading(false);
+        toast.error('Imeshindikana kusoma NFC. Jaribu kugusisha tena au weka Wallet ID.');
+      };
+    } catch (err: any) {
+      setIsNfcReading(false);
+      toast.warning(err?.message || 'Ruhusa ya NFC haikupatikana. Tumia Wallet ID au namba ya simu ya mteja.');
+    }
+  };
+
+  const runFrozenCheckoutCapture = async () => {
+    if (isVerifying) return;
+    if (merchantTerminalBlocked) {
+      toast.error('Kituo hiki cha POS kimesimamishwa na Admin kwa sasa.');
+      stopCamera();
+      return;
+    }
+    if (activeBillTotal < 500) {
+      toast.error(billingMode === 'catalog' ? 'Weka bidhaa kwenye bili kwanza!' : 'Ingiza kiasi cha malipo kuanzia TZS 500!');
+      stopCamera();
       return;
     }
 
+    setPendingAutoScanCheckout(false);
+    autoScanDebounceRef.current = 0;
     setIsVerifying(true);
-    setVerificationPhase('align');
-    speak(
-      biometricMode === 'palm'
-        ? 'Mteja anaombwa kuweka kiganja chake mbele ya kamera ili kulipa bili.'
-        : 'Mteja anaombwa kutazama mbele ya kamera ili kulipa bili.'
-    );
+    setVerificationPhase('verifying');
 
     try {
-      if (!videoRef.current || videoRef.current.readyState < 2 || videoRef.current.videoWidth === 0) {
-        toast.error('Kamera haiko hewani! Ruhusu kamera ili kuskani uso au kiganja cha mteja.');
+      const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
+      // Close hardware camera immediately after capturing the probe frame
+      stopCamera();
+
+      if (!frozenCanvas) {
+        toast.error('Kamera haiko hewani! Washa kamera kisha jaribu tena.');
         setVerificationPhase('idle');
         setIsVerifying(false);
         return;
       }
 
-      setVerificationPhase('verifying');
       let payer: SimulatedCustomer | null = null;
 
       if (biometricMode === 'palm') {
@@ -668,8 +841,9 @@ export default function MerchantPOSDashboard() {
             source: c.source
           }));
 
-        const res = await identifyCustomerByPalm(videoRef.current, palmPool, {
-          mirrored: true,
+        const res = await identifyCustomerByPalm(frozenCanvas, palmPool, {
+          mirrored: false,
+          sourceAlreadyMirrored: true,
           maxDistance: 0.70,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
@@ -753,9 +927,9 @@ export default function MerchantPOSDashboard() {
             source: c.source
           }));
 
-        const res = await identifyCustomerFromCamera(videoRef.current, livePool, {
-          mirrored: true,
-          maxDistance: 0.57,
+        const res = await identifyCustomerFromCamera(frozenCanvas, livePool, {
+          mirrored: false,
+          maxDistance: 0.47,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {
@@ -821,7 +995,7 @@ export default function MerchantPOSDashboard() {
       }
 
       if (!payer?.biometricAssertionToken) {
-        toast.error('Uthibitisho wa seva wa bayometriki haukupatikana. Jaribu kuskani tena.');
+        toast.error('Uthibitisho wa seva wa bayometriki haukupatikana. Washa kamera na uskani tena.');
         setVerificationPhase('idle');
         setIsVerifying(false);
         return;
@@ -829,7 +1003,9 @@ export default function MerchantPOSDashboard() {
 
       // Open Customer PIN confirmation modal before completing payment
       setSelectedCustomer(payer);
+      setPendingNfcCustomer(null);
       setPendingCheckoutPayer(payer);
+      setShowPinModal(true);
       setCustomerPinInput('');
       setVerificationPhase('idle');
       setIsVerifying(false);
@@ -839,20 +1015,245 @@ export default function MerchantPOSDashboard() {
       toast.error('Hitilafu imetokea wakati wa kuskani uso/kiganja.');
       setVerificationPhase('idle');
       setIsVerifying(false);
+    } finally {
+      stopCamera();
     }
+  };
+
+  useEffect(() => {
+    if (!isCameraOpen || !pendingAutoScanCheckout || isVerifying || biometricMode === 'nfc') {
+      autoScanDebounceRef.current = 0;
+      return;
+    }
+    if (Date.now() - cameraStartedAtRef.current < 900) return;
+
+    const livenessReady = !requireSmileOrBlink || activeChallenge.completed;
+    if (!livenessReady) {
+      autoScanDebounceRef.current = 0;
+      return;
+    }
+
+    if (biometricMode === 'palm') {
+      if (livePalmTrack.detected && livePalmTrack.isPalmFacing && livePalmTrack.isPalmOpen && livePalmTrack.qualityOk) {
+        autoScanDebounceRef.current += 1;
+        if (autoScanDebounceRef.current >= 3) {
+          autoScanDebounceRef.current = 0;
+          runFrozenCheckoutCapture();
+        }
+      } else {
+        autoScanDebounceRef.current = 0;
+      }
+      return;
+    }
+
+    if (
+      liveTrack.detected &&
+      liveTrack.usingRealLandmarks &&
+      liveTrack.qualityOk &&
+      liveTrack.qualityScore >= 52 &&
+      liveTrack.sharpness >= 18
+    ) {
+      autoScanDebounceRef.current += 1;
+      if (autoScanDebounceRef.current >= 3) {
+        autoScanDebounceRef.current = 0;
+        runFrozenCheckoutCapture();
+      }
+    } else {
+      autoScanDebounceRef.current = 0;
+    }
+  }, [isCameraOpen, pendingAutoScanCheckout, isVerifying, biometricMode, requireSmileOrBlink, activeChallenge.completed, liveTrack, livePalmTrack]);
+
+  const handleExecuteFaceCheckout = async () => {
+    if (biometricMode === 'nfc') {
+      if (activeBillTotal < 500) {
+        toast.error('Ingiza kiasi cha malipo kuanzia TZS 500 kwanza!');
+        return;
+      }
+      if (pendingNfcCustomer) {
+        setCustomerPinInput('');
+        setShowPinModal(true);
+        speak(`${pendingNfcCustomer.name.split(' ')[0]} aweke PIN yake kuthibitisha malipo.`);
+      } else if (nfcCustomerInput.trim().length >= 3) {
+        await handleLookupNfcCustomer(nfcCustomerInput.trim(), true);
+      } else {
+        toast.info('Gusa simu/kadi ya mteja kwenye NFC au ingiza Wallet ID / Simu yake upande wa kushoto.');
+        await handleStartPosWebNfcScan();
+      }
+      return;
+    }
+
+    if (isVerifying) return;
+    if (merchantTerminalBlocked) {
+      toast.error('Kituo hiki cha POS kimesimamishwa na Admin kwa sasa.');
+      return;
+    }
+    if (activeBillTotal < 500) {
+      toast.error(billingMode === 'catalog' ? 'Weka bidhaa kwenye bili kwanza!' : 'Ingiza kiasi cha malipo kuanzia TZS 500!');
+      return;
+    }
+
+    if (!isCameraOpenRef.current) {
+      const opened = await startCamera();
+      if (!opened) return;
+      setVerificationPhase('align');
+      setPendingAutoScanCheckout(true);
+      if (requireSmileOrBlink && !activeChallenge.completed) {
+        toast.info(`Kamera imewashwa. ${activeChallenge.promptSw}`);
+        speak(activeChallenge.promptSw);
+      } else {
+        speak(
+          biometricMode === 'palm'
+            ? 'Kamera imewashwa. Mteja aweke kiganja chake mbele ya kamera.'
+            : 'Kamera imewashwa. Mteja atazame mbele ya kamera.'
+        );
+      }
+      return;
+    }
+
+    if (requireSmileOrBlink && !activeChallenge.completed) {
+      toast.warning(`Kamilisha zoezi la uhai kwanza: ${activeChallenge.promptSw}`);
+      speak(activeChallenge.promptSw);
+      return;
+    }
+
+    await runFrozenCheckoutCapture();
   };
 
   const handleConfirmPinCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pendingCheckoutPayer || isSubmittingPinTx) return;
+    if ((!pendingCheckoutPayer && !pendingNfcCustomer) || isSubmittingPinTx) return;
     const cleanPin = customerPinInput.trim();
     if (!/^\d{4,6}$/.test(cleanPin)) {
       toast.error('Mteja aweke PIN ya tarakimu 4 hadi 6.');
       return;
     }
+    const chargeAmt = activeBillTotal;
+    if (chargeAmt < 500) {
+      toast.error('Kiasi cha malipo lazima kiwe angalau TZS 500.');
+      return;
+    }
 
     setIsSubmittingPinTx(true);
     setVerificationPhase('verifying');
+    const usedItems = billingMode === 'catalog' ? [...cartItems] : [];
+
+    // 1. NFCPay + Customer PIN Flow
+    if (pendingNfcCustomer) {
+      const nfcPayer = pendingNfcCustomer;
+      const txId = `POS-NFC-${Math.floor(100000 + Math.random() * 900000)}`;
+      try {
+        const headers = await getBiometricRequestHeaders();
+        const res = await fetch('/api/merchant/nfc-checkout', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            txId,
+            identifier: nfcPayer.identifier || nfcPayer.walletId || nfcPayer.uid,
+            amount: chargeAmt,
+            pin: cleanPin,
+            merchantName: merchantProfile.merchantStoreName,
+            posTerminalId: merchantProfile.posTerminalId,
+            nfcMedium,
+            cartItems: usedItems.map((it) => ({
+              productId: it.id,
+              name: it.name,
+              qty: it.qty,
+              price: it.price,
+            })),
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json?.ok) {
+          throw new Error(json?.error || 'Imeshindikana kukamilisha malipo ya NFCPay.');
+        }
+
+        setShowPinModal(false);
+        setPendingNfcCustomer(null);
+        setNfcCustomerInput('');
+        setCustomerPinInput('');
+        setVerificationPhase('success');
+        playPaymentChime();
+        triggerHapticTap();
+
+        const netCredited = typeof json.merchantNetCredited === 'number' ? json.merchantNetCredited : chargeAmt;
+        setTodaySales(prev => prev + chargeAmt);
+        setTodayCustomers(prev => prev + 1);
+        setMerchantUnsettledBalance(prev =>
+          typeof json.newMerchantUnsettledBalance === 'number' ? json.newMerchantUnsettledBalance : prev + netCredited
+        );
+        setMerchantTotalSales(prev => prev + chargeAmt);
+
+        const secMethod =
+          nfcMedium === 'nfc_card'
+            ? 'Merchant POS NFCPay (Kadi + PIN)'
+            : nfcMedium === 'qr_wallet'
+            ? 'Merchant POS NFCPay (QR/Wallet + PIN)'
+            : 'Merchant POS NFCPay (Simu + PIN)';
+
+        const newPortalTx: PortalTransactionDTO = {
+          id: txId,
+          txId,
+          type: 'merchant_pos',
+          typeLabel:
+            billingMode === 'custom' && customChargeNote.trim()
+              ? `POS NFCPay (${customChargeNote.trim()})`
+              : `POS NFCPay (${merchantProfile.merchantStoreName})`,
+          amount: chargeAmt,
+          commission: json.merchantFee || 0,
+          customerId: nfcPayer.uid,
+          customerName: json.customerName || nfcPayer.name,
+          customerPhone: json.customerMaskedPhone || nfcPayer.maskedPhone,
+          wakalaUid: user?.uid,
+          wakalaId: merchantProfile.posTerminalId,
+          wakalaName: merchantProfile.merchantStoreName,
+          terminalScope: 'merchant',
+          securityMethod: secMethod,
+          faceConfidence: 100,
+          status: 'completed',
+          createdAt: new Date().toISOString()
+        };
+        setMerchantTransactions(prev => [newPortalTx, ...prev.filter(p => p.txId !== txId)]);
+
+        speak(
+          `Malipo ya NFCPay shilingi ${chargeAmt.toLocaleString()} yamethibitishwa kwa ${(json.customerName || nfcPayer.name).split(' ')[0]}.`
+        );
+        toast.success(`Malipo ya TZS ${chargeAmt.toLocaleString()} (NFCPay + PIN) Yamethibitishwa!`, { icon: '📲' });
+
+        setLastReceipt({
+          txId,
+          customerName: json.customerName || nfcPayer.name,
+          customerPhone: json.customerMaskedPhone || nfcPayer.maskedPhone,
+          customerPhoto: nfcPayer.photoUrl,
+          storeName: merchantProfile.merchantStoreName,
+          posTerminalId: merchantProfile.posTerminalId,
+          items: usedItems,
+          extraNote: billingMode === 'custom' && customChargeNote.trim() ? customChargeNote.trim() : undefined,
+          amount: chargeAmt,
+          netCredited,
+          biometricLabel: 'NFCPay + PIN',
+          faceConfidence: 100.0,
+          time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
+          date: 'Leo'
+        });
+        if (billingMode === 'catalog') setCartItems([]);
+        setCustomAmountInput('');
+        setCustomChargeNote('');
+        loadMerchantServerState();
+        setTimeout(() => setVerificationPhase('idle'), 3500);
+      } catch (txErr: any) {
+        toast.error(txErr?.message || 'Imeshindikana kukamilisha malipo ya NFCPay. Hakiki PIN na salio.');
+        setVerificationPhase('idle');
+      } finally {
+        setIsSubmittingPinTx(false);
+      }
+      return;
+    }
+
+    // 2. FacePay / PalmPay + Customer PIN Flow
+    if (!pendingCheckoutPayer) {
+      setIsSubmittingPinTx(false);
+      return;
+    }
     const payer = pendingCheckoutPayer;
     const txId = `POS-SALE-${Math.floor(100000 + Math.random() * 900000)}`;
 
@@ -875,8 +1276,11 @@ export default function MerchantPOSDashboard() {
         },
         txId,
         type: 'merchant_pos',
-        typeLabel: `POS Checkout (${merchantProfile.merchantStoreName})`,
-        amount: cartTotal,
+        typeLabel:
+          billingMode === 'custom' && customChargeNote.trim()
+            ? `POS Checkout (${customChargeNote.trim()})`
+            : `POS Checkout (${merchantProfile.merchantStoreName})`,
+        amount: chargeAmt,
         commission: 0,
         customerPin: cleanPin,
         requirePin: true,
@@ -884,9 +1288,10 @@ export default function MerchantPOSDashboard() {
         wakalaId: merchantProfile.posTerminalId,
         wakalaName: merchantProfile.merchantStoreName,
         terminalScope: 'merchant',
-        securityMethod: biometricMode === 'palm' ? 'Merchant POS Palm Pay + PIN' : 'Merchant POS Face ID + PIN',
+        securityMethod: biometricMode === 'palm' ? 'Merchant POS PalmPay + PIN' : 'Merchant POS FacePay + PIN',
         faceConfidence: payer.matchConfidence || 99.0,
-        cartItems: cartItems.map((it) => ({
+        extraNote: billingMode === 'custom' && customChargeNote.trim() ? customChargeNote.trim() : undefined,
+        cartItems: usedItems.map((it) => ({
           productId: it.id,
           name: it.name,
           qty: it.qty,
@@ -894,25 +1299,26 @@ export default function MerchantPOSDashboard() {
         })),
       });
 
+      setShowPinModal(false);
       setPendingCheckoutPayer(null);
       setCustomerPinInput('');
       setVerificationPhase('success');
       playPaymentChime();
       triggerHapticTap();
 
-      const netCredited = typeof txRes.merchantNetCredited === 'number' ? txRes.merchantNetCredited : cartTotal;
-      setTodaySales(prev => prev + cartTotal);
+      const netCredited = typeof txRes.merchantNetCredited === 'number' ? txRes.merchantNetCredited : chargeAmt;
+      setTodaySales(prev => prev + chargeAmt);
       setTodayCustomers(prev => prev + 1);
       setMerchantUnsettledBalance(prev => prev + netCredited);
-      setMerchantTotalSales(prev => prev + cartTotal);
-      setActiveChallenge(createRandomLivenessChallenge(biometricMode));
+      setMerchantTotalSales(prev => prev + chargeAmt);
+      setActiveChallenge(createRandomLivenessChallenge(biometricMode === 'palm' ? 'palm' : 'face'));
 
       const newPortalTx: PortalTransactionDTO = {
         id: txId,
         txId,
         type: 'merchant_pos',
         typeLabel: `POS Checkout (${merchantProfile.merchantStoreName})`,
-        amount: cartTotal,
+        amount: chargeAmt,
         commission: txRes.commission || 0,
         customerId: payer.uid || payer.id,
         customerName: payer.name,
@@ -921,7 +1327,7 @@ export default function MerchantPOSDashboard() {
         wakalaId: merchantProfile.posTerminalId,
         wakalaName: merchantProfile.merchantStoreName,
         terminalScope: 'merchant',
-        securityMethod: biometricMode === 'palm' ? 'Merchant POS Palm Pay + PIN' : 'Merchant POS Face ID + PIN',
+        securityMethod: biometricMode === 'palm' ? 'Merchant POS PalmPay + PIN' : 'Merchant POS FacePay + PIN',
         faceConfidence: payer.matchConfidence || 99.0,
         status: 'completed',
         createdAt: new Date().toISOString()
@@ -930,9 +1336,9 @@ export default function MerchantPOSDashboard() {
       setCustomers(prev => prev.map(c => c.id === payer.id ? payer : c));
 
       speak(
-        `Malipo ya shilingi ${cartTotal.toLocaleString()} yamethibitishwa kwa ${payer.name.split(' ')[0]}. Risiti imetolewa.`
+        `Malipo ya shilingi ${chargeAmt.toLocaleString()} yamethibitishwa kwa ${payer.name.split(' ')[0]}. Risiti imetolewa.`
       );
-      toast.success(`Malipo ya TZS ${cartTotal.toLocaleString()} Yamethibitishwa! Salio limeingia dukani.`, { icon: '✨' });
+      toast.success(`Malipo ya TZS ${chargeAmt.toLocaleString()} Yamethibitishwa! Salio limeingia dukani.`, { icon: '✨' });
 
       const receipt = {
         txId,
@@ -941,17 +1347,20 @@ export default function MerchantPOSDashboard() {
         customerPhoto: payer.avatar,
         storeName: merchantProfile.merchantStoreName,
         posTerminalId: merchantProfile.posTerminalId,
-        items: [...cartItems],
-        amount: cartTotal,
+        items: usedItems,
+        extraNote: billingMode === 'custom' && customChargeNote.trim() ? customChargeNote.trim() : undefined,
+        amount: chargeAmt,
         netCredited,
-        biometricLabel: biometricMode === 'palm' ? 'Kiganja + PIN' : 'Uso + PIN',
+        biometricLabel: biometricMode === 'palm' ? 'PalmPay (Kiganja + PIN)' : 'FacePay (Uso + PIN)',
         faceConfidence: Number((payer.matchConfidence || 96.5).toFixed(1)),
         time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
         date: 'Leo'
       };
 
       setLastReceipt(receipt);
-      setCartItems([]);
+      if (billingMode === 'catalog') setCartItems([]);
+      setCustomAmountInput('');
+      setCustomChargeNote('');
       loadMerchantServerState();
       setTimeout(() => setVerificationPhase('idle'), 3500);
     } catch (txErr: any) {
@@ -1442,49 +1851,192 @@ export default function MerchantPOSDashboard() {
         {/* MAIN POS VIEW: CAMERA SCANNER (LEFT) & BILLING CART (RIGHT) */}
         {merchantTab === 'pos' && (
         <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* LEFT: CUSTOMER CAMERA SCANNER & SIMULATOR (6 COLS) */}
+          {/* LEFT: PAYMENT METHOD TERMINAL (FacePay / NFCPay / PalmPay) (6 COLS) */}
           <div className="lg:col-span-6 flex flex-col items-center space-y-3">
-            {/* Biometric Mode Toggle */}
-            <div className="w-full flex items-center justify-between gap-2 bg-[#0a1120] px-3.5 py-2 rounded-2xl border border-white/10">
-              <span className="text-[11px] font-bold text-neutral-300">Njia ya Malipo Kaunta:</span>
+            {/* 3 Payment Methods Selector */}
+            <div className="w-full flex flex-wrap items-center justify-between gap-2 bg-[#0a1120] px-3.5 py-2.5 rounded-2xl border border-white/10">
+              <span className="text-[11px] font-bold text-neutral-300">Chagua Njia ya Malipo:</span>
               <div className="flex items-center gap-1 bg-black/50 p-1 rounded-xl border border-white/10 text-[11px]">
                 <button
                   type="button"
                   onClick={() => {
                     setBiometricMode('face');
                     setSelectedCustomer(null);
+                    setPendingNfcCustomer(null);
                     setVerificationPhase('idle');
                     triggerHapticTap();
                   }}
-                  className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                     biometricMode === 'face'
                       ? 'bg-cyan-500 text-neutral-950 font-black'
                       : 'text-neutral-300 hover:text-white'
                   }`}
                 >
                   <ScanFace className="w-3.5 h-3.5" />
-                  <span>Uso (Face ID)</span>
+                  <span>FacePay</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBiometricMode('nfc');
+                    setSelectedCustomer(null);
+                    setPendingCheckoutPayer(null);
+                    setVerificationPhase('idle');
+                    triggerHapticTap();
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    biometricMode === 'nfc'
+                      ? 'bg-violet-500 text-white font-black'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>NFCPay</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setBiometricMode('palm');
                     setSelectedCustomer(null);
+                    setPendingNfcCustomer(null);
                     setVerificationPhase('idle');
                     triggerHapticTap();
                   }}
-                  className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                     biometricMode === 'palm'
                       ? 'bg-emerald-500 text-neutral-950 font-black'
                       : 'text-neutral-300 hover:text-white'
                   }`}
                 >
                   <Hand className="w-3.5 h-3.5" />
-                  <span>Kiganja (Palm Pay)</span>
+                  <span>PalmPay</span>
                 </button>
               </div>
             </div>
 
+            {biometricMode === 'nfc' ? (
+              <div className="relative w-full rounded-3xl overflow-hidden border-4 border-violet-500/45 bg-gradient-to-br from-[#0e1026] via-[#0b132b] to-[#080d1a] p-5 sm:p-6 shadow-2xl shadow-violet-950/50 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="px-3 py-1 rounded-xl bg-violet-500/20 text-violet-300 text-[10px] font-mono font-bold border border-violet-400/30 flex items-center gap-1.5">
+                    <Radio className={`w-3.5 h-3.5 ${isNfcReading ? 'animate-ping' : ''}`} />
+                    <span>NFCPay Terminal • Gusa Simu / Kadi + PIN</span>
+                  </span>
+                  <span className="text-[11px] font-mono font-bold text-cyan-300">
+                    Bili: TZS {activeBillTotal.toLocaleString()}
+                  </span>
+                </div>
+
+                {/* NFC Medium Pills */}
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'phone_nfc', label: 'Simu (NFC)' },
+                    { id: 'nfc_card', label: 'Kadi ya NFC' },
+                    { id: 'qr_wallet', label: 'QR / Wallet ID' },
+                  ].map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setNfcMedium(m.id as any)}
+                      className={`py-2 px-2 rounded-xl border text-[11px] font-bold cursor-pointer transition-all ${
+                        nfcMedium === m.id
+                          ? 'bg-violet-500/25 border-violet-400 text-white'
+                          : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Contactless Tap Hero */}
+                <div className="p-5 rounded-2xl bg-black/45 border border-violet-400/25 flex flex-col items-center text-center space-y-3">
+                  <div className={`w-16 h-16 rounded-2xl flex items-center justify-center border ${
+                    isNfcReading
+                      ? 'bg-violet-500 text-white border-violet-300 animate-pulse shadow-[0_0_30px_rgba(139,92,246,0.55)]'
+                      : 'bg-violet-500/15 text-violet-300 border-violet-400/30'
+                  }`}>
+                    <Radio className="w-8 h-8" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-black text-white">
+                      {isNfcReading
+                        ? 'Inasubiri Mteja Agusishe Kifaa Chake...'
+                        : 'Mteja Agusishe Simu, Kadi au Onyesha Wallet ID'}
+                    </h4>
+                    <p className="text-[11px] text-neutral-400 mt-0.5 max-w-sm">
+                      Baada ya kugusa au kuingiza ID ya mteja, skrini ya kuweka PIN ya mteja itafunguka kuthibitisha malipo.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleStartPosWebNfcScan}
+                    className="px-4 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer transition-all"
+                  >
+                    <Radio className="w-4 h-4" />
+                    <span>{isNfcReading ? 'Inasikiliza NFC...' : 'Washa Kisoma NFC (Tap-to-Pay)'}</span>
+                  </button>
+                </div>
+
+                {/* Wallet ID / Phone / QR Input Lookup */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleLookupNfcCustomer(nfcCustomerInput, true);
+                  }}
+                  className="space-y-2"
+                >
+                  <label className="text-[11px] font-bold text-neutral-300 block">
+                    Au Ingiza / Skani Wallet ID, Namba ya Simu, au NFC Tag ya Mteja:
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={nfcCustomerInput}
+                      onChange={(e) => setNfcCustomerInput(e.target.value)}
+                      placeholder="Mfano: PP1234567 au 0754..."
+                      className="flex-1 bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isLookingUpNfc}
+                      className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {isLookingUpNfc ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                      <span>Omba PIN</span>
+                    </button>
+                  </div>
+                </form>
+
+                {/* Matched NFC Customer Preview */}
+                {pendingNfcCustomer && (
+                  <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-400/40 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-black text-white truncate">{pendingNfcCustomer.name}</p>
+                      <p className="text-[10px] font-mono text-emerald-300">
+                        {pendingNfcCustomer.walletId} &bull; {pendingNfcCustomer.maskedPhone}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={activeBillTotal < 500}
+                      onClick={() => {
+                        setCustomerPinInput('');
+                        setShowPinModal(true);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-500 text-neutral-950 font-black text-[11px] cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      Weka PIN ya Mteja
+                    </button>
+                  </div>
+                )}
+
+                {verificationPhase === 'success' && (
+                  <div className="p-4 rounded-2xl bg-emerald-500/20 border border-emerald-400 text-center">
+                    <p className="text-sm font-black text-emerald-300">✓ MALIPO YA NFCPAY YAMEKAMILIKA!</p>
+                  </div>
+                )}
+              </div>
+            ) : (
             <div className={`relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 bg-black flex items-center justify-center shadow-2xl ${
               biometricMode === 'palm' ? 'border-emerald-500/45 shadow-emerald-950/50' : 'border-cyan-500/40 shadow-cyan-950/60'
             }`}>
@@ -1493,13 +2045,16 @@ export default function MerchantPOSDashboard() {
                 playsInline
                 muted
                 autoPlay
-                className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
+                className={`absolute inset-0 w-full h-full object-cover scale-x-[-1] transition-opacity duration-200 ${
+                  isCameraOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
               />
 
               {/* Face Mesh or Palm HandLandmarker Biometric Canvas */}
               {biometricMode === 'palm' ? (
                 <BiometricPalmCanvas
                   videoRef={videoRef}
+                  isVideoActive={isCameraOpen}
                   onPalmTracked={setLivePalmTrack}
                   mirrored={true}
                   phase={
@@ -1520,6 +2075,7 @@ export default function MerchantPOSDashboard() {
               ) : (
                 <BiometricFaceCanvas
                   videoRef={videoRef}
+                  isVideoActive={isCameraOpen}
                   onFaceTracked={setLiveTrack}
                   mirrored={true}
                   phase={
@@ -1540,20 +2096,61 @@ export default function MerchantPOSDashboard() {
                 />
               )}
 
-              {/* Top Corner AI Tag */}
-              <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[58%]">
+              {/* Standby Overlay when Camera is Closed */}
+              {!isCameraOpen && verificationPhase !== 'unregistered' && verificationPhase !== 'success' && (
+                <div className="absolute inset-0 z-30 bg-[#060b16]/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_25px_rgba(6,182,212,0.2)]">
+                    <Camera className="w-8 h-8" />
+                  </div>
+                  <div className="space-y-1 max-w-xs">
+                    <h4 className="text-sm sm:text-base font-black text-white">
+                      Kamera Imezimwa (Standby)
+                    </h4>
+                    <p className="text-[11px] text-neutral-400 leading-relaxed">
+                      Bofya kitufe hapa chini kufungua kamera kwa {biometricMode === 'palm' ? 'PalmPay' : 'FacePay'}. Baada ya kuskani itajifunga kiotomatiki.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isVerifying}
+                    onClick={() => {
+                      setVerificationPhase('idle');
+                      startCamera();
+                    }}
+                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Washa Kamera Kuskani</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Top Corner AI Tag + Manual Camera Toggle */}
+              <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[64%]">
                 <span className="px-3 py-1 rounded-xl bg-black/80 backdrop-blur-md text-[10px] font-mono text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 truncate tabular-nums">
                   <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                   <span className="truncate">
-                    {biometricMode === 'palm'
+                    {!isCameraOpen
+                      ? 'Kamera Imezimwa'
+                      : biometricMode === 'palm'
                       ? livePalmTrack.detected
                         ? `${livePalmTrack.qualityHint} · ${Math.round(livePalmTrack.confidence)}%`
-                        : 'Customer Palm Scanner · Wave-to-Pay'
+                        : 'PalmPay Scanner · Weka Kiganja + PIN'
                       : liveTrack.detected
                       ? `${liveTrack.qualityHint} · ${Math.round(liveTrack.sharpness)}%`
-                      : 'Customer Face Scanner · Smile-to-Pay'}
+                      : 'FacePay Scanner · Tazama Kamera + PIN'}
                   </span>
                 </span>
+                {isCameraOpen && (
+                  <button
+                    type="button"
+                    onClick={() => stopCamera()}
+                    className="px-2.5 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Funga</span>
+                  </button>
+                )}
               </div>
 
               {/* HUD Mode Switcher */}
@@ -1590,22 +2187,35 @@ export default function MerchantPOSDashboard() {
                   </h3>
                   <p className="text-amber-200 text-xs font-medium mt-1 max-w-xs">
                     {biometricMode === 'palm'
-                      ? 'Mteja anaweza kusajili kiganja chake kwa sekunde 20 ili kulipa kwa Palm Pay popote.'
-                      : 'Mteja anaweza kujisajili kwa sekunde 30 tu ili kuanza kulipa kwa uso popote.'}
+                      ? 'Mteja anaweza kusajili kiganja chake kwa sekunde 20 ili kulipa kwa PalmPay popote.'
+                      : 'Mteja anaweza kujisajili kwa sekunde 30 tu ili kuanza kulipa kwa FacePay popote.'}
                   </p>
 
-                  <button
-                    type="button"
-                    onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsEnrollOpen(true))}
-                    className="mt-4 px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
-                  >
-                    <UserPlus className="w-4 h-4" />
-                    <span>
-                      {biometricMode === 'palm'
-                        ? 'Sajili Mteja Mpya Hapa (Palm Pay)'
-                        : 'Sajili Mteja Mpya Hapa (Face ID)'}
-                    </span>
-                  </button>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => (biometricMode === 'palm' ? setIsPalmEnrollOpen(true) : setIsEnrollOpen(true))}
+                      className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 active:scale-95 transition-all cursor-pointer"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>
+                        {biometricMode === 'palm'
+                          ? 'Sajili Mteja Mpya Hapa (PalmPay)'
+                          : 'Sajili Mteja Mpya Hapa (FacePay)'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVerificationPhase('idle');
+                        startCamera();
+                      }}
+                      className="px-4 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Skani Tena</span>
+                    </button>
+                  </div>
                 </motion.div>
               )}
 
@@ -1623,7 +2233,7 @@ export default function MerchantPOSDashboard() {
                     BILI IMELIPWA KIKAMILIFU!
                   </h3>
                   <p className="text-emerald-300 text-xs font-bold mt-1">
-                    {selectedCustomer?.name || 'Mteja'} &bull; TZS {cartTotal.toLocaleString()}
+                    {selectedCustomer?.name || 'Mteja'} &bull; TZS {activeBillTotal.toLocaleString()}
                   </p>
                 </motion.div>
               )}
@@ -1656,7 +2266,7 @@ export default function MerchantPOSDashboard() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => setActiveChallenge(createRandomLivenessChallenge(biometricMode))}
+                      onClick={() => setActiveChallenge(createRandomLivenessChallenge(biometricMode === 'palm' ? 'palm' : 'face'))}
                       className="p-1 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
                       title="Badilisha zoezi"
                     >
@@ -1694,17 +2304,18 @@ export default function MerchantPOSDashboard() {
                     Live Camera + PIN
                   </span>
                 </div>
-              ) : (
+              ) : isCameraOpen ? (
                 <div className="absolute bottom-3 inset-x-3 z-20 bg-black/80 backdrop-blur-md p-2.5 rounded-2xl border border-cyan-500/20 flex items-center justify-between text-xs text-cyan-200">
                   <span>
                     {biometricMode === 'palm'
-                      ? 'Inasubiri skani ya kamera halisi (Live Palm Pay + PIN)'
-                      : 'Inasubiri skani ya kamera halisi (Live Face ID + PIN)'}
+                      ? 'Kamera ipo hewani — Weka kiganja kisha itajifunga'
+                      : 'Kamera ipo hewani — Tazama lenzi kisha itajifunga'}
                   </span>
                   <span className="font-mono text-[10px] text-emerald-400">1:N Ready</span>
                 </div>
-              )}
+              ) : null}
             </div>
+            )}
 
             {/* Registered Customers Quick Reference (Strict Live Scan Required — No Demo Click Bypass) */}
             <div className="w-full bg-[#0a1120] p-3.5 rounded-2xl border border-white/10 space-y-2">
@@ -1886,58 +2497,122 @@ export default function MerchantPOSDashboard() {
               </form>
             </div>
 
-            {/* Active Bill Cart */}
+            {/* Active Bill / Custom Amount Card */}
             <div className="bg-[#0a1120] p-4 sm:p-5 rounded-3xl border border-white/10 space-y-3 shadow-xl">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <ShoppingBag className="w-4 h-4 text-cyan-400" />
-                  <span className="text-xs font-bold text-white">Bili ya Sasa Kaunta ({cartItems.length} Vitu)</span>
+                  <span className="text-xs font-bold text-white">Kiasi cha Malipo Kaunta</span>
                 </div>
-                {cartItems.length > 0 && (
+                <div className="flex items-center gap-1 bg-black/50 p-1 rounded-xl border border-white/10 text-[10px]">
                   <button
                     type="button"
-                    onClick={handleClearCart}
-                    className="text-[10px] text-rose-400 hover:text-rose-300 font-bold flex items-center gap-1"
+                    onClick={() => setBillingMode('custom')}
+                    className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                      billingMode === 'custom' ? 'bg-cyan-500 text-neutral-950' : 'text-neutral-400 hover:text-white'
+                    }`}
                   >
-                    <Trash2 className="w-3 h-3" />
-                    <span>Safisha Bili</span>
+                    Weka Kiasi Moja kwa Moja
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => setBillingMode('catalog')}
+                    className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                      billingMode === 'catalog' ? 'bg-cyan-500 text-neutral-950' : 'text-neutral-400 hover:text-white'
+                    }`}
+                  >
+                    Katalogi ({cartItems.length})
+                  </button>
+                </div>
               </div>
 
-              <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
-                {cartItems.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-neutral-500 italic">
-                    Bili haina vitu. Chagua bidhaa kutoka kwenye katalogi hapo juu.
+              {billingMode === 'custom' ? (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      min={500}
+                      value={customAmountInput}
+                      onChange={(e) => setCustomAmountInput(e.target.value)}
+                      placeholder="Ingiza kiasi (mf. 15000)"
+                      className="bg-black/60 border border-cyan-500/40 px-3.5 py-2.5 rounded-2xl text-base font-mono font-black text-cyan-300 focus:outline-none focus:border-cyan-400"
+                    />
+                    <input
+                      type="text"
+                      value={customChargeNote}
+                      onChange={(e) => setCustomChargeNote(e.target.value)}
+                      placeholder="Maelezo (hiari, mf. Chakula / Bidhaa)"
+                      className="bg-black/50 border border-white/10 px-3.5 py-2.5 rounded-2xl text-xs text-white focus:outline-none focus:border-cyan-400"
+                    />
                   </div>
-                ) : (
-                  cartItems.map(item => (
-                    <div key={item.id} className="p-2.5 rounded-2xl bg-black/40 border border-white/5 flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="text-base">{item.icon}</span>
-                        <span className="font-bold text-white truncate max-w-[140px] sm:max-w-[180px]">{item.name}</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[2000, 5000, 10000, 20000, 50000].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCustomAmountInput(String(preset))}
+                        className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-cyan-500/20 border border-white/10 text-[11px] font-mono font-bold text-neutral-200 cursor-pointer"
+                      >
+                        {preset.toLocaleString()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-end">
+                    {cartItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearCart}
+                        className="text-[10px] text-rose-400 hover:text-rose-300 font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Safisha Bili</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                    {cartItems.length === 0 ? (
+                      <div className="py-5 text-center text-xs text-neutral-500 italic">
+                        Bili haina vitu. Chagua bidhaa kutoka katalogi hapo juu au tumia &ldquo;Weka Kiasi Moja kwa Moja&rdquo;.
                       </div>
-                      <div className="flex items-center gap-2.5">
-                        <span className="font-mono text-cyan-300 font-bold">TZS {(item.price * item.qty).toLocaleString()}</span>
-                        <div className="flex items-center gap-1 bg-white/10 rounded-lg p-0.5">
-                          <button type="button" onClick={() => handleUpdateQty(item.id, -1)} className="w-5 h-5 flex items-center justify-center hover:bg-white/20 rounded font-bold">-</button>
-                          <span className="px-1 text-[11px] font-mono">{item.qty}</span>
-                          <button type="button" onClick={() => handleUpdateQty(item.id, 1)} className="w-5 h-5 flex items-center justify-center hover:bg-white/20 rounded font-bold">+</button>
+                    ) : (
+                      cartItems.map(item => (
+                        <div key={item.id} className="p-2.5 rounded-2xl bg-black/40 border border-white/5 flex items-center justify-between text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="text-base">{item.icon}</span>
+                            <span className="font-bold text-white truncate max-w-[140px] sm:max-w-[180px]">{item.name}</span>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <span className="font-mono text-cyan-300 font-bold">TZS {(item.price * item.qty).toLocaleString()}</span>
+                            <div className="flex items-center gap-1 bg-white/10 rounded-lg p-0.5">
+                              <button type="button" onClick={() => handleUpdateQty(item.id, -1)} className="w-5 h-5 flex items-center justify-center hover:bg-white/20 rounded font-bold">-</button>
+                              <span className="px-1 text-[11px] font-mono">{item.qty}</span>
+                              <button type="button" onClick={() => handleUpdateQty(item.id, 1)} className="w-5 h-5 flex items-center justify-center hover:bg-white/20 rounded font-bold">+</button>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
+                      ))
+                    )}
+                  </div>
+                </>
+              )}
 
               {/* Grand Total */}
               <div className="p-4 rounded-2xl bg-black/60 border border-cyan-500/30 flex items-center justify-between">
                 <div>
                   <span className="text-xs uppercase font-bold text-neutral-400 block">Jumla ya Kulipwa</span>
-                  <span className="text-[10px] text-emerald-400 font-mono">Uthibitisho wa Kamera + PIN</span>
+                  <span className="text-[10px] text-emerald-400 font-mono">
+                    {biometricMode === 'nfc'
+                      ? 'NFCPay (Simu / Kadi) + PIN ya Mteja'
+                      : biometricMode === 'palm'
+                      ? 'PalmPay (Kiganja) + PIN ya Mteja'
+                      : 'FacePay (Uso) + PIN ya Mteja'}
+                  </span>
                 </div>
                 <span className="text-2xl font-black font-mono text-cyan-300">
-                  TZS {cartTotal.toLocaleString()}
+                  TZS {activeBillTotal.toLocaleString()}
                 </span>
               </div>
 
@@ -1948,16 +2623,24 @@ export default function MerchantPOSDashboard() {
                 </div>
               )}
 
-              {/* Biometric Checkout Button + Liveness Gate */}
+              {/* Checkout Action Button + Liveness Gate */}
               <div className="flex flex-col sm:flex-row gap-2">
                 <button
                   type="button"
-                  disabled={isVerifying || cartItems.length === 0 || merchantTerminalBlocked}
+                  disabled={isVerifying || isLookingUpNfc || activeBillTotal < 500 || merchantTerminalBlocked}
                   onClick={handleExecuteFaceCheckout}
-                  className="flex-1 min-h-[46px] py-4 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-50 cursor-pointer"
+                  className={`flex-1 min-h-[46px] py-4 rounded-2xl font-black text-xs uppercase tracking-wider shadow-lg flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-50 cursor-pointer ${
+                    biometricMode === 'nfc'
+                      ? 'bg-gradient-to-r from-violet-500 via-indigo-600 to-blue-600 hover:from-violet-400 hover:to-blue-500 text-white shadow-violet-500/30'
+                      : biometricMode === 'palm'
+                      ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-neutral-950 shadow-emerald-500/30'
+                      : 'bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-neutral-950 shadow-cyan-500/30'
+                  }`}
                 >
-                  {isVerifying ? (
+                  {isVerifying || isLookingUpNfc ? (
                     <RefreshCw className="w-5 h-5 animate-spin" />
+                  ) : biometricMode === 'nfc' ? (
+                    <Radio className="w-5 h-5" />
                   ) : biometricMode === 'palm' ? (
                     <Hand className="w-5 h-5" />
                   ) : (
@@ -1968,25 +2651,31 @@ export default function MerchantPOSDashboard() {
                       ? biometricMode === 'palm'
                         ? 'Inasoma Kiganja...'
                         : 'Inasoma Uso...'
+                      : biometricMode === 'nfc'
+                      ? pendingNfcCustomer
+                        ? `Omba PIN (${pendingNfcCustomer.name.split(' ')[0]}) • TZS ${activeBillTotal.toLocaleString()}`
+                        : `Pokea NFCPay TZS ${activeBillTotal.toLocaleString()}`
                       : biometricMode === 'palm'
-                      ? `Skani Kiganja & Lipa TZS ${cartTotal.toLocaleString()}`
-                      : `Skani Uso & Lipa TZS ${cartTotal.toLocaleString()}`}
+                      ? `Skani PalmPay & Lipa TZS ${activeBillTotal.toLocaleString()}`
+                      : `Skani FacePay & Lipa TZS ${activeBillTotal.toLocaleString()}`}
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setRequireSmileOrBlink(!requireSmileOrBlink)}
-                  className={`min-h-[46px] px-3.5 py-2 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
-                    requireSmileOrBlink
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                      : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
-                  }`}
-                  title="Zuia picha/video feki kwa uthibitisho wa uhai"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}</span>
-                </button>
+                {biometricMode !== 'nfc' && (
+                  <button
+                    type="button"
+                    onClick={() => setRequireSmileOrBlink(!requireSmileOrBlink)}
+                    className={`min-h-[46px] px-3.5 py-2 rounded-2xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
+                      requireSmileOrBlink
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                        : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
+                    }`}
+                    title="Zuia picha/video feki kwa uthibitisho wa uhai"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1994,9 +2683,9 @@ export default function MerchantPOSDashboard() {
         )}
       </div>
 
-      {/* CUSTOMER PIN CONFIRMATION MODAL FOR MERCHANT POS CHECKOUT */}
+      {/* CUSTOMER PIN CONFIRMATION MODAL FOR MERCHANT POS CHECKOUT (FacePay / NFCPay / PalmPay) */}
       <AnimatePresence>
-        {pendingCheckoutPayer && (
+        {showPinModal && (pendingCheckoutPayer || pendingNfcCustomer) && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
             <motion.form
               onSubmit={handleConfirmPinCheckout}
@@ -2013,22 +2702,35 @@ export default function MerchantPOSDashboard() {
                 <button
                   type="button"
                   onClick={() => {
+                    setShowPinModal(false);
                     setPendingCheckoutPayer(null);
+                    setPendingNfcCustomer(null);
                     setCustomerPinInput('');
                   }}
-                  className="text-neutral-400 hover:text-white"
+                  className="text-neutral-400 hover:text-white cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
               <div className="p-3.5 rounded-2xl bg-black/50 border border-white/10 space-y-1">
-                <p className="text-xs font-bold text-white">{pendingCheckoutPayer.name}</p>
-                <p className="text-[11px] font-mono text-neutral-400">{pendingCheckoutPayer.phone}</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-white truncate">
+                    {pendingNfcCustomer ? pendingNfcCustomer.name : pendingCheckoutPayer?.name}
+                  </p>
+                  <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-300 text-[10px] font-mono font-bold shrink-0">
+                    {pendingNfcCustomer ? 'NFCPay' : biometricMode === 'palm' ? 'PalmPay' : 'FacePay'}
+                  </span>
+                </div>
+                <p className="text-[11px] font-mono text-neutral-400">
+                  {pendingNfcCustomer
+                    ? `${pendingNfcCustomer.walletId} • ${pendingNfcCustomer.maskedPhone}`
+                    : pendingCheckoutPayer?.phone}
+                </p>
                 <div className="pt-2 mt-2 border-t border-white/10 flex items-center justify-between">
                   <span className="text-[11px] text-neutral-400">Jumla ya Bili:</span>
                   <span className="text-lg font-black font-mono text-cyan-300">
-                    TZS {cartTotal.toLocaleString()}
+                    TZS {activeBillTotal.toLocaleString()}
                   </span>
                 </div>
               </div>
