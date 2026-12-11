@@ -296,11 +296,16 @@ export async function deleteMerchantProduct(
 // -----------------------------------------------------------------------------
 // WAKALA & MERCHANT PORTAL FINANCE (FLOAT, COMMISSION, SETTLEMENT)
 // -----------------------------------------------------------------------------
-export async function getWakalaPortalProfile(dbAdmin: any, uid: string) {
+export async function getWakalaPortalProfile(
+  dbAdmin: any,
+  uid: string,
+  seedUserData?: Record<string, any>
+) {
   if (!dbAdmin || !uid) return null;
   const userRef = dbAdmin.collection('users').doc(uid);
   const snap = await userRef.get().catch(() => null);
-  const data = snap?.exists ? snap.data() || {} : {};
+  const dbData = snap?.exists ? snap.data() || {} : {};
+  const data = { ...(seedUserData || {}), ...dbData };
 
   // Ensure canonical station defaults exist once on server without wiping real values
   const floatBal = typeof data.wakalaFloatBalance === 'number' ? Number(data.wakalaFloatBalance) : 0;
@@ -317,10 +322,23 @@ export async function getWakalaPortalProfile(dbAdmin: any, uid: string) {
     .map((d: any) => ({ id: d.id, ...(d.data() || {}) }))
     .sort((a: any, b: any) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
 
+  const canonicalWakalaId = String(
+    data.wakalaStationId ||
+      data.wakalaId ||
+      data.wakalaCode ||
+      `TZ-WKL-${uid.slice(-5).toUpperCase()}`
+  ).trim();
+
   return {
     uid,
-    wakalaId: String(data.wakalaStationId || data.wakalaCode || `TZ-WKL-${uid.slice(-5).toUpperCase()}`),
-    businessName: String(data.businessName || data.wakalaBusinessName || data.displayName || 'Wakala wa PapoPay'),
+    wakalaId: canonicalWakalaId,
+    businessName: String(
+      data.businessName ||
+        data.wakalaBusinessName ||
+        data.agentName ||
+        data.displayName ||
+        'Wakala wa PapoPay'
+    ),
     location: typeof data.location === 'string' && data.location.trim() ? data.location : 'Tanzania',
     phone: String(data.phone || data.phoneNumber || data.normalizedPhone || ''),
     floatBalance: floatBal,
@@ -551,11 +569,16 @@ export async function withdrawWakalaCommission(
   };
 }
 
-export async function getMerchantPortalProfile(dbAdmin: any, uid: string) {
+export async function getMerchantPortalProfile(
+  dbAdmin: any,
+  uid: string,
+  seedUserData?: Record<string, any>
+) {
   if (!dbAdmin || !uid) return null;
   const userRef = dbAdmin.collection('users').doc(uid);
   const snap = await userRef.get().catch(() => null);
-  const data = snap?.exists ? snap.data() || {} : {};
+  const dbData = snap?.exists ? snap.data() || {} : {};
+  const data = { ...(seedUserData || {}), ...dbData };
 
   const setSnap = await dbAdmin
     .collection('settlement_requests')
@@ -569,8 +592,19 @@ export async function getMerchantPortalProfile(dbAdmin: any, uid: string) {
 
   return {
     uid,
-    merchantId: String(data.merchantStationId || data.wakalaCode || `TZ-POS-${uid.slice(-5).toUpperCase()}`),
-    businessName: String(data.businessName || data.merchantName || data.displayName || 'Duka la Merchant POS'),
+    merchantId: String(
+      data.merchantStationId ||
+        data.posTerminalId ||
+        data.wakalaCode ||
+        `TZ-POS-${uid.slice(-5).toUpperCase()}`
+    ).trim(),
+    businessName: String(
+      data.businessName ||
+        data.merchantStoreName ||
+        data.merchantName ||
+        data.displayName ||
+        'Duka la Merchant POS'
+    ),
     location: typeof data.location === 'string' && data.location.trim() ? data.location : 'Tanzania',
     phone: String(data.phone || data.phoneNumber || data.normalizedPhone || ''),
     walletBalance: Number(data.walletBalance || 0),
@@ -1047,7 +1081,9 @@ export async function executeStationQrPayment(
     const candidates = [
       String(d.id || '').toUpperCase(),
       String(ud.wakalaStationId || '').toUpperCase(),
+      String(ud.wakalaId || '').toUpperCase(),
       String(ud.merchantStationId || '').toUpperCase(),
+      String(ud.posTerminalId || '').toUpperCase(),
       String(ud.wakalaCode || '').toUpperCase(),
       String(ud.walletId || '').toUpperCase(),
     ];
@@ -1546,18 +1582,20 @@ export async function listPublicVerifiedStations(dbAdmin: any) {
   for (const d of snap.docs || []) {
     const ud = d.data() || {};
     const role = String(ud.role || '').toLowerCase();
-    const isMerchant = role === 'merchant' || role === 'vendor' || role === 'merchant_pos' || Boolean(ud.merchantStationId);
-    const isWakala = role === 'wakala' || role === 'agent' || Boolean(ud.wakalaStationId || ud.wakalaCode);
+    const isMerchant = role === 'merchant' || role === 'vendor' || role === 'merchant_pos' || Boolean(ud.merchantStationId || ud.posTerminalId);
+    const isWakala = role === 'wakala' || role === 'agent' || Boolean(ud.wakalaStationId || ud.wakalaId || ud.wakalaCode);
     if (!isMerchant && !isWakala) continue;
     if (ud.status === 'blocked' || ud.approvalStatus === 'suspended' || ud.approvalStatus === 'rejected') {
       continue;
     }
 
     const stationCode = String(
-      (isMerchant ? ud.merchantStationId : ud.wakalaStationId) ||
+      (isMerchant ? (ud.merchantStationId || ud.posTerminalId) : (ud.wakalaStationId || ud.wakalaId)) ||
         ud.wakalaCode ||
         ud.merchantStationId ||
+        ud.posTerminalId ||
         ud.wakalaStationId ||
+        ud.wakalaId ||
         d.id.slice(0, 8)
     )
       .trim()
@@ -1565,7 +1603,7 @@ export async function listPublicVerifiedStations(dbAdmin: any) {
     if (!stationCode) continue;
 
     const businessName = String(
-      ud.businessName || ud.shopName || ud.merchantName || ud.displayName || ud.name || stationCode
+      ud.businessName || ud.merchantStoreName || ud.shopName || ud.merchantName || ud.displayName || ud.name || stationCode
     ).trim();
     const loc = safeStationLocationText(ud.businessLocation || ud.location || ud.address || ud.city || ud.ward);
     stations.push({

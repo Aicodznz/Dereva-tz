@@ -2186,7 +2186,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!roleCheck.ok || !roleCheck.user) {
         return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
       }
-      const profile = await getMerchantPortalProfile(dbAdmin, roleCheck.user.uid);
+      const profile = await getMerchantPortalProfile(dbAdmin, roleCheck.user.uid, roleCheck.userData);
       return res.json({ ok: true, profile });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to load merchant profile" });
@@ -2283,7 +2283,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!roleCheck.ok || !roleCheck.user) {
         return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
       }
-      const profile = await getWakalaPortalProfile(dbAdmin, roleCheck.user.uid);
+      const profile = await getWakalaPortalProfile(dbAdmin, roleCheck.user.uid, roleCheck.userData);
       return res.json({ ok: true, profile });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to load wakala profile" });

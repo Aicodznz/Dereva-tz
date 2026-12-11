@@ -101,8 +101,25 @@ export default function WakalaDashboard() {
   const navigate = useNavigate();
   const { user, profile, loading: authLoading, logout } = useAuth();
 
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+
+  const getCanonicalProfileStationId = (prof: any, uid?: string) =>
+    String(
+      prof?.wakalaStationId ||
+        prof?.wakalaId ||
+        prof?.wakalaCode ||
+        (uid ? `TZ-WKL-${uid.slice(-5).toUpperCase()}` : '')
+    ).trim();
+
   // Derive wakala profile from authenticated user profile (UID-scoped cache, no cross-user leakage)
   const [wakalaProfile, setWakalaProfile] = useState(() => {
+    const profileExplicitId = String(
+      (profile as any)?.wakalaStationId ||
+        (profile as any)?.wakalaId ||
+        (profile as any)?.wakalaCode ||
+        ''
+    ).trim();
     try {
       const saved = localStorage.getItem('papopay_current_wakala');
       if (saved) {
@@ -111,14 +128,16 @@ export default function WakalaDashboard() {
           return {
             ...parsed,
             ownerUid: parsed?.ownerUid || user?.uid || '',
-            location: formatLocationText(parsed?.location, ''),
+            wakalaId: profileExplicitId || parsed?.wakalaId || getCanonicalProfileStationId(profile, user?.uid),
+            businessName: (profile as any)?.businessName || parsed?.businessName || 'Kituo cha Wakala',
+            location: formatLocationText((profile as any)?.location || parsed?.location, ''),
           };
         }
       }
     } catch {}
     return {
       ownerUid: user?.uid || '',
-      wakalaId: (profile as any)?.wakalaId || user?.uid?.slice(0, 12).toUpperCase() || '',
+      wakalaId: getCanonicalProfileStationId(profile, user?.uid),
       businessName: (profile as any)?.businessName || 'Kituo cha Wakala',
       agentName: (profile as any)?.agentName || profile?.fullName || profile?.displayName || 'Wakala',
       phone: profile?.phoneNumber || profile?.phone || '',
@@ -134,25 +153,63 @@ export default function WakalaDashboard() {
     setWakalaProfile((prev: any) => {
       const sameOwner = !prev?.ownerUid || !user?.uid || prev.ownerUid === user.uid;
       const base = sameOwner ? prev : {};
+      const explicitProfileId = String(
+        (profile as any)?.wakalaStationId ||
+          (profile as any)?.wakalaId ||
+          (profile as any)?.wakalaCode ||
+          ''
+      ).trim();
+      const nextOwnerUid = user?.uid || base.ownerUid || '';
+      const nextWakalaId =
+        explicitProfileId ||
+        base.wakalaId ||
+        (user?.uid ? `TZ-WKL-${user.uid.slice(-5).toUpperCase()}` : '');
+      const nextBusinessName =
+        (profile as any)?.businessName || base.businessName || 'Kituo cha Wakala';
+      const nextAgentName =
+        (profile as any)?.agentName ||
+        profile?.fullName ||
+        profile?.displayName ||
+        base.agentName ||
+        'Wakala';
+      const nextPhone = profile?.phoneNumber || profile?.phone || base.phone || '';
+      const nextLocation = formatLocationText(
+        (profile as any)?.location,
+        formatLocationText(base.location, (profile as any)?.address || (profile as any)?.city || '')
+      );
+      const nextFloat =
+        typeof (profile as any)?.wakalaFloatBalance === 'number'
+          ? (profile as any).wakalaFloatBalance
+          : base.wakalaFloatBalance || 0;
+      const nextComm =
+        typeof (profile as any)?.commissionEarned === 'number'
+          ? (profile as any).commissionEarned
+          : base.commissionEarned || 0;
+
+      if (
+        sameOwner &&
+        prev.ownerUid === nextOwnerUid &&
+        prev.wakalaId === nextWakalaId &&
+        prev.businessName === nextBusinessName &&
+        prev.agentName === nextAgentName &&
+        prev.phone === nextPhone &&
+        prev.location === nextLocation &&
+        prev.wakalaFloatBalance === nextFloat &&
+        prev.commissionEarned === nextComm
+      ) {
+        return prev;
+      }
+
       return {
         ...base,
-        ownerUid: user?.uid || base.ownerUid || '',
-        wakalaId: (profile as any)?.wakalaId || base.wakalaId || user?.uid?.slice(0, 12).toUpperCase() || '',
-        businessName: (profile as any)?.businessName || base.businessName || 'Kituo cha Wakala',
-        agentName: (profile as any)?.agentName || profile?.fullName || profile?.displayName || base.agentName || 'Wakala',
-        phone: profile?.phoneNumber || profile?.phone || base.phone || '',
-        location: formatLocationText(
-          (profile as any)?.location,
-          formatLocationText(base.location, (profile as any)?.address || (profile as any)?.city || '')
-        ),
-        wakalaFloatBalance:
-          typeof (profile as any)?.wakalaFloatBalance === 'number'
-            ? (profile as any).wakalaFloatBalance
-            : base.wakalaFloatBalance || 0,
-        commissionEarned:
-          typeof (profile as any)?.commissionEarned === 'number'
-            ? (profile as any).commissionEarned
-            : base.commissionEarned || 0,
+        ownerUid: nextOwnerUid,
+        wakalaId: nextWakalaId,
+        businessName: nextBusinessName,
+        agentName: nextAgentName,
+        phone: nextPhone,
+        location: nextLocation,
+        wakalaFloatBalance: nextFloat,
+        commissionEarned: nextComm,
       };
     });
     if (typeof (profile as any)?.wakalaFloatBalance === 'number') {
@@ -468,26 +525,66 @@ export default function WakalaDashboard() {
         setStationBlocked(Boolean(p.blocked));
         setFloatRequests(Array.isArray(p.floatRequests) ? p.floatRequests : []);
         if (!commPhone && p.phone) setCommPhone(String(p.phone));
-        setWakalaProfile((prev: any) => ({
-          ...prev,
-          wakalaId: p.wakalaId || prev.wakalaId,
-          businessName: p.businessName || prev.businessName,
-          location: formatLocationText(p.location, prev.location || 'Tanzania'),
-          phone: p.phone || prev.phone,
-        }));
+
+        const clientProfile = profileRef.current as any;
+        const clientHasExplicitId = Boolean(
+          clientProfile?.wakalaStationId || clientProfile?.wakalaId || clientProfile?.wakalaCode
+        );
+        const serverId = String(p.wakalaId || '').trim();
+        const serverIsFallbackId = /^TZ-WKL-[A-Z0-9]{4,8}$/i.test(serverId);
+        const serverIsGenericName = !p.businessName || p.businessName === 'Wakala wa PapoPay';
+
+        setWakalaProfile((prev: any) => {
+          const nextWakalaId =
+            clientHasExplicitId
+              ? prev.wakalaId
+              : serverId && (!prev.wakalaId || !serverIsFallbackId)
+              ? serverId
+              : prev.wakalaId;
+          const nextBusinessName =
+            clientProfile?.businessName
+              ? prev.businessName
+              : !serverIsGenericName
+              ? p.businessName
+              : prev.businessName || p.businessName;
+          const nextLocation = formatLocationText(
+            clientProfile?.location || p.location,
+            prev.location || 'Tanzania'
+          );
+          const nextPhone = prev.phone || p.phone || '';
+
+          if (
+            prev.wakalaId === nextWakalaId &&
+            prev.businessName === nextBusinessName &&
+            prev.location === nextLocation &&
+            prev.phone === nextPhone
+          ) {
+            return prev;
+          }
+
+          return {
+            ...prev,
+            wakalaId: nextWakalaId,
+            businessName: nextBusinessName,
+            location: nextLocation,
+            phone: nextPhone,
+          };
+        });
       }
     } catch {}
   };
 
   useEffect(() => {
     if (!user?.uid) return;
+    loadWakalaServerProfile();
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (!user?.uid) return;
     let active = true;
     const syncTx = async () => {
       setIsLoadingTxs(true);
-      const [serverTxs] = await Promise.all([
-        loadPortalTransactions('wakala', wakalaProfile.wakalaId),
-        loadWakalaServerProfile(),
-      ]);
+      const serverTxs = await loadPortalTransactions('wakala', wakalaProfile.wakalaId);
       if (!active) return;
       setIsLoadingTxs(false);
       if (serverTxs.length > 0) {
@@ -711,7 +808,7 @@ export default function WakalaDashboard() {
     };
   }, []);
 
-  // Sync balances to UID-scoped storage
+  // Sync balances and canonical profile to UID-scoped storage
   useEffect(() => {
     try {
       const updated = {
@@ -722,7 +819,7 @@ export default function WakalaDashboard() {
       };
       localStorage.setItem('papopay_current_wakala', JSON.stringify(updated));
     } catch {}
-  }, [floatBalance, commissionEarned, user?.uid]);
+  }, [wakalaProfile, floatBalance, commissionEarned, user?.uid]);
 
   // LIVE FACE TRACKER CALLBACK from BiometricFaceCanvas:
   // ONLY triggers recognition when an actual human face is verified in front of the camera!
@@ -2350,11 +2447,11 @@ export default function WakalaDashboard() {
               <Store className="w-4 h-4 sm:w-6 sm:h-6" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 sm:gap-2">
-                <h1 className="text-xs sm:text-lg font-black tracking-tight text-white truncate">
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:gap-2">
+                <h1 className="text-xs sm:text-lg font-black tracking-tight text-white whitespace-nowrap">
                   PapoPay Wakala
                 </h1>
-                <span className="px-1.5 sm:px-2.5 py-0.5 rounded-md sm:rounded-full bg-emerald-500/20 text-emerald-300 text-[8px] sm:text-[10px] font-mono font-bold border border-emerald-500/30 shrink-0">
+                <span className="px-1.5 sm:px-2.5 py-0.5 rounded-md sm:rounded-full bg-emerald-500/20 text-emerald-300 text-[9px] sm:text-[10px] font-mono font-bold border border-emerald-500/30 shrink-0 whitespace-nowrap">
                   {wakalaProfile.wakalaId}
                 </span>
                 <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-400/10 text-emerald-400 text-[10px] font-bold">

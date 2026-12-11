@@ -236,7 +236,22 @@ export async function authorizePortalRole(
   const caller = authRes.user;
   const emailLower = String(caller.email || '').toLowerCase();
   if (emailLower === DEFAULT_PRIMARY_ADMIN_EMAIL) {
-    return { ok: true, user: caller, role: 'admin', userData: { role: 'admin', email: emailLower } };
+    let adminUserData: Record<string, any> = {};
+    try {
+      const snap = dbAdmin ? await dbAdmin.collection('users').doc(caller.uid).get().catch(() => null) : null;
+      if (snap?.exists) {
+        adminUserData = snap.data() || {};
+      } else if (idToken) {
+        const restUser = await fetchFirestoreDocRestWithToken('users', caller.uid, idToken);
+        if (restUser) adminUserData = restUser;
+      }
+    } catch {}
+    return {
+      ok: true,
+      user: caller,
+      role: 'admin',
+      userData: { ...adminUserData, role: 'admin', email: emailLower },
+    };
   }
 
   if (!dbAdmin && !idToken) {

@@ -210,7 +210,7 @@ export async function getPapoPayAdminOverview(
         walletId,
         displayName,
         businessName: String(u.businessName || u.wakalaBusinessName || displayName),
-        stationId: String(u.wakalaStationId || u.wakalaCode || `TZ-WKL-${uid.slice(-5).toUpperCase()}`),
+        stationId: String(u.wakalaStationId || u.wakalaId || u.wakalaCode || `TZ-WKL-${uid.slice(-5).toUpperCase()}`),
         location:
           typeof u.location === 'string' && u.location.trim()
             ? u.location.trim()
@@ -240,8 +240,8 @@ export async function getPapoPayAdminOverview(
         uid,
         walletId,
         displayName,
-        businessName: String(u.businessName || u.merchantName || displayName),
-        stationId: String(u.merchantStationId || u.wakalaCode || `TZ-POS-${uid.slice(-5).toUpperCase()}`),
+        businessName: String(u.businessName || u.merchantStoreName || u.merchantName || displayName),
+        stationId: String(u.merchantStationId || u.posTerminalId || u.wakalaCode || `TZ-POS-${uid.slice(-5).toUpperCase()}`),
         location:
           typeof u.location === 'string' && u.location.trim()
             ? u.location.trim()
