@@ -2,7 +2,17 @@ import React, { useState, useEffect } from 'react';
 import AuthLayout from './AuthLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Phone, Lock, Eye, EyeOff, Loader2, Store, Banknote } from 'lucide-react';
+import {
+  Phone,
+  Lock,
+  Eye,
+  EyeOff,
+  Loader2,
+  Store,
+  Banknote,
+  ScanFace,
+  ShieldCheck,
+} from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { toast } from 'sonner';
@@ -38,8 +48,8 @@ export default function WakalaLogin() {
     }
 
     setLoading(true);
-    const emailToUse = phoneOrEmail.includes('@') 
-      ? phoneOrEmail.trim() 
+    const emailToUse = phoneOrEmail.includes('@')
+      ? phoneOrEmail.trim()
       : `${phoneOrEmail.replace(/\D/g, '')}@wakala.papo.tz`;
 
     try {
@@ -60,59 +70,82 @@ export default function WakalaLogin() {
   };
 
   return (
-    <AuthLayout 
-      title="Portal ya Wakala wa PapoPay" 
-      subtitle="Kituo Rasmi cha Mawakala cha Kuweka na Kutoa Pesa kwa Uso"
+    <AuthLayout
+      accent="emerald"
+      title="Portal ya Wakala wa PapoPay"
+      subtitle="Kituo rasmi cha mawakala cha kuweka na kutoa pesa kwa utambuzi wa uso na usalama wa papo hapo."
+      topLink={{ to: '/register/wakala', label: 'Sajili Wakala' }}
+      highlights={[
+        {
+          icon: <Banknote className="w-4 h-4 text-emerald-400" />,
+          title: 'Weka & Toa Pesa (Cash-In / Out)',
+          desc: 'Hudumia wateja haraka kwa namba ya simu au kamera ya uso.',
+          iconBg: 'bg-emerald-500/15 border-emerald-500/25',
+        },
+        {
+          icon: <ScanFace className="w-4 h-4 text-cyan-400" />,
+          title: 'Utambuzi wa Uso & Kiganja',
+          desc: 'Wateja wanaweza kutoa pesa bila kadi wala simu kituoni kwako.',
+          iconBg: 'bg-cyan-500/15 border-cyan-500/25',
+        },
+        {
+          icon: <ShieldCheck className="w-4 h-4 text-amber-400" />,
+          title: 'Kamisheni ya Papo Hapo',
+          desc: 'Fuatilia float yako na faida ya kila muamala moja kwa moja.',
+          iconBg: 'bg-amber-500/15 border-amber-500/25',
+        },
+      ]}
     >
-      <form onSubmit={handleLogin} className="space-y-4">
-        {/* Wakala Security Badge */}
-        <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Banknote className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="font-bold">Wakala Cash-In &amp; Cash-Out Portal</span>
+      <form onSubmit={handleLogin} className="space-y-5">
+        <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+              <Banknote className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-emerald-200 truncate">Kituo cha Wakala</p>
+              <p className="text-[11px] text-emerald-300/80 truncate">Cash-In &amp; Cash-Out Portal</p>
+            </div>
           </div>
-          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 text-[10px] font-black uppercase">
-            BOT Licenced
-          </span>
+          <span className="text-[11px] font-semibold text-emerald-300 shrink-0">BOT Licenced</span>
         </div>
 
-        {/* Phone or Email */}
-        <div>
-          <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 block mb-1">
-            Namba ya Simu au Barua Pepe ya Wakala:
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-zinc-300 block">
+            Namba ya Simu au Barua Pepe ya Wakala
           </label>
           <div className="relative">
-            <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400" />
+            <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
             <Input
               type="text"
               required
               placeholder="0754 000 111 au wakala@papo.tz"
               value={phoneOrEmail}
               onChange={(e) => setPhoneOrEmail(e.target.value)}
-              className="pl-10 h-12 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 font-mono"
+              className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono"
             />
           </div>
         </div>
 
-        {/* PIN / Password */}
-        <div>
-          <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 block mb-1">
-            Nenosiri / PIN ya Wakala:
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-zinc-300 block">
+            Nenosiri / PIN ya Wakala
           </label>
           <div className="relative">
-            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400" />
+            <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
             <Input
               type={showPassword ? 'text' : 'password'}
               required
-              placeholder="PIN ya Wakala"
+              placeholder="Weka PIN ya Wakala"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
-              className="pl-10 pr-10 h-12 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 font-mono"
+              className="pl-10 pr-12 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono"
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600"
+              aria-label={showPassword ? 'Ficha PIN' : 'Onyesha PIN'}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
@@ -122,35 +155,32 @@ export default function WakalaLogin() {
         <Button
           type="submit"
           disabled={loading}
-          className="w-full h-14 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-sm uppercase tracking-wider shadow-lg shadow-emerald-600/30 active:scale-98 transition-all"
+          className="w-full h-13 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-bold text-sm shadow-lg shadow-emerald-500/25 active:scale-[0.99] transition-all cursor-pointer"
         >
           {loading ? (
             <Loader2 className="w-5 h-5 animate-spin mr-2" />
           ) : (
             <Store className="w-5 h-5 mr-2" />
           )}
-          <span>{loading ? 'Inaingia Kwenye Kituo...' : 'Ingia Kwenye Panel ya Wakala'}</span>
+          <span>{loading ? 'Inaingia kwenye kituo...' : 'Ingia kwenye Panel ya Wakala'}</span>
         </Button>
 
-        <div className="text-center text-xs text-neutral-500 pt-2 space-y-1.5 border-t border-neutral-100 dark:border-neutral-800">
+        <div className="pt-4 border-t border-white/[0.08] space-y-2 text-center text-xs text-zinc-400">
           <p>
             Bado huna kituo cha Wakala?{' '}
-            <Link to="/register/wakala" className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline">
-              Sajili Kituo cha Wakala Sasa
+            <Link to="/register/wakala" className="text-emerald-400 font-semibold hover:underline">
+              Sajili Kituo cha Wakala
             </Link>
           </p>
-          <p>
-            Unamiliki Duka, Mgahawa au Hotel?{' '}
-            <Link to="/merchant/login" className="text-cyan-600 dark:text-cyan-400 font-bold hover:underline">
-              Ingia kwenye Merchant POS
+          <div className="flex items-center justify-center gap-4 pt-1">
+            <Link to="/merchant/login" className="text-cyan-400 font-semibold hover:underline">
+              Merchant POS
             </Link>
-          </p>
-          <p>
-            Mteja wa kawaida?{' '}
-            <Link to="/login" className="text-blue-600 font-bold hover:underline">
-              Rudi kwenye Akaunti ya Mteja
+            <span className="text-zinc-600">&middot;</span>
+            <Link to="/login" className="text-orange-400 font-semibold hover:underline">
+              Akaunti ya Mteja
             </Link>
-          </p>
+          </div>
         </div>
       </form>
     </AuthLayout>

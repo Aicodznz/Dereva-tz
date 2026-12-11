@@ -2,14 +2,33 @@ import React, { useState, useEffect } from 'react';
 import AuthLayout from './AuthLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { 
-  User, Mail, Phone, MapPin, Lock, Car, CreditCard, Upload, 
-  ChevronRight, ChevronLeft, Loader2, Truck, Package, Bike,
-  Calendar, Info, ShieldCheck, FileText, CheckCircle2, Wallet,
-  Briefcase, Activity
+import {
+  User,
+  Mail,
+  Phone,
+  Lock,
+  CreditCard,
+  Upload,
+  ChevronRight,
+  ChevronLeft,
+  Loader2,
+  Car,
+  Package,
+  Calendar,
+  CheckCircle2,
+  Wallet,
+  ShieldCheck,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
@@ -20,12 +39,16 @@ import { storageService } from '../../services/storageService';
 
 type DriverType = 'taxi' | 'delivery' | null;
 
+const darkInputClass =
+  'h-12 bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl';
+
 export default function RegisterDriver() {
   const { config } = useBusinessConfig();
   const { t } = useLanguage();
-  const { signUp, user, profile, updateProfileData, updateRole, loading: authLoading } = useAuth();
+  const { signUp, user, profile, updateProfileData, updateRole } = useAuth();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [driverType, setDriverType] = useState<DriverType>(null);
   const [step, setStep] = useState(0);
 
@@ -34,7 +57,7 @@ export default function RegisterDriver() {
     licenseFront: false,
     licenseBack: false,
     nida: false,
-    latra: false
+    latra: false,
   });
 
   const [formData, setFormData] = useState({
@@ -73,11 +96,14 @@ export default function RegisterDriver() {
     commissionAccepted: false,
     parcelTypes: [] as string[],
     maxWeight: '',
-    deliveryRegion: 'inside'
+    deliveryRegion: 'inside',
   });
 
-  const handleFileUpload = async (type: 'profilePhoto' | 'licenseFront' | 'licenseBack' | 'nida' | 'latra', file: File) => {
-    setIsUploading(prev => ({ ...prev, [type]: true }));
+  const handleFileUpload = async (
+    type: 'profilePhoto' | 'licenseFront' | 'licenseBack' | 'nida' | 'latra',
+    file: File
+  ) => {
+    setIsUploading((prev) => ({ ...prev, [type]: true }));
     try {
       let path = '';
       const uniqueName = `${Date.now()}_${file.name}`;
@@ -86,49 +112,55 @@ export default function RegisterDriver() {
       } else {
         path = `drivers/${user?.uid || 'temp_driver'}/${type}_${uniqueName}`;
       }
-      
+
       const url = await storageService.uploadFile('profiles', path, file);
-      
-      setFormData(prev => ({
+
+      setFormData((prev) => ({
         ...prev,
-        [type === 'profilePhoto' ? 'photoURL' : type + 'Url']: url
+        [type === 'profilePhoto' ? 'photoURL' : type + 'Url']: url,
       }));
-      
-      toast.success(`${
-        type === 'profilePhoto' ? 'Picha ya selfie' : 
-        type === 'licenseFront' ? 'Leseni ya mbele' : 
-        type === 'licenseBack' ? 'Leseni ya nyuma' : 
-        type === 'nida' ? 'Kitambulisho cha NIDA' : 
-        'LATRA'
-      } imepakiwa kikamilifu!`);
+
+      toast.success(
+        `${
+          type === 'profilePhoto'
+            ? 'Picha ya selfie'
+            : type === 'licenseFront'
+            ? 'Leseni ya mbele'
+            : type === 'licenseBack'
+            ? 'Leseni ya nyuma'
+            : type === 'nida'
+            ? 'Kitambulisho cha NIDA'
+            : 'LATRA'
+        } imepakiwa kikamilifu!`
+      );
     } catch (err: any) {
       console.error(err);
       toast.error(`Imeshindwa kupakia picha: ${err.message}`);
     } finally {
-      setIsUploading(prev => ({ ...prev, [type]: false }));
+      setIsUploading((prev) => ({ ...prev, [type]: false }));
     }
   };
 
   useEffect(() => {
     if (user && profile) {
-      setFormData(prev => ({
+      setFormData((prev) => ({
         ...prev,
         fullName: prev.fullName || profile.fullName || profile.displayName || user.displayName || '',
         email: prev.email || profile.email || user.email || '',
         phone: prev.phone || profile.phoneNumber || '',
-        photoURL: prev.photoURL || profile.photoURL || ''
+        photoURL: prev.photoURL || profile.photoURL || '',
       }));
     }
   }, [user, profile]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    // Final Step Logic: Corrected to step 4
-    const isLastStep = (driverType === 'taxi' && step === 4) || (driverType === 'delivery' && step === 4);
-    
+
+    const isLastStep =
+      (driverType === 'taxi' && step === 4) || (driverType === 'delivery' && step === 4);
+
     if (!isLastStep) {
-      setStep(prev => prev + 1);
+      setStep((prev) => prev + 1);
       return;
     }
 
@@ -136,7 +168,7 @@ export default function RegisterDriver() {
 
     if (!targetEmail || !targetEmail.includes('@') || targetEmail.length < 5) {
       toast.error('Tafadhali weka barua pepe sahihi katika hatua ya kwanza.');
-      setStep(1); // Go back to step 1 to fix email
+      setStep(1);
       return;
     }
 
@@ -148,7 +180,6 @@ export default function RegisterDriver() {
     setLoading(true);
     try {
       if (user) {
-        // Logged-in user upgrading account to driver
         const driverData = {
           ...formData,
           phoneNumber: formData.phone || profile?.phoneNumber || '',
@@ -161,10 +192,9 @@ export default function RegisterDriver() {
         await updateProfileData(driverData as any);
         await updateRole('rider');
 
-        toast.success("Akaunti yako imewezeshwa kuwa Dereva kikamilifu!");
+        toast.success('Akaunti yako imewezeshwa kuwa Dereva kikamilifu!');
         navigate('/');
       } else {
-        // New user registration
         await signUp(targetEmail, formData.password, 'rider', {
           ...formData,
           phoneNumber: formData.phone,
@@ -182,7 +212,10 @@ export default function RegisterDriver() {
 
       if (errorCode === 'auth/operation-not-allowed') {
         toast.error(t('auth_disabled_instructions'), { duration: 8000 });
-      } else if (errorCode === 'auth/email-already-in-use' || errorMessage.includes('email-already-in-use')) {
+      } else if (
+        errorCode === 'auth/email-already-in-use' ||
+        errorMessage.includes('email-already-in-use')
+      ) {
         toast.error(t('email_already_exists'));
       } else if (errorCode === 'auth/weak-password') {
         toast.error(t('weak_password_error'));
@@ -197,44 +230,58 @@ export default function RegisterDriver() {
   };
 
   const renderTypeSelection = () => (
-    <motion.div 
+    <motion.div
       key="selection"
-      initial={{ opacity: 0, y: 20 }}
+      initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.95 }}
-      className="space-y-6"
+      exit={{ opacity: 0, scale: 0.98 }}
+      className="space-y-4"
     >
-      <div className="text-center mb-8">
-        <h3 className="text-xl font-black italic uppercase italic tracking-tighter">Choose Your Path</h3>
-        <p className="text-neutral-500 text-sm">Chagua aina ya kazi unayotaka kufanya</p>
+      <div className="mb-4">
+        <h3 className="text-lg font-bold text-white">Chagua Aina ya Kazi</h3>
+        <p className="text-zinc-400 text-xs mt-0.5">
+          Chagua kama utasafirisha abiria au vifurushi na chakula.
+        </p>
       </div>
 
-      <button 
-        onClick={() => { setDriverType('taxi'); setStep(1); }}
-        className="w-full flex items-center p-6 rounded-[2rem] border-2 border-neutral-100 hover:border-orange-500 hover:bg-orange-50/30 transition-all group text-left"
+      <button
+        type="button"
+        onClick={() => {
+          setDriverType('taxi');
+          setStep(1);
+        }}
+        className="w-full flex items-center gap-4 p-4 rounded-2xl border border-white/10 bg-[#1a1b21] hover:border-orange-500/60 hover:bg-[#ff5a00]/10 transition-all group text-left cursor-pointer"
       >
-        <div className="w-16 h-16 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center mr-4 group-hover:scale-110 transition-transform">
-          <Car className="w-8 h-8" />
+        <div className="w-13 h-13 rounded-xl bg-orange-500/15 border border-orange-500/30 text-orange-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+          <Car className="w-6 h-6" />
         </div>
-        <div className="flex-1">
-          <h4 className="font-black uppercase italic tracking-tighter text-lg">Taxi Driver</h4>
-          <p className="text-sm text-neutral-500 font-medium leading-tight">Huduma ya teksi ya haraka na salama.</p>
+        <div className="flex-1 min-w-0">
+          <h4 className="font-bold text-base text-white">Dereva wa Taxi / Safari</h4>
+          <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
+            Huduma ya usafiri wa abiria kwa gari, bajaji au bodaboda.
+          </p>
         </div>
-        <ChevronRight className="w-6 h-6 text-neutral-300 group-hover:text-orange-600" />
+        <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-orange-400 shrink-0" />
       </button>
 
-      <button 
-        onClick={() => { setDriverType('delivery'); setStep(1); }}
-        className="w-full flex items-center p-6 rounded-[2rem] border-2 border-neutral-100 hover:border-blue-500 hover:bg-blue-50/30 transition-all group text-left"
+      <button
+        type="button"
+        onClick={() => {
+          setDriverType('delivery');
+          setStep(1);
+        }}
+        className="w-full flex items-center gap-4 p-4 rounded-2xl border border-white/10 bg-[#1a1b21] hover:border-cyan-500/60 hover:bg-cyan-500/10 transition-all group text-left cursor-pointer"
       >
-        <div className="w-16 h-16 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center mr-4 group-hover:scale-110 transition-transform">
-          <Package className="w-8 h-8" />
+        <div className="w-13 h-13 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+          <Package className="w-6 h-6" />
         </div>
-        <div className="flex-1">
-          <h4 className="font-black uppercase italic tracking-tighter text-lg">Delivery (Parcel)</h4>
-          <p className="text-sm text-neutral-500 font-medium leading-tight">Safirisha vifurushi na chakula kwa haraka.</p>
+        <div className="flex-1 min-w-0">
+          <h4 className="font-bold text-base text-white">Delivery (Vifurushi &amp; Chakula)</h4>
+          <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
+            Safirisha oda za chakula, bidhaa za madukani na vifurushi kwa haraka.
+          </p>
         </div>
-        <ChevronRight className="w-6 h-6 text-neutral-300 group-hover:text-blue-600" />
+        <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-cyan-400 shrink-0" />
       </button>
     </motion.div>
   );
@@ -243,136 +290,238 @@ export default function RegisterDriver() {
     switch (step) {
       case 1:
         return (
-          <motion.div key="step1" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <h4 className="text-sm font-black uppercase text-neutral-400 tracking-widest ml-4">Personal Info / Taarifa Binafsi</h4>
+          <motion.div
+            key="step1"
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="space-y-4"
+          >
+            <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              1. Taarifa Binafsi
+            </h4>
+
             <div className="relative">
-              <User className="absolute left-3 top-3.5 w-5 h-5 text-neutral-400" />
-              <Input required placeholder="Full Name" className="pl-10 h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.fullName} onChange={e => setFormData({...formData, fullName: e.target.value})} />
+              <User className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+              <Input
+                required
+                placeholder="Jina Kamili"
+                className={`pl-10 ${darkInputClass}`}
+                value={formData.fullName}
+                onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
+              />
             </div>
-            <div className="relative">
-              <Mail className="absolute left-3 top-3.5 w-5 h-5 text-neutral-400" />
-              <Input type="email" required placeholder="Email Address" className="pl-10 h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} />
-            </div>
-            <div className="relative">
-              <Phone className="absolute left-3 top-3.5 w-5 h-5 text-neutral-400" />
-              <Input type="tel" required placeholder="Phone Number" className="pl-10 h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="relative">
+                <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <Input
+                  type="email"
+                  required
+                  placeholder="Barua Pepe"
+                  className={`pl-10 ${darkInputClass}`}
+                  value={formData.email}
+                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                />
+              </div>
+              <div className="relative">
+                <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <Input
+                  type="tel"
+                  required
+                  placeholder="Namba ya Simu"
+                  className={`pl-10 ${darkInputClass}`}
+                  value={formData.phone}
+                  onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                />
+              </div>
             </div>
 
             {/* Gender Selection */}
-            <div className="space-y-1.5 pt-1">
-              <label className="text-xs font-bold text-neutral-600 dark:text-neutral-300 block">
-                Jinsia ya Dereva / Driver's Gender <span className="text-red-500">*</span>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-zinc-300 block">
+                Jinsia ya Dereva <span className="text-rose-400">*</span>
               </label>
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => setFormData({ ...formData, gender: 'male' })}
-                  className={`h-12 rounded-xl border flex items-center justify-center gap-2 font-bold text-sm transition-all cursor-pointer ${
+                  className={`min-h-[46px] rounded-2xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
                     formData.gender === 'male'
-                      ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-500 text-blue-700 dark:text-blue-300 shadow-sm ring-1 ring-blue-500'
-                      : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:border-neutral-300'
+                      ? 'bg-orange-500/15 border-orange-500 text-orange-200'
+                      : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25'
                   }`}
                 >
-                  <span className="text-base">👨</span>
                   <span>Mwanaume</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setFormData({ ...formData, gender: 'female' })}
-                  className={`h-12 rounded-xl border flex items-center justify-center gap-2 font-bold text-sm transition-all cursor-pointer ${
+                  className={`min-h-[46px] rounded-2xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
                     formData.gender === 'female'
-                      ? 'bg-pink-50 dark:bg-pink-950/40 border-pink-500 text-pink-700 dark:text-pink-300 shadow-sm ring-1 ring-pink-500'
-                      : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:border-neutral-300'
+                      ? 'bg-orange-500/15 border-orange-500 text-orange-200'
+                      : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25'
                   }`}
                 >
-                  <span className="text-base">👩</span>
                   <span>Mwanamke</span>
                 </button>
               </div>
             </div>
-            <div className="relative">
-              <Lock className="absolute left-3 top-3.5 w-5 h-5 text-neutral-400" />
-              <Input type="password" required placeholder="Password" className="pl-10 h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.password} onChange={e => setFormData({...formData, password: e.target.value})} />
-            </div>
-            <div 
+
+            {!user && (
+              <div className="relative">
+                <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <Input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  placeholder="Nenosiri"
+                  className={`pl-10 pr-12 ${darkInputClass}`}
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Ficha nenosiri' : 'Onyesha nenosiri'}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            )}
+
+            <div
               onClick={() => document.getElementById('profilePhoto-input')?.click()}
-              className={`border-2 border-dashed rounded-2xl p-4 text-center hover:border-orange-300 transition-all cursor-pointer group relative overflow-hidden ${formData.photoURL ? 'border-orange-500/50 bg-orange-50/10' : 'border-neutral-200'}`}
+              className={`border-2 border-dashed rounded-2xl p-4 text-center transition-all cursor-pointer group ${
+                formData.photoURL
+                  ? 'border-emerald-500/40 bg-emerald-500/10'
+                  : 'border-white/15 bg-[#16171d] hover:border-orange-500/50'
+              }`}
             >
-              <input 
-                id="profilePhoto-input" 
-                type="file" 
-                accept="image/*" 
-                className="hidden" 
-                onChange={e => e.target.files?.[0] && handleFileUpload('profilePhoto', e.target.files[0])} 
+              <input
+                id="profilePhoto-input"
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => e.target.files?.[0] && handleFileUpload('profilePhoto', e.target.files[0])}
               />
               {isUploading.profilePhoto ? (
                 <div className="py-2">
-                  <Loader2 className="w-8 h-8 animate-spin mx-auto mb-2 text-orange-500" />
-                  <p className="text-[11px] font-bold text-orange-500 animate-pulse uppercase tracking-wider">Inapakia picha...</p>
+                  <Loader2 className="w-7 h-7 animate-spin mx-auto mb-2 text-orange-400" />
+                  <p className="text-xs font-semibold text-orange-300">Inapakia picha...</p>
                 </div>
               ) : formData.photoURL ? (
                 <div>
-                  <img src={formData.photoURL} alt="Profile selfie" className="w-16 h-16 rounded-full object-cover mx-auto mb-2 border border-orange-500/20" />
-                  <p className="text-[11px] font-black text-emerald-500 uppercase tracking-widest">Selfie Imepakiwa! ✓</p>
-                  <p className="text-[9px] text-neutral-400 font-bold mt-0.5">Bofya kubadilisha</p>
+                  <img
+                    src={formData.photoURL}
+                    alt="Profile selfie"
+                    className="w-16 h-16 rounded-full object-cover mx-auto mb-2 border-2 border-emerald-400"
+                  />
+                  <p className="text-xs font-bold text-emerald-400">Selfie Imepakiwa</p>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">Bofya kubadilisha</p>
                 </div>
               ) : (
                 <>
-                  <Upload className="w-8 h-8 text-neutral-400 mx-auto mb-2 group-hover:text-orange-600" />
-                  <p className="text-xs font-bold text-neutral-600">Upload Profile Photo (Selfie)</p>
+                  <Upload className="w-7 h-7 text-zinc-400 mx-auto mb-2 group-hover:text-orange-400" />
+                  <p className="text-xs font-semibold text-zinc-300">Pakia Picha ya Selfie</p>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">Picha ya uso iliyo wazi</p>
                 </>
               )}
             </div>
           </motion.div>
         );
+
       case 2:
         return (
-          <motion.div key="step2" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <h4 className="text-sm font-black uppercase text-neutral-400 tracking-widest ml-4">Vehicle Info / Taarifa za Gari</h4>
-            <div className="grid grid-cols-1 gap-4">
-              <Select onValueChange={(val: string | null) => val && setFormData({...formData, vehicleType: val})}>
-                <SelectTrigger className="h-12 bg-neutral-50/50 rounded-xl border-none">
-                  <SelectValue placeholder="Aina ya Gari (Vehicle Type)" />
+          <motion.div
+            key="step2"
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="space-y-4"
+          >
+            <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              2. Taarifa za Chombo cha Usafiri
+            </h4>
+            <div className="grid grid-cols-1 gap-3.5">
+              <Select
+                value={formData.vehicleType}
+                onValueChange={(val: string | null) =>
+                  val && setFormData({ ...formData, vehicleType: val })
+                }
+              >
+                <SelectTrigger className={darkInputClass}>
+                  <SelectValue placeholder="Chagua Aina ya Chombo" />
                 </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="bike">Pikipiki (Pikipiki / Boda)</SelectItem>
-                  <SelectItem value="bajaj">Bajaji (Bajaji)</SelectItem>
-                  <SelectItem value="mini">Gari (Gari / Taxi)</SelectItem>
-                  {config?.vehicles && Object.entries(config.vehicles).map(([id, v]: [string, any]) => {
-                    if (id === 'bike' || id === 'bajaj' || id === 'mini') return null;
-                    if (v.enabled === false) return null;
-                    return (
-                      <SelectItem key={id} value={id}>
-                        {v.name} {v.image ? `(${v.image})` : ''}
-                      </SelectItem>
-                    );
-                  })}
+                <SelectContent className="bg-[#1b1c24] border-white/10 text-white">
+                  <SelectItem value="bike">Pikipiki (Boda)</SelectItem>
+                  <SelectItem value="bajaj">Bajaji</SelectItem>
+                  <SelectItem value="mini">Gari / Taxi</SelectItem>
+                  {config?.vehicles &&
+                    Object.entries(config.vehicles).map(([id, v]: [string, any]) => {
+                      if (id === 'bike' || id === 'bajaj' || id === 'mini') return null;
+                      if (v.enabled === false) return null;
+                      return (
+                        <SelectItem key={id} value={id}>
+                          {v.name} {v.image ? `(${v.image})` : ''}
+                        </SelectItem>
+                      );
+                    })}
                   {driverType === 'delivery' && <SelectItem value="baskeli">Baskeli</SelectItem>}
                 </SelectContent>
               </Select>
-              
-              <div className="grid grid-cols-2 gap-4">
-                <Input placeholder="Brand (e.g. Toyota)" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.vehicleBrand} onChange={e => setFormData({...formData, vehicleBrand: e.target.value})} />
-                <Input placeholder="Model (e.g. IST)" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.vehicleModel} onChange={e => setFormData({...formData, vehicleModel: e.target.value})} />
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4">
-                <Input placeholder="Color / Rangi" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.vehicleColor} onChange={e => setFormData({...formData, vehicleColor: e.target.value})} />
-                <Input placeholder="Plate Number" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.licensePlate} onChange={e => setFormData({...formData, licensePlate: e.target.value})} />
+
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  placeholder="Aina / Brand (mf. Toyota)"
+                  className={darkInputClass}
+                  value={formData.vehicleBrand}
+                  onChange={(e) => setFormData({ ...formData, vehicleBrand: e.target.value })}
+                />
+                <Input
+                  placeholder="Model (mf. IST)"
+                  className={darkInputClass}
+                  value={formData.vehicleModel}
+                  onChange={(e) => setFormData({ ...formData, vehicleModel: e.target.value })}
+                />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <Input type="number" placeholder="Year (Optional)" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.vehicleYear} onChange={e => setFormData({...formData, vehicleYear: e.target.value})} />
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  placeholder="Rangi"
+                  className={darkInputClass}
+                  value={formData.vehicleColor}
+                  onChange={(e) => setFormData({ ...formData, vehicleColor: e.target.value })}
+                />
+                <Input
+                  placeholder="Namba ya Usajili (Plate)"
+                  className={darkInputClass}
+                  value={formData.licensePlate}
+                  onChange={(e) => setFormData({ ...formData, licensePlate: e.target.value })}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  type="number"
+                  placeholder="Mwaka (Hiari)"
+                  className={darkInputClass}
+                  value={formData.vehicleYear}
+                  onChange={(e) => setFormData({ ...formData, vehicleYear: e.target.value })}
+                />
                 {driverType === 'delivery' && (
-                  <Select onValueChange={(val: string | null) => val && setFormData({...formData, carryingCapacity: val})}>
-                    <SelectTrigger className="h-12 bg-neutral-50/50 rounded-xl border-none">
-                      <SelectValue placeholder="Capacity" />
+                  <Select
+                    value={formData.carryingCapacity}
+                    onValueChange={(val: string | null) =>
+                      val && setFormData({ ...formData, carryingCapacity: val })
+                    }
+                  >
+                    <SelectTrigger className={darkInputClass}>
+                      <SelectValue placeholder="Uwezo wa Mzigo" />
                     </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="small">Small (Food/Docs)</SelectItem>
-                      <SelectItem value="medium">Medium (Boxes)</SelectItem>
-                      <SelectItem value="large">Large (Mizigo)</SelectItem>
+                    <SelectContent className="bg-[#1b1c24] border-white/10 text-white">
+                      <SelectItem value="small">Ndogo (Chakula / Nyaraka)</SelectItem>
+                      <SelectItem value="medium">Kati (Maboksi)</SelectItem>
+                      <SelectItem value="large">Kubwa (Mizigo)</SelectItem>
                     </SelectContent>
                   </Select>
                 )}
@@ -380,135 +529,186 @@ export default function RegisterDriver() {
             </div>
           </motion.div>
         );
+
       case 3:
         return (
-          <motion.div key="step3" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <h4 className="text-sm font-black uppercase text-neutral-400 tracking-widest ml-4">Verification / Uthibitisho</h4>
+          <motion.div
+            key="step3"
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="space-y-4"
+          >
+            <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              3. Nyaraka &amp; Uthibitisho
+            </h4>
             <div className="space-y-3">
               <div className="relative">
-                <CreditCard className="absolute left-3 top-3.5 w-5 h-5 text-neutral-400" />
-                <Input placeholder="Driving License Number" className="pl-10 h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.licenseNumber} onChange={e => setFormData({...formData, licenseNumber: e.target.value})} />
+                <CreditCard className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <Input
+                  placeholder="Namba ya Leseni ya Udereva"
+                  className={`pl-10 ${darkInputClass}`}
+                  value={formData.licenseNumber}
+                  onChange={(e) => setFormData({ ...formData, licenseNumber: e.target.value })}
+                />
               </div>
               <div className="relative">
-                <Calendar className="absolute left-3 top-3.5 w-5 h-5 text-neutral-400" />
-                <Input placeholder="License Expiry Date" className="pl-10 h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.licenseExpiry} onChange={e => setFormData({...formData, licenseExpiry: e.target.value})} />
+                <Calendar className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <Input
+                  placeholder="Tarehe ya Mwisho wa Leseni"
+                  className={`pl-10 ${darkInputClass}`}
+                  value={formData.licenseExpiry}
+                  onChange={(e) => setFormData({ ...formData, licenseExpiry: e.target.value })}
+                />
               </div>
-              
+
               {driverType === 'taxi' && (
-                <>
-                  <Input placeholder="LATRA Number" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.latraNumber} onChange={e => setFormData({...formData, latraNumber: e.target.value})} />
-                  <Input placeholder="LATRA Expiry Date" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.latraExpiry} onChange={e => setFormData({...formData, latraExpiry: e.target.value})} />
-                </>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input
+                    placeholder="Namba ya LATRA"
+                    className={darkInputClass}
+                    value={formData.latraNumber}
+                    onChange={(e) => setFormData({ ...formData, latraNumber: e.target.value })}
+                  />
+                  <Input
+                    placeholder="Mwisho wa LATRA"
+                    className={darkInputClass}
+                    value={formData.latraExpiry}
+                    onChange={(e) => setFormData({ ...formData, latraExpiry: e.target.value })}
+                  />
+                </div>
               )}
 
-              <Input placeholder="NIDA Number" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.nidaNumber} onChange={e => setFormData({...formData, nidaNumber: e.target.value})} />
-              
-              <div className="grid grid-cols-2 gap-3">
-                {/* License Front */}
-                <div 
+              <Input
+                placeholder="Namba ya NIDA"
+                className={darkInputClass}
+                value={formData.nidaNumber}
+                onChange={(e) => setFormData({ ...formData, nidaNumber: e.target.value })}
+              />
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div
                   onClick={() => document.getElementById('licenseFront-input')?.click()}
-                  className={`border border-dashed rounded-xl p-3 text-center text-[10px] font-bold hover:border-orange-500 cursor-pointer transition-all group relative overflow-hidden flex flex-col justify-center items-center h-24 ${formData.licenseFrontUrl ? 'border-orange-500/50 bg-orange-50/10' : 'border-neutral-300'}`}
+                  className={`border border-dashed rounded-2xl p-3 text-center text-xs font-semibold cursor-pointer transition-all flex flex-col justify-center items-center h-24 ${
+                    formData.licenseFrontUrl
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : 'border-white/15 bg-[#16171d] text-zinc-300 hover:border-orange-500/50'
+                  }`}
                 >
-                  <input 
-                    id="licenseFront-input" 
-                    type="file" 
-                    accept="image/*" 
-                    className="hidden" 
-                    onChange={e => e.target.files?.[0] && handleFileUpload('licenseFront', e.target.files[0])} 
+                  <input
+                    id="licenseFront-input"
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) =>
+                      e.target.files?.[0] && handleFileUpload('licenseFront', e.target.files[0])
+                    }
                   />
                   {isUploading.licenseFront ? (
-                    <Loader2 className="w-5 h-5 animate-spin text-orange-500" />
+                    <Loader2 className="w-5 h-5 animate-spin text-orange-400" />
                   ) : formData.licenseFrontUrl ? (
                     <>
-                      <CheckCircle2 className="w-5 h-5 text-emerald-500 mb-1" />
-                      <span className="text-emerald-500 uppercase font-black tracking-wider text-[9px]">License Front ✓</span>
+                      <CheckCircle2 className="w-5 h-5 text-emerald-400 mb-1" />
+                      <span>Leseni Mbele ✓</span>
                     </>
                   ) : (
                     <>
-                      <Upload className="w-4 h-4 mx-auto mb-1 text-neutral-400 group-hover:text-orange-600" />
-                      License Front
+                      <Upload className="w-4 h-4 mb-1.5 text-zinc-400" />
+                      <span>Leseni Mbele</span>
                     </>
                   )}
                 </div>
 
-                {/* License Back */}
-                <div 
+                <div
                   onClick={() => document.getElementById('licenseBack-input')?.click()}
-                  className={`border border-dashed rounded-xl p-3 text-center text-[10px] font-bold hover:border-orange-500 cursor-pointer transition-all group relative overflow-hidden flex flex-col justify-center items-center h-24 ${formData.licenseBackUrl ? 'border-orange-500/50 bg-orange-50/10' : 'border-neutral-300'}`}
+                  className={`border border-dashed rounded-2xl p-3 text-center text-xs font-semibold cursor-pointer transition-all flex flex-col justify-center items-center h-24 ${
+                    formData.licenseBackUrl
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : 'border-white/15 bg-[#16171d] text-zinc-300 hover:border-orange-500/50'
+                  }`}
                 >
-                  <input 
-                    id="licenseBack-input" 
-                    type="file" 
-                    accept="image/*" 
-                    className="hidden" 
-                    onChange={e => e.target.files?.[0] && handleFileUpload('licenseBack', e.target.files[0])} 
+                  <input
+                    id="licenseBack-input"
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) =>
+                      e.target.files?.[0] && handleFileUpload('licenseBack', e.target.files[0])
+                    }
                   />
                   {isUploading.licenseBack ? (
-                    <Loader2 className="w-5 h-5 animate-spin text-orange-500" />
+                    <Loader2 className="w-5 h-5 animate-spin text-orange-400" />
                   ) : formData.licenseBackUrl ? (
                     <>
-                      <CheckCircle2 className="w-5 h-5 text-emerald-500 mb-1" />
-                      <span className="text-emerald-500 uppercase font-black tracking-wider text-[9px]">License Back ✓</span>
+                      <CheckCircle2 className="w-5 h-5 text-emerald-400 mb-1" />
+                      <span>Leseni Nyuma ✓</span>
                     </>
                   ) : (
                     <>
-                      <Upload className="w-4 h-4 mx-auto mb-1 text-neutral-400 group-hover:text-orange-600" />
-                      License Back
+                      <Upload className="w-4 h-4 mb-1.5 text-zinc-400" />
+                      <span>Leseni Nyuma</span>
                     </>
                   )}
                 </div>
 
-                {/* NIDA Card */}
-                <div 
+                <div
                   onClick={() => document.getElementById('nida-input')?.click()}
-                  className={`border border-dashed rounded-xl p-3 text-center text-[10px] font-bold hover:border-orange-500 cursor-pointer transition-all group relative overflow-hidden flex flex-col justify-center items-center h-24 ${formData.nidaUrl ? 'border-orange-500/50 bg-orange-50/10' : 'border-neutral-300'}`}
+                  className={`border border-dashed rounded-2xl p-3 text-center text-xs font-semibold cursor-pointer transition-all flex flex-col justify-center items-center h-24 ${
+                    formData.nidaUrl
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                      : 'border-white/15 bg-[#16171d] text-zinc-300 hover:border-orange-500/50'
+                  }`}
                 >
-                  <input 
-                    id="nida-input" 
-                    type="file" 
-                    accept="image/*" 
-                    className="hidden" 
-                    onChange={e => e.target.files?.[0] && handleFileUpload('nida', e.target.files[0])} 
+                  <input
+                    id="nida-input"
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => e.target.files?.[0] && handleFileUpload('nida', e.target.files[0])}
                   />
                   {isUploading.nida ? (
-                    <Loader2 className="w-5 h-5 animate-spin text-orange-500" />
+                    <Loader2 className="w-5 h-5 animate-spin text-orange-400" />
                   ) : formData.nidaUrl ? (
                     <>
-                      <CheckCircle2 className="w-5 h-5 text-emerald-500 mb-1" />
-                      <span className="text-emerald-500 uppercase font-black tracking-wider text-[9px]">NIDA / ID Card ✓</span>
+                      <CheckCircle2 className="w-5 h-5 text-emerald-400 mb-1" />
+                      <span>NIDA / Kitambulisho ✓</span>
                     </>
                   ) : (
                     <>
-                      <Upload className="w-4 h-4 mx-auto mb-1 text-neutral-400 group-hover:text-orange-600" />
-                      NIDA / ID Card
+                      <Upload className="w-4 h-4 mb-1.5 text-zinc-400" />
+                      <span>Pakia NIDA</span>
                     </>
                   )}
                 </div>
 
-                {/* LATRA Card */}
                 {driverType === 'taxi' && (
-                  <div 
+                  <div
                     onClick={() => document.getElementById('latra-input')?.click()}
-                    className={`border border-dashed rounded-xl p-3 text-center text-[10px] font-bold hover:border-orange-500 cursor-pointer transition-all group relative overflow-hidden flex flex-col justify-center items-center h-24 ${formData.latraUrl ? 'border-orange-500/50 bg-orange-50/10' : 'border-neutral-300'}`}
+                    className={`border border-dashed rounded-2xl p-3 text-center text-xs font-semibold cursor-pointer transition-all flex flex-col justify-center items-center h-24 ${
+                      formData.latraUrl
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                        : 'border-white/15 bg-[#16171d] text-zinc-300 hover:border-orange-500/50'
+                    }`}
                   >
-                    <input 
-                      id="latra-input" 
-                      type="file" 
-                      accept="image/*" 
-                      className="hidden" 
-                      onChange={e => e.target.files?.[0] && handleFileUpload('latra', e.target.files[0])} 
+                    <input
+                      id="latra-input"
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) =>
+                        e.target.files?.[0] && handleFileUpload('latra', e.target.files[0])
+                      }
                     />
                     {isUploading.latra ? (
-                      <Loader2 className="w-5 h-5 animate-spin text-orange-500" />
+                      <Loader2 className="w-5 h-5 animate-spin text-orange-400" />
                     ) : formData.latraUrl ? (
                       <>
-                        <CheckCircle2 className="w-5 h-5 text-emerald-500 mb-1" />
-                        <span className="text-emerald-500 uppercase font-black tracking-wider text-[9px]">LATRA ✓</span>
+                        <CheckCircle2 className="w-5 h-5 text-emerald-400 mb-1" />
+                        <span>LATRA ✓</span>
                       </>
                     ) : (
                       <>
-                        <Upload className="w-4 h-4 mx-auto mb-1 text-neutral-400 group-hover:text-orange-600" />
-                        Upload LATRA
+                        <Upload className="w-4 h-4 mb-1.5 text-zinc-400" />
+                        <span>Pakia LATRA</span>
                       </>
                     )}
                   </div>
@@ -517,70 +717,143 @@ export default function RegisterDriver() {
             </div>
           </motion.div>
         );
+
       case 4:
         return (
-          <motion.div key="step4" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-4 pb-4">
-            <h4 className="text-sm font-black uppercase text-neutral-400 tracking-widest ml-4">Payment & Operations</h4>
-            
+          <motion.div
+            key="step4"
+            initial={{ opacity: 0, x: 16 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="space-y-4"
+          >
+            <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              4. Malipo &amp; Eneo la Kazi
+            </h4>
+
             <div className="space-y-3">
-              <Input placeholder="City / Mkoa" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.city} onChange={e => setFormData({...formData, city: e.target.value})} />
-              <Input placeholder="Preferred Area / Eneo unalopenda kufanya kazi" className="h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.preferredWorkArea} onChange={e => setFormData({...formData, preferredWorkArea: e.target.value})} />
-              
-              <Select onValueChange={(val: string | null) => val && setFormData({...formData, availability: val})}>
-                <SelectTrigger className="h-12 bg-neutral-50/50 rounded-xl border-none">
-                  <SelectValue placeholder="Availability" />
+              <Input
+                placeholder="Mkoa / Mji"
+                className={darkInputClass}
+                value={formData.city}
+                onChange={(e) => setFormData({ ...formData, city: e.target.value })}
+              />
+              <Input
+                placeholder="Eneo unalopenda kufanya kazi"
+                className={darkInputClass}
+                value={formData.preferredWorkArea}
+                onChange={(e) => setFormData({ ...formData, preferredWorkArea: e.target.value })}
+              />
+
+              <Select
+                value={formData.availability}
+                onValueChange={(val: string | null) =>
+                  val && setFormData({ ...formData, availability: val })
+                }
+              >
+                <SelectTrigger className={darkInputClass}>
+                  <SelectValue placeholder="Upatikanaji" />
                 </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="full-time">Full-time</SelectItem>
-                  <SelectItem value="part-time">Part-time</SelectItem>
+                <SelectContent className="bg-[#1b1c24] border-white/10 text-white">
+                  <SelectItem value="full-time">Muda Wote (Full-time)</SelectItem>
+                  <SelectItem value="part-time">Muda wa Ziada (Part-time)</SelectItem>
                 </SelectContent>
               </Select>
 
-              <div className="h-px bg-neutral-100 my-4" />
-              
               <div className="relative">
-                <Wallet className="absolute left-3 top-3.5 w-5 h-5 text-neutral-400" />
-                <Input placeholder="Mobile Money Number (payout)" className="pl-10 h-12 bg-neutral-50/50 rounded-xl border-none" value={formData.mobileMoneyNumber} onChange={e => setFormData({...formData, mobileMoneyNumber: e.target.value})} />
+                <Wallet className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <Input
+                  placeholder="Namba ya Kupokea Malipo (Mobile Money)"
+                  className={`pl-10 ${darkInputClass}`}
+                  value={formData.mobileMoneyNumber}
+                  onChange={(e) => setFormData({ ...formData, mobileMoneyNumber: e.target.value })}
+                />
               </div>
 
-              <div className="flex items-center space-x-2 mt-6 p-5 bg-orange-600/10 rounded-2xl border border-orange-600/20">
-                <input 
-                  type="checkbox" 
-                  id="terms" 
-                  className="w-6 h-6 rounded-lg border-orange-200 text-orange-600 focus:ring-orange-500 cursor-pointer"
+              <label
+                htmlFor="terms"
+                className="flex items-start gap-3 p-4 bg-orange-500/10 rounded-2xl border border-orange-500/25 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  id="terms"
+                  className="w-5 h-5 mt-0.5 rounded border-white/20 bg-[#16171d] accent-[#ff5a00] cursor-pointer shrink-0"
                   checked={formData.commissionAccepted}
-                  onChange={e => setFormData({...formData, commissionAccepted: e.target.checked})}
+                  onChange={(e) =>
+                    setFormData({ ...formData, commissionAccepted: e.target.checked })
+                  }
                 />
-                <label htmlFor="terms" className="text-xs font-black text-neutral-700 leading-tight cursor-pointer uppercase italic tracking-tighter">
-                  Nakubali kulipa kamisheni na kufuata masharti ya Papo Hapo
-                </label>
-              </div>
+                <span className="text-xs font-medium text-zinc-200 leading-relaxed">
+                  Nakubali kulipa kamisheni na kufuata masharti ya madereva wa Papo Hapo.
+                </span>
+              </label>
             </div>
           </motion.div>
         );
+
       default:
         return null;
     }
   };
 
-  const isFinalStep = step === 4;
-
   return (
-    <AuthLayout 
-      title={step === 0 ? "Be Your Own Boss" : (driverType === 'taxi' ? "Taxi Driver Signup" : "Delivery Partner Signup")}
-      subtitle={step === 0 ? "Jiunge na familia ya Papo Hapo" : "Hatua ya mwisho kuelekea uhuru"}
+    <AuthLayout
+      wide
+      accent="orange"
+      title={
+        step === 0
+          ? 'Kuwa Dereva wa Papo Hapo'
+          : driverType === 'taxi'
+          ? 'Usajili wa Dereva Taxi'
+          : 'Usajili wa Delivery'
+      }
+      subtitle={
+        step === 0
+          ? 'Fanya kazi kwa uhuru wako na upate kipato cha uhakika kila siku.'
+          : `Hatua ya ${step} kati ya 4 kukamilisha usajili wako.`
+      }
+      topLink={{ to: '/login', label: 'Ingia' }}
+      highlights={[
+        {
+          icon: <Car className="w-4 h-4 text-orange-400" />,
+          title: 'Maombi ya Karibu Nawe',
+          desc: 'Pokea safari na oda za vifurushi kutoka kwa wateja walio karibu.',
+          iconBg: 'bg-orange-500/15 border-orange-500/25',
+        },
+        {
+          icon: <Wallet className="w-4 h-4 text-amber-400" />,
+          title: 'Malipo ya Haraka',
+          desc: 'Mapato yako yanahesabiwa wazi na kutumwa kwenye namba yako.',
+          iconBg: 'bg-amber-500/15 border-amber-500/25',
+        },
+        {
+          icon: <ShieldCheck className="w-4 h-4 text-emerald-400" />,
+          title: 'Uthibitisho wa Usalama',
+          desc: 'Nyaraka zako zinahakikiwa ili kujenga imani kwa abiria wote.',
+          iconBg: 'bg-emerald-500/15 border-emerald-500/25',
+        },
+      ]}
     >
-      <div className="mb-8">
+      <div>
         {step > 0 && (
-          <div className="flex items-center justify-between mb-10 overflow-x-auto no-scrollbar py-2">
+          <div className="flex items-center justify-between mb-6 gap-2">
             {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="flex items-center flex-1 min-w-[50px]">
-                <div className={`w-12 h-12 rounded-2xl flex items-center justify-center text-sm font-black transition-all transform ${
-                  step >= i ? 'bg-orange-600 text-white shadow-2xl shadow-orange-600/40 -rotate-3 scale-110' : 'bg-neutral-100 text-neutral-400'
-                }`}>
+              <div key={i} className="flex items-center flex-1 last:flex-none">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold transition-all shrink-0 ${
+                    step >= i
+                      ? 'bg-[#ff5a00] text-white shadow-md shadow-orange-600/30'
+                      : 'bg-[#16171d] border border-white/10 text-zinc-500'
+                  }`}
+                >
                   {i}
                 </div>
-                {i < 4 && <div className={`flex-1 h-1.5 mx-2 rounded-full ${step > i ? 'bg-orange-600 shadow-sm' : 'bg-neutral-100'}`} />}
+                {i < 4 && (
+                  <div
+                    className={`flex-1 h-1 mx-2 rounded-full ${
+                      step > i ? 'bg-[#ff5a00]' : 'bg-white/10'
+                    }`}
+                  />
+                )}
               </div>
             ))}
           </div>
@@ -592,31 +865,38 @@ export default function RegisterDriver() {
           </AnimatePresence>
 
           {step > 0 && (
-            <div className="flex gap-4 mt-8">
-              <Button 
-                type="button" 
-                variant="outline" 
-                onClick={() => setStep(prev => prev - 1)}
-                className="flex-1 h-14 rounded-2xl border-neutral-200 font-bold"
+            <div className="flex gap-3 pt-4">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setStep((prev) => prev - 1)}
+                className="flex-1 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-zinc-200 hover:bg-[#1e2029] hover:text-white font-semibold cursor-pointer"
               >
-                <ChevronLeft className="w-5 h-5 mr-2" /> Back
+                <ChevronLeft className="w-4 h-4 mr-1.5" />
+                <span>Rudi</span>
               </Button>
-              <Button 
-                type="submit" 
+              <Button
+                type="submit"
                 disabled={loading}
-                className="flex-[2] h-14 bg-neutral-900 hover:bg-neutral-800 rounded-2xl text-lg font-black italic uppercase tracking-tighter"
+                className="flex-[2] h-12 bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white rounded-2xl text-sm font-bold shadow-lg shadow-orange-600/25 cursor-pointer"
               >
-                {loading ? <Loader2 className="w-6 h-6 animate-spin" /> : 
-                ((driverType === 'taxi' && step === 4) || (driverType === 'delivery' && step === 4) ? "Kamilisha" : "Next Step")}
+                {loading ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (driverType === 'taxi' && step === 4) ||
+                  (driverType === 'delivery' && step === 4) ? (
+                  'Kamilisha Usajili'
+                ) : (
+                  'Endelea'
+                )}
               </Button>
             </div>
           )}
         </form>
 
-        <p className="text-center text-sm text-neutral-600 mt-8">
-          Already have an account?{' '}
-          <Link to="/login" className="text-orange-600 font-black hover:underline uppercase tracking-tighter italic">
-            Sign in / Ingia
+        <p className="text-center text-xs text-zinc-400 mt-6 pt-4 border-t border-white/[0.08]">
+          Tayari una akaunti?{' '}
+          <Link to="/login" className="text-orange-400 font-semibold hover:underline">
+            Ingia hapa
           </Link>
         </p>
       </div>

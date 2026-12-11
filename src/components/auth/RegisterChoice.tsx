@@ -1,10 +1,18 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import AuthLayout from './AuthLayout';
-import { ShoppingBag, Truck, Store, ArrowRight, Banknote, ScanFace } from 'lucide-react';
+import {
+  ShoppingBag,
+  Truck,
+  Store,
+  ChevronRight,
+  Banknote,
+  ScanFace,
+  Users,
+  ShieldCheck,
+} from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { useAuth } from '../../AuthContext';
-import { useEffect } from 'react';
 
 export default function RegisterChoice() {
   const { user, loading } = useAuth();
@@ -18,78 +26,102 @@ export default function RegisterChoice() {
 
   const options = [
     {
-      title: "I'm a Customer",
-      subtitle: "Mimi ni Mteja (PapoPay Mkoba & Huduma)",
+      title: 'Akaunti ya Mteja',
+      subtitle: 'PapoPay Mkoba, usafiri, bili na manunuzi',
       icon: ShoppingBag,
-      color: "bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400",
-      path: "/register/customer"
+      accent: 'bg-orange-500/15 border-orange-500/30 text-orange-400',
+      featured: true,
+      path: '/register/customer',
     },
     {
-      title: "Wakala wa PapoPay",
-      subtitle: "Kituo cha Kuweka & Kutoa Pesa kwa Uso (Cash-In / Cash-Out)",
+      title: 'Wakala wa PapoPay',
+      subtitle: 'Kituo cha kuweka na kutoa pesa kwa uso',
       icon: Banknote,
-      color: "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400",
-      path: "/register/wakala"
+      accent: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400',
+      path: '/register/wakala',
     },
     {
-      title: "Merchant POS (Maduka & Hoteli)",
-      subtitle: "Duka, Mgahawa, Hotel & Kaunta ya Malipo ya Uso",
+      title: 'Merchant POS',
+      subtitle: 'Duka, mgahawa, hoteli na kaunta ya malipo',
       icon: ScanFace,
-      color: "bg-cyan-50 text-cyan-600 dark:bg-cyan-950/40 dark:text-cyan-400",
-      path: "/register/merchant"
+      accent: 'bg-cyan-500/15 border-cyan-500/30 text-cyan-400',
+      path: '/register/merchant',
     },
     {
-      title: "I'm a Driver",
-      subtitle: "Mimi ni Dereva (Taxi & Safari)",
+      title: 'Dereva / Msafirishaji',
+      subtitle: 'Taxi, bodaboda, bajaji na usafirishaji mizigo',
       icon: Truck,
-      color: "bg-green-50 text-green-600 dark:bg-green-950/40 dark:text-green-400",
-      path: "/register/driver"
+      accent: 'bg-amber-500/15 border-amber-500/30 text-amber-400',
+      path: '/register/driver',
     },
     {
-      title: "I'm a Vendor",
-      subtitle: "Mimi ni Muuzaji wa Bidhaa / Duka Mtandaoni",
+      title: 'Muuzaji / Biashara',
+      subtitle: 'Uza bidhaa, chakula au huduma mtandaoni',
       icon: Store,
-      color: "bg-orange-50 text-orange-600 dark:bg-orange-950/40 dark:text-orange-400",
-      path: "/register/vendor"
-    }
+      accent: 'bg-violet-500/15 border-violet-500/30 text-violet-400',
+      path: '/register/vendor',
+    },
   ];
 
   return (
-    <AuthLayout 
-      title="Join Us!" 
-      subtitle="How would you like to register? / Ungependa kujisajili kama nani?"
+    <AuthLayout
+      accent="orange"
+      title="Jiunge na Papo Hapo"
+      subtitle="Chagua aina ya akaunti unayotaka kufungua ili uanze kutumia huduma zetu."
+      topLink={{ to: '/login', label: 'Ingia' }}
+      highlights={[
+        {
+          icon: <Users className="w-4 h-4 text-orange-400" />,
+          title: 'Akaunti kwa Kila Hitaji',
+          desc: 'Chagua mteja, wakala, dereva, merchant POS au muuzaji.',
+          iconBg: 'bg-orange-500/15 border-orange-500/25',
+        },
+        {
+          icon: <ShieldCheck className="w-4 h-4 text-emerald-400" />,
+          title: 'Usajili wa Haraka',
+          desc: 'Kamilisha taarifa zako chini ya dakika moja na uanze mara moja.',
+          iconBg: 'bg-emerald-500/15 border-emerald-500/25',
+        },
+      ]}
     >
-      <div className="space-y-4">
+      <div className="space-y-3">
         {options.map((opt, i) => (
           <motion.div
             key={opt.path}
-            initial={{ opacity: 0, x: -20 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: i * 0.1 }}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: i * 0.04 }}
           >
-            <Link 
+            <Link
               to={opt.path}
-              className="flex items-center p-6 rounded-[2rem] border-2 border-neutral-100 dark:border-neutral-800 hover:border-orange-500 hover:bg-orange-50/10 transition-all group relative overflow-hidden"
+              className={`flex items-center gap-3.5 p-3.5 sm:p-4 rounded-2xl border transition-all group ${
+                opt.featured
+                  ? 'bg-[#ff5a00]/10 border-[#ff5a00]/35 hover:bg-[#ff5a00]/18 hover:border-[#ff5a00]/55'
+                  : 'bg-[#1a1b21] border-white/[0.08] hover:border-white/20 hover:bg-[#1f2129]'
+              }`}
             >
-              <div className="absolute top-[-20%] right-[-10%] w-32 h-32 bg-orange-500/5 blur-3xl rounded-full" />
-              <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mr-5 shadow-xl transition-transform group-hover:scale-110 ${opt.color}`}>
-                <opt.icon className="w-10 h-10" />
+              <div
+                className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${opt.accent}`}
+              >
+                <opt.icon className="w-5 h-5" />
               </div>
-              <div className="flex-1">
-                <h3 className="font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter text-xl">{opt.title}</h3>
-                <p className="text-sm text-neutral-500 font-medium leading-none mt-1">{opt.subtitle}</p>
+              <div className="flex-1 min-w-0">
+                <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                  {opt.title}
+                </h3>
+                <p className="text-xs text-zinc-400 truncate mt-0.5">{opt.subtitle}</p>
               </div>
-              <div className="w-10 h-10 rounded-full border border-neutral-100 dark:border-neutral-800 flex items-center justify-center group-hover:bg-orange-600 group-hover:text-white transition-all">
-                <ArrowRight className="w-5 h-5" />
+              <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.06] flex items-center justify-center text-zinc-400 group-hover:text-white group-hover:bg-white/[0.08] transition-all shrink-0">
+                <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
               </div>
             </Link>
           </motion.div>
         ))}
 
-        <p className="text-center text-sm text-neutral-600 mt-6">
-          Already have an account?{' '}
-          <Link to="/login" className="text-orange-600 font-bold hover:underline">
-            Sign in / Ingia
+        <p className="text-center text-xs text-zinc-400 pt-3 border-t border-white/[0.08]">
+          Tayari una akaunti?{' '}
+          <Link to="/login" className="text-orange-400 font-semibold hover:underline">
+            Ingia hapa
           </Link>
         </p>
       </div>

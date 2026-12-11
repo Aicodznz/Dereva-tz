@@ -1,48 +1,180 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, Wallet, Zap } from 'lucide-react';
 import { Link } from 'react-router-dom';
+
+export interface AuthHighlight {
+  icon: React.ReactNode;
+  title: string;
+  desc: string;
+  iconBg?: string;
+}
 
 interface AuthLayoutProps {
   children: React.ReactNode;
   title: string;
   subtitle?: string;
+  accent?: 'orange' | 'emerald' | 'cyan';
+  wide?: boolean;
+  highlights?: AuthHighlight[];
+  topLink?: {
+    to: string;
+    label: string;
+  };
 }
 
-export default function AuthLayout({ children, title, subtitle }: AuthLayoutProps) {
-  return (
-    <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950 flex flex-col items-center justify-center p-4 pt-safe pb-safe scroll-touch relative">
-      <Link 
-        to="/" 
-        className="absolute top-4 left-4 sm:top-8 sm:left-8 flex items-center gap-2 text-neutral-500 hover:text-orange-600 font-bold transition-colors group z-20"
-      >
-        <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center shadow-sm group-hover:shadow-md transition-all">
-          <ArrowLeft className="w-5 h-5" />
-        </div>
-        <span className="hidden sm:inline">Rudi Nyumbani</span>
-      </Link>
+const ACCENT_MAP = {
+  orange: {
+    glowTop: 'bg-[#ff5a00]/10',
+    glowBottom: 'bg-[#fde047]/6',
+    highlightText: 'text-orange-400',
+    cardBorder: 'border-white/[0.08]',
+  },
+  emerald: {
+    glowTop: 'bg-emerald-500/10',
+    glowBottom: 'bg-teal-400/6',
+    highlightText: 'text-emerald-400',
+    cardBorder: 'border-emerald-500/15',
+  },
+  cyan: {
+    glowTop: 'bg-cyan-500/10',
+    glowBottom: 'bg-blue-500/6',
+    highlightText: 'text-cyan-400',
+    cardBorder: 'border-cyan-500/15',
+  },
+} as const;
 
-      <motion.div 
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="w-full max-w-md"
-      >
-        <div className="flex flex-col items-center mb-8">
-          <div className="bg-white px-5 py-2.5 rounded-2xl shadow-lg border border-orange-100 mb-4 flex items-center justify-center">
-            <img
-              src="/brand/logo-full.png"
-              alt="Papo Hapo Super App"
-              className="h-12 sm:h-14 w-auto object-contain"
-            />
-          </div>
-          <h1 className="text-3xl font-bold text-neutral-900 dark:text-white text-center">{title}</h1>
-          {subtitle && <p className="text-neutral-500 dark:text-neutral-400 mt-2 text-center">{subtitle}</p>}
+const DEFAULT_HIGHLIGHTS: AuthHighlight[] = [
+  {
+    icon: <Wallet className="w-4 h-4 text-amber-400" />,
+    title: 'PapoPay Mkoba',
+    desc: 'Malipo ya papo hapo, kutuma pesa na huduma za Wakala.',
+    iconBg: 'bg-amber-500/15 border-amber-500/25',
+  },
+  {
+    icon: <Zap className="w-4 h-4 text-orange-400" />,
+    title: 'Usafiri & Soko',
+    desc: 'Agiza usafiri, chakula na bidhaa kutoka maduka ya karibu.',
+    iconBg: 'bg-orange-500/15 border-orange-500/25',
+  },
+  {
+    icon: <ShieldCheck className="w-4 h-4 text-emerald-400" />,
+    title: 'Usalama Imara',
+    desc: 'Akaunti yako inalindwa kwa PIN na uthibitisho wa kisasa.',
+    iconBg: 'bg-emerald-500/15 border-emerald-500/25',
+  },
+];
+
+export default function AuthLayout({
+  children,
+  title,
+  subtitle,
+  accent = 'orange',
+  wide = false,
+  highlights,
+  topLink,
+}: AuthLayoutProps) {
+  const palette = ACCENT_MAP[accent];
+  const featureItems = highlights && highlights.length > 0 ? highlights : DEFAULT_HIGHLIGHTS;
+
+  return (
+    <div className="min-h-screen bg-[#111216] text-white flex flex-col relative overflow-x-hidden pt-safe pb-safe scroll-touch selection:bg-[#ff5a00]/30 selection:text-white">
+      {/* Subtle Ambient Background Glow */}
+      <div className="pointer-events-none fixed inset-0 overflow-hidden">
+        <div
+          className={`absolute -top-32 -left-24 w-[420px] h-[420px] rounded-full blur-[120px] ${palette.glowTop}`}
+        />
+        <div
+          className={`absolute -bottom-32 -right-24 w-[380px] h-[380px] rounded-full blur-[130px] ${palette.glowBottom}`}
+        />
+      </div>
+
+      {/* Top Navigation Bar */}
+      <header className="relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-8 pt-4 sm:pt-6 pb-2 flex items-center justify-between gap-3">
+        <Link
+          to="/"
+          className="inline-flex items-center gap-2 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#1b1c22] hover:bg-[#23252d] border border-white/[0.08] text-zinc-300 hover:text-white text-sm font-semibold transition-colors"
+        >
+          <ArrowLeft className="w-4 h-4 shrink-0" />
+          <span>Rudi Nyumbani</span>
+        </Link>
+
+        {topLink && (
+          <Link
+            to={topLink.to}
+            className={`inline-flex items-center min-h-[44px] px-4 py-2 rounded-xl bg-[#1b1c22] hover:bg-[#23252d] border border-white/[0.08] text-sm font-semibold transition-colors ${palette.highlightText}`}
+          >
+            {topLink.label}
+          </Link>
+        )}
+      </header>
+
+      {/* Main Content Studio */}
+      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-4 sm:py-8 flex items-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+          {/* Left Column: Editorial Brand Context (Compact Header on Mobile, Full Panel on Desktop) */}
+          <section className="lg:col-span-5 lg:sticky lg:top-8 space-y-5 text-center lg:text-left">
+            <div className="flex justify-center lg:justify-start">
+              <div className="inline-flex items-center justify-center rounded-2xl bg-white px-4 py-2 shadow-lg">
+                <img
+                  src="/brand/logo-full.png"
+                  alt="Papo Hapo"
+                  className="h-9 sm:h-11 w-auto object-contain"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight text-balance">
+                {title}
+              </h1>
+              {subtitle && (
+                <p className="text-sm sm:text-base text-zinc-400 leading-relaxed max-w-md mx-auto lg:mx-0">
+                  {subtitle}
+                </p>
+              )}
+            </div>
+
+            {/* Desktop Highlights */}
+            <div className="hidden lg:grid grid-cols-1 gap-3 pt-2">
+              {featureItems.map((item, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-2xl bg-[#18191e] border border-white/[0.06] p-4 flex items-start gap-3.5"
+                >
+                  <div
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                      item.iconBg || 'bg-white/5 border-white/10'
+                    }`}
+                  >
+                    {item.icon}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white">{item.title}</p>
+                    <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">{item.desc}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Right Column: Elevated Charcoal Auth Surface */}
+          <section className="lg:col-span-7 flex justify-center lg:justify-end">
+            <motion.div
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28 }}
+              className={`w-full ${wide ? 'max-w-xl' : 'max-w-md'}`}
+            >
+              <div
+                className={`bg-[#26272e] border ${palette.cardBorder} rounded-[28px] p-5 sm:p-7 shadow-[0_24px_64px_rgba(0,0,0,0.48)]`}
+              >
+                {children}
+              </div>
+            </motion.div>
+          </section>
         </div>
-        
-        <div className="bg-white p-8 rounded-3xl shadow-xl border border-neutral-100">
-          {children}
-        </div>
-      </motion.div>
+      </main>
     </div>
   );
 }

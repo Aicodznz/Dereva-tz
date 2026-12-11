@@ -2,8 +2,8 @@ import React, { useState, useEffect } from 'react';
 import AuthLayout from './AuthLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Phone, Lock, Eye, EyeOff, Loader2 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Phone, Lock, Eye, EyeOff, Loader2, LogIn, ShieldCheck, Briefcase } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { toast } from 'sonner';
 import { useLanguage } from '../../LanguageContext';
@@ -40,7 +40,7 @@ export default function StaffLogin() {
       } else {
         toast.error('Kuna tatizo la kiufundi. Tafadhali jaribu tena.', {
           description: errorMessage,
-          duration: 6000
+          duration: 6000,
         });
       }
     } finally {
@@ -49,55 +49,89 @@ export default function StaffLogin() {
   };
 
   return (
-    <AuthLayout 
-      title="Staff Login" 
-      subtitle="Karibu Kazini! Ingia kwa kutumia namba yako ya simu."
+    <AuthLayout
+      accent="orange"
+      title="Ingia Kazini"
+      subtitle="Akaunti ya wahudumu na wafanyakazi wa biashara. Tumia namba ya simu uliyosajiliwa nayo."
+      highlights={[
+        {
+          icon: <Briefcase className="w-4 h-4 text-orange-400" />,
+          title: 'Zamu & Oda za Moja kwa Moja',
+          desc: 'Pokea oda za wateja na simamia maagizo kwa haraka.',
+          iconBg: 'bg-orange-500/15 border-orange-500/25',
+        },
+        {
+          icon: <ShieldCheck className="w-4 h-4 text-emerald-400" />,
+          title: 'Ufikiaji Wenye Idhini',
+          desc: 'Ingia kwa usalama kwa kutumia nenosiri lililotolewa na meneja.',
+          iconBg: 'bg-emerald-500/15 border-emerald-500/25',
+        },
+      ]}
     >
-      <form onSubmit={handleLogin} className="space-y-6">
+      <form onSubmit={handleLogin} className="space-y-5">
         <div className="space-y-4">
-          <div className="relative">
-            <Phone className="absolute left-3 top-3 w-5 h-5 text-neutral-400" />
-            <Input 
-              type="tel" 
-              required
-              placeholder="Phone Number / Namba ya Simu" 
-              className="pl-10 h-12 bg-neutral-50 border-none rounded-xl"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-            />
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-zinc-300 block">
+              Namba ya Simu
+            </label>
+            <div className="relative">
+              <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+              <Input
+                type="tel"
+                required
+                placeholder="Mfano: 0754 000 000"
+                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+              />
+            </div>
           </div>
-          
-          <div className="relative">
-            <Lock className="absolute left-3 top-3 w-5 h-5 text-neutral-400" />
-            <Input 
-              type={showPassword ? "text" : "password"} 
-              required
-              placeholder={t('password')} 
-              className="pl-10 pr-10 h-12 bg-neutral-50 border-none rounded-xl"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-            <button
-              type="button"
-              onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-3 top-3 text-neutral-400 hover:text-neutral-600 transition-colors"
-            >
-              {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-            </button>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-zinc-300 block">
+              {t('password') || 'Nenosiri'}
+            </label>
+            <div className="relative">
+              <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+              <Input
+                type={showPassword ? 'text' : 'password'}
+                required
+                placeholder={t('password') || 'Weka nenosiri'}
+                className="pl-10 pr-12 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                aria-label={showPassword ? 'Ficha nenosiri' : 'Onyesha nenosiri'}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
         </div>
 
-        <Button 
-          type="submit" 
+        <Button
+          type="submit"
           disabled={loading}
-          className="w-full h-12 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-black uppercase tracking-widest text-xs shadow-lg shadow-orange-600/20"
+          className="w-full h-13 rounded-2xl bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white font-bold text-sm shadow-lg shadow-orange-600/25 active:scale-[0.99] transition-all cursor-pointer"
         >
           {loading ? (
-            <Loader2 className="w-5 h-5 animate-spin" />
+            <Loader2 className="w-5 h-5 animate-spin mr-2" />
           ) : (
-            'Ingia Kazini'
+            <LogIn className="w-4 h-4 mr-2" />
           )}
+          <span>{loading ? 'Inaingia...' : 'Ingia Kazini'}</span>
         </Button>
+
+        <div className="pt-4 border-t border-white/[0.08] text-center text-xs text-zinc-400">
+          Mteja au mmiliki wa biashara?{' '}
+          <Link to="/login" className="text-orange-400 font-semibold hover:underline">
+            Rudi kwenye Login kuu
+          </Link>
+        </div>
       </form>
     </AuthLayout>
   );

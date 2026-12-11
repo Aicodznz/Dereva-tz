@@ -932,16 +932,6 @@ export default function Login() {
           </section>
         </div>
       </main>
-
-      {/* Subtle Footer Link for Restaurant/Vendor Staff */}
-      <footer className="w-full max-w-6xl mx-auto px-4 sm:px-8 pb-5 pt-2 flex items-center justify-center">
-        <p className="text-xs text-zinc-500 text-center">
-          Papo Hapo Super App &middot;{' '}
-          <Link to="/staff/login" className="text-zinc-400 hover:text-orange-400 transition-colors">
-            Staff Portal
-          </Link>
-        </p>
-      </footer>
     </div>
   );
 }
