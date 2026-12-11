@@ -1445,7 +1445,7 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
         doc(db, 'users', u.uid),
         {
           status: nextStatus,
-          ...(nextStatus === 'blocked' ? { forceLogoutAt: nowMs, isOnline: false } : {}),
+          ...(nextStatus === 'blocked' ? { forceLogoutAt: nowMs, isOnline: false } : { forceLogoutAt: null }),
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -1465,7 +1465,14 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
                   issuedAtMs: nowMs,
                 },
               }
-            : {}),
+            : {
+                adminCommand: {
+                  id: `unblock-${nowMs}`,
+                  type: 'cleared',
+                  acknowledgedAtMs: nowMs,
+                  issuedAtMs: nowMs,
+                },
+              }),
           updatedAt: serverTimestamp(),
         },
         { merge: true }

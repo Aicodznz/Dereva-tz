@@ -18,7 +18,13 @@ export default function WakalaLogin() {
   useEffect(() => {
     if (!authLoading && user && profile) {
       const role = String(profile.role || '').toLowerCase();
-      if (role === 'wakala' || role === 'agent' || role === 'admin') {
+      const isWakalaAccount =
+        role === 'wakala' ||
+        role === 'agent' ||
+        role === 'admin' ||
+        Boolean((profile as any)?.wakalaId || (profile as any)?.wakalaStationId || (profile as any)?.wakalaCode) ||
+        String(user.email || '').toLowerCase().endsWith('@wakala.papo.tz');
+      if (isWakalaAccount) {
         navigate('/wakala/dashboard', { replace: true });
       }
     }

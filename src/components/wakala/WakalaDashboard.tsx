@@ -2854,7 +2854,7 @@ export default function WakalaDashboard() {
             <div className={`lg:col-span-6 flex flex-col space-y-4 ${
               mobileTab === 'camera' || mobileTab === 'customers' ? 'flex' : 'hidden lg:flex'
             }`}>
-              <div className={`relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 ${biometricMode === 'palm' ? 'border-teal-400/50' : 'border-emerald-500/40'} bg-black flex items-center justify-center shadow-2xl shadow-emerald-950/60`}>
+              <div className={`relative w-full min-h-[290px] sm:min-h-[340px] aspect-[4/3] rounded-3xl overflow-hidden border-2 ${biometricMode === 'palm' ? 'border-teal-400/50' : 'border-emerald-500/40'} bg-black flex items-center justify-center shadow-2xl shadow-emerald-950/60`}>
                 <video
                   ref={videoRef}
                   playsInline
@@ -2920,25 +2920,20 @@ export default function WakalaDashboard() {
                   )
                 )}
 
-                {/* STANDBY CAMERA CLOSED PROMPT OVERLAY */}
+                {/* STANDBY CAMERA CLOSED PROMPT OVERLAY (Clean, Uncluttered, Zero Overlap) */}
                 {!isCameraOpen && searchState === 'idle_no_face' && (
-                  <div className="absolute inset-0 z-20 bg-gradient-to-br from-[#070f1d] via-[#091526] to-[#050a14] flex flex-col items-center justify-center p-5 text-center space-y-3">
-                    <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center shadow-[0_0_28px_rgba(6,182,212,0.2)]">
-                      {biometricMode === 'palm' ? <Hand className="w-8 h-8" /> : <Camera className="w-8 h-8" />}
+                  <div className="absolute inset-0 z-20 bg-gradient-to-br from-[#070f1d] via-[#091526] to-[#050a14] flex flex-col items-center justify-center p-5 sm:p-6 text-center">
+                    <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center shadow-[0_0_24px_rgba(6,182,212,0.18)] mb-3 shrink-0">
+                      {biometricMode === 'palm' ? <Hand className="w-7 h-7 sm:w-8 sm:h-8" /> : <Camera className="w-7 h-7 sm:w-8 sm:h-8" />}
                     </div>
-                    <div className="space-y-1 max-w-xs">
-                      <span className="inline-block px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] font-mono text-neutral-300">
-                        Kamera Imezimwa (Standby)
-                      </span>
-                      <h3 className="text-sm sm:text-base font-black text-white">
-                        {biometricMode === 'palm'
-                          ? 'Bonyeza Kufungua Kamera ya Kiganja'
-                          : 'Bonyeza Kufungua Kamera ya Uso'}
-                      </h3>
-                      <p className="text-[11px] text-neutral-400 leading-relaxed">
-                        Kamera itawaka ukibonyeza kitufe hiki na itafunga automatiki mara tu baada ya kuskani mteja.
-                      </p>
-                    </div>
+                    <h3 className="text-sm sm:text-base font-black text-white leading-snug">
+                      {biometricMode === 'palm'
+                        ? 'Bonyeza Kufungua Kamera ya Kiganja'
+                        : 'Bonyeza Kufungua Kamera ya Uso'}
+                    </h3>
+                    <p className="text-[11px] sm:text-xs text-neutral-400 leading-relaxed max-w-xs mt-1 mb-4">
+                      Kamera itafunguka ukibonyeza kitufe hiki na itajifunga kiotomatiki baada ya kuskani mteja.
+                    </p>
                     <button
                       type="button"
                       onClick={() => openCameraForScan()}
@@ -2950,10 +2945,11 @@ export default function WakalaDashboard() {
                   </div>
                 )}
 
-                {/* Top Floating Glass Header (Sleek, Single-Row, Zero-Collision) */}
-                <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between pointer-events-none">
-                  {/* Status Indicator */}
-                  <div className="pointer-events-auto flex items-center gap-2">
+                {/* Top Floating Glass Header (Shown ONLY when camera is active or showing scan result) */}
+                {(isCameraOpen || searchState !== 'idle_no_face') && (
+                  <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between pointer-events-none">
+                    {/* Status Indicator */}
+                    <div className="pointer-events-auto flex items-center gap-2">
                     <span className={`px-3 py-1 rounded-full backdrop-blur-md text-[10px] sm:text-[11px] font-semibold border flex items-center gap-2 shadow-lg transition-all ${
                       searchState === 'customer_found'
                         ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500/40 shadow-emerald-950/60'
@@ -3017,7 +3013,8 @@ export default function WakalaDashboard() {
                       </button>
                     </div>
                   )}
-                </div>
+                  </div>
+                )}
 
                 {/* SYSTEM SEARCHING OVERLAY (INATAFUTA KWENYE SISTIM) */}
                 {searchState === 'searching_db' && (
@@ -3131,8 +3128,8 @@ export default function WakalaDashboard() {
                   </motion.div>
                 )}
 
-                {/* Active Liveness Challenge Prompt HUD */}
-                {requireSmileOrBlink && searchState !== 'customer_found' && (
+                {/* Active Liveness Challenge Prompt HUD (ONLY while camera is open & scanning) */}
+                {isCameraOpen && requireSmileOrBlink && searchState === 'idle_no_face' && (
                   <div className="absolute bottom-3 inset-x-3 z-20 flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-black/80 backdrop-blur-md border border-cyan-500/40 shadow-lg">
                     <div className="min-w-0">
                       <p className="text-[10px] font-black uppercase tracking-wider text-cyan-300 truncate">
@@ -3181,47 +3178,49 @@ export default function WakalaDashboard() {
 
               {/* DEDICATED CAMERA ACTION & CONTROL STRIP (SLEEK & UNCLUTTERED) */}
               <div className="w-full bg-[#0c1322] p-2.5 sm:p-3.5 rounded-2xl border border-white/10 flex flex-wrap items-center justify-between gap-2.5 shadow-xl">
-                {/* Primary Scan / Camera Open Button */}
-                <div className="flex items-center gap-2 flex-1 sm:flex-initial">
-                  {searchState === 'searching_db' ? (
-                    <button
-                      type="button"
-                      disabled
-                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-400/30 text-xs font-bold flex items-center justify-center gap-2"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      <span>Inachanganua...</span>
-                    </button>
-                  ) : !isCameraOpen ? (
-                    <button
-                      type="button"
-                      onClick={() => openCameraForScan()}
-                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/25 active:scale-95 transition-all cursor-pointer"
-                    >
-                      <Camera className="w-4 h-4 shrink-0" />
-                      <span>{searchState === 'customer_found' || searchState === 'unregistered' ? 'Washa Kamera (Skani Mwingine)' : 'Washa Kamera Kuskani'}</span>
-                    </button>
-                  ) : (
-                    <>
+                {/* Primary Scan / Rescan Button (avoid duplicate button while idle standby card already shows it) */}
+                {(searchState === 'searching_db' || isCameraOpen || searchState === 'customer_found' || searchState === 'unregistered') && (
+                  <div className="flex items-center gap-2 flex-1 sm:flex-initial">
+                    {searchState === 'searching_db' ? (
                       <button
                         type="button"
-                        onClick={() => executeLiveCameraSearch()}
-                        className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 active:scale-95 transition-all cursor-pointer"
+                        disabled
+                        className="w-full sm:w-auto px-4 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-400/30 text-xs font-bold flex items-center justify-center gap-2"
                       >
-                        <ScanFace className="w-4 h-4 shrink-0" />
-                        <span>Skani Mteja Sasa</span>
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        <span>Inachanganua...</span>
                       </button>
+                    ) : !isCameraOpen ? (
                       <button
                         type="button"
-                        onClick={stopCamera}
-                        className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        onClick={() => openCameraForScan()}
+                        className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/25 active:scale-95 transition-all cursor-pointer"
                       >
-                        <X className="w-3.5 h-3.5" />
-                        <span>Funga</span>
+                        <Camera className="w-4 h-4 shrink-0" />
+                        <span>Washa Kamera (Skani Mwingine)</span>
                       </button>
-                    </>
-                  )}
-                </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => executeLiveCameraSearch()}
+                          className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-neutral-950 text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 active:scale-95 transition-all cursor-pointer"
+                        >
+                          <ScanFace className="w-4 h-4 shrink-0" />
+                          <span>Skani Mteja Sasa</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopCamera}
+                          className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Funga</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
 
                 {/* Telemetry info */}
                 <div className="hidden md:flex items-center gap-2 text-[11px] font-mono text-neutral-400 tabular-nums">

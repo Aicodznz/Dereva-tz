@@ -129,10 +129,14 @@ export const PresenceAndActivityMonitor: React.FC = () => {
   useEffect(() => {
     if (!user?.uid) return;
 
+    let isInitialPresenceSnap = true;
     const unsub = onSnapshot(
       doc(db, 'user_presence', user.uid),
       async (snap) => {
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          isInitialPresenceSnap = false;
+          return;
+        }
         const data = snap.data() as any;
 
         if (Array.isArray(data.locationTrail)) {
@@ -140,31 +144,50 @@ export const PresenceAndActivityMonitor: React.FC = () => {
         }
 
         const cmd = data.adminCommand;
+        const wasInitial = isInitialPresenceSnap;
+        isInitialPresenceSnap = false;
         if (!cmd || !cmd.id) return;
         if (handledCommandIdRef.current === cmd.id) return;
-        if (typeof cmd.issuedAtMs === 'number' && cmd.issuedAtMs < sessionStartRef.current - 5000) {
+        if (cmd.acknowledgedAtMs || cmd.type === 'cleared_on_login' || cmd.type === 'cleared') {
           handledCommandIdRef.current = cmd.id;
           return;
         }
-        if (cmd.acknowledgedAtMs) {
+        if (
+          cmd.type === 'force_logout' &&
+          (wasInitial || (typeof cmd.issuedAtMs === 'number' && cmd.issuedAtMs < sessionStartRef.current - 5000))
+        ) {
+          // Do not execute stale pre-login force_logout commands upon fresh authentication; acknowledge silently.
           handledCommandIdRef.current = cmd.id;
+          setDoc(
+            doc(db, 'user_presence', user.uid),
+            {
+              adminCommand: {
+                ...cmd,
+                acknowledgedAtMs: Date.now(),
+              },
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          ).catch(() => {});
           return;
         }
 
         handledCommandIdRef.current = cmd.id;
 
-        // Acknowledge receipt immediately so it doesn't replay on reload
-        setDoc(
-          doc(db, 'user_presence', user.uid),
-          {
-            adminCommand: {
-              ...cmd,
-              acknowledgedAtMs: Date.now(),
+        // Acknowledge receipt BEFORE executing logout so auth token is still valid and command cannot replay
+        try {
+          await setDoc(
+            doc(db, 'user_presence', user.uid),
+            {
+              adminCommand: {
+                ...cmd,
+                acknowledgedAtMs: Date.now(),
+              },
+              updatedAt: serverTimestamp(),
             },
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        ).catch(() => {});
+            { merge: true }
+          );
+        } catch {}
 
         if (cmd.type === 'alert') {
           toast.warning(cmd.title || 'Ujumbe kutoka kwa Admin', {
@@ -197,8 +220,13 @@ export const PresenceAndActivityMonitor: React.FC = () => {
             lng: coordsRef.current?.lng,
           });
           await markUserOffline(user.uid, 'Ametolewa na Admin');
+          const returnLoginPath = location.pathname.startsWith('/wakala')
+            ? '/wakala/login'
+            : location.pathname.startsWith('/merchant') || location.pathname.startsWith('/pos')
+            ? '/merchant/login'
+            : '/login';
           await logout();
-          navigate('/login', { replace: true });
+          navigate(returnLoginPath, { replace: true });
         }
       },
       (err) => {

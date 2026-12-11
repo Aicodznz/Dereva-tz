@@ -91,7 +91,13 @@ function WakalaRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/wakala/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
   }
   const role = String(profile?.role || '').toLowerCase();
-  if (profile && role !== 'wakala' && role !== 'agent' && role !== 'admin') {
+  const hasWakalaIdentity =
+    role === 'wakala' ||
+    role === 'agent' ||
+    role === 'admin' ||
+    Boolean((profile as any)?.wakalaId || (profile as any)?.wakalaStationId || (profile as any)?.wakalaCode) ||
+    String(user.email || '').toLowerCase().endsWith('@wakala.papo.tz');
+  if (profile && !hasWakalaIdentity) {
     return <Navigate to="/" replace />;
   }
   return <>{children}</>;
@@ -105,7 +111,14 @@ function MerchantRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/merchant/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
   }
   const role = String(profile?.role || '').toLowerCase();
-  if (profile && role !== 'merchant_pos' && role !== 'merchant' && role !== 'vendor' && role !== 'admin') {
+  const hasMerchantIdentity =
+    role === 'merchant_pos' ||
+    role === 'merchant' ||
+    role === 'vendor' ||
+    role === 'admin' ||
+    Boolean((profile as any)?.posTerminalId || (profile as any)?.merchantStationId || (profile as any)?.merchantStoreName) ||
+    String(user.email || '').toLowerCase().endsWith('@merchant.papo.tz');
+  if (profile && !hasMerchantIdentity) {
     return <Navigate to="/" replace />;
   }
   return <>{children}</>;

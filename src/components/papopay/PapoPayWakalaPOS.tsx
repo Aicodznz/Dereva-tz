@@ -1149,63 +1149,69 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 </div>
               )}
 
-              {/* Top Corner AI Badge + Manual Close */}
-              <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[64%]">
-                <span className={`px-2.5 py-1 rounded-xl backdrop-blur-md text-[10px] font-mono border flex items-center gap-1.5 truncate tabular-nums ${
-                  faceSystemStatus === 'matched'
-                    ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
-                    : faceSystemStatus === 'unregistered'
-                    ? 'bg-amber-950/80 text-amber-300 border-amber-500/40'
-                    : 'bg-black/75 text-cyan-300 border-cyan-500/30'
-                }`}>
-                  {faceSystemStatus === 'querying' ? (
-                    <RefreshCw className="w-3 h-3 text-cyan-400 animate-spin shrink-0" />
-                  ) : faceSystemStatus === 'matched' ? (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                  ) : (
-                    <Sparkles className="w-3 h-3 text-cyan-400 shrink-0" />
-                  )}
-                  <span className="truncate">
-                    {faceSystemStatus === 'querying'
-                      ? 'Inatafuta kwenye mfumo...'
-                      : faceSystemStatus === 'matched'
-                      ? `${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} Imethibitishwa ${(matchedCustomer?.matchConfidence ?? 96.5).toFixed(1)}%`
-                      : faceSystemStatus === 'unregistered'
-                      ? `${biometricMode === 'palm' ? 'Kiganja Hakipo' : 'Sura Haipo'} Kwenye Mfumo`
-                      : !isCameraOpen
-                      ? 'Kamera Imezimwa'
-                      : biometricMode === 'palm'
-                      ? `${livePalmQualityHint} · ${Math.round(livePalmConfidence)}%`
-                      : `${liveQualityHint} · Uwazi ${Math.round(liveSharpness)}%`}
-                  </span>
-                </span>
-                {isCameraOpen && (
-                  <button
-                    type="button"
-                    onClick={() => stopCamera()}
-                    className="px-2.5 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
-                  >
-                    <X className="w-3 h-3" />
-                    <span>Funga</span>
-                  </button>
-                )}
-              </div>
+              {/* Top Corner AI Badge + Manual Close (Only while camera active or showing result) */}
+              {(isCameraOpen || faceSystemStatus !== 'scanning') && (
+                <>
+                  <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[64%]">
+                    <span className={`px-2.5 py-1 rounded-xl backdrop-blur-md text-[10px] font-mono border flex items-center gap-1.5 truncate tabular-nums ${
+                      faceSystemStatus === 'matched'
+                        ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
+                        : faceSystemStatus === 'unregistered'
+                        ? 'bg-amber-950/80 text-amber-300 border-amber-500/40'
+                        : 'bg-black/75 text-cyan-300 border-cyan-500/30'
+                    }`}>
+                      {faceSystemStatus === 'querying' ? (
+                        <RefreshCw className="w-3 h-3 text-cyan-400 animate-spin shrink-0" />
+                      ) : faceSystemStatus === 'matched' ? (
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Sparkles className="w-3 h-3 text-cyan-400 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {faceSystemStatus === 'querying'
+                          ? 'Inatafuta kwenye mfumo...'
+                          : faceSystemStatus === 'matched'
+                          ? `${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} Imethibitishwa ${(matchedCustomer?.matchConfidence ?? 96.5).toFixed(1)}%`
+                          : faceSystemStatus === 'unregistered'
+                          ? `${biometricMode === 'palm' ? 'Kiganja Hakipo' : 'Sura Haipo'} Kwenye Mfumo`
+                          : !isCameraOpen
+                          ? 'Kamera Imezimwa'
+                          : biometricMode === 'palm'
+                          ? `${livePalmQualityHint} · ${Math.round(livePalmConfidence)}%`
+                          : `${liveQualityHint} · Uwazi ${Math.round(liveSharpness)}%`}
+                      </span>
+                    </span>
+                    {isCameraOpen && (
+                      <button
+                        type="button"
+                        onClick={() => stopCamera()}
+                        className="px-2.5 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Funga</span>
+                      </button>
+                    )}
+                  </div>
 
-              {/* HUD Mode Switcher button */}
-              <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-black/80 backdrop-blur-md p-1 rounded-xl border border-white/10 text-[10px]">
-                {(['mesh', 'neural_box', 'liveness_depth'] as BiometricHudMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setHudMode(m)}
-                    className={`px-2 py-0.5 rounded-lg cursor-pointer ${
-                      hudMode === m ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400 hover:text-white'
-                    }`}
-                  >
-                    {m === 'mesh' ? (biometricMode === 'palm' ? '21-Joints' : '68-Mesh') : m === 'neural_box' ? 'YOLO' : 'Depth'}
-                  </button>
-                ))}
-              </div>
+                  {/* HUD Mode Switcher button */}
+                  {isCameraOpen && (
+                    <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-black/80 backdrop-blur-md p-1 rounded-xl border border-white/10 text-[10px]">
+                      {(['mesh', 'neural_box', 'liveness_depth'] as BiometricHudMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setHudMode(m)}
+                          className={`px-2 py-0.5 rounded-lg cursor-pointer ${
+                            hudMode === m ? 'bg-cyan-500 text-neutral-950 font-bold' : 'text-neutral-400 hover:text-white'
+                          }`}
+                        >
+                          {m === 'mesh' ? (biometricMode === 'palm' ? '21-Joints' : '68-Mesh') : m === 'neural_box' ? 'YOLO' : 'Depth'}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
 
               {/* CASE 1: UNREGISTERED BIOMETRIC ALERT OVERLAY */}
               {faceSystemStatus === 'unregistered' && (
@@ -1273,8 +1279,8 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                 </motion.div>
               )}
 
-              {/* Active Liveness Prompt Overlay */}
-              {requireSmileOrBlink && faceSystemStatus === 'scanning' && (
+              {/* Active Liveness Prompt Overlay (Only while camera is active) */}
+              {isCameraOpen && requireSmileOrBlink && faceSystemStatus === 'scanning' && (
                 <div className="absolute bottom-3 left-3 right-3 z-20 flex justify-center pointer-events-none">
                   <div
                     className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border backdrop-blur-md flex items-center gap-2 ${

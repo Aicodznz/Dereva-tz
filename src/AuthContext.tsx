@@ -30,6 +30,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [staffProfile, setStaffProfile] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const sessionStartedAtRef = useRef<number>(Date.now());
+  const explicitLoginAtRef = useRef<number>(0);
+  const isSigningUpRef = useRef<boolean>(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
@@ -74,37 +76,58 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     // 2. Subscribe to driver/passenger profile with live updates
+    let hasSeenInitialProfileSnap = false;
+    let initialForceLogoutAt: number | null = null;
     const unsubProfile = onSnapshot(doc(db, 'users', user.uid), async (docSnap) => {
       try {
-        const activeStaffQ = query(collection(db, 'staff'), where('uid', '==', user.uid), limit(1));
-        const activeStaffSnap = await getDocs(activeStaffQ);
+        try {
+          const activeStaffQ = query(collection(db, 'staff'), where('uid', '==', user.uid), limit(1));
+          const activeStaffSnap = await getDocs(activeStaffQ);
 
-        if (!activeStaffSnap.empty) {
-          // Keep staff profile active
-          const staffDoc = activeStaffSnap.docs[0];
-          const staffData = staffDoc.data();
-          setStaffProfile({ id: staffDoc.id, ...staffData });
-          setProfile({
-            uid: user.uid,
-            role: 'vendor',
-            email: '',
-            fullName: staffData.name,
-            displayName: staffData.name
-          } as any);
-          setLoading(false);
-          return;
+          if (!activeStaffSnap.empty) {
+            // Keep staff profile active
+            const staffDoc = activeStaffSnap.docs[0];
+            const staffData = staffDoc.data();
+            setStaffProfile({ id: staffDoc.id, ...staffData });
+            setProfile({
+              uid: user.uid,
+              role: 'vendor',
+              email: '',
+              fullName: staffData.name,
+              displayName: staffData.name
+            } as any);
+            setLoading(false);
+            return;
+          }
+        } catch (staffErr) {
+          console.warn('Staff lookup skipped:', staffErr);
         }
 
         if (docSnap.exists()) {
           const rawData = docSnap.data() as any;
 
+          const rawForceLogoutAt = typeof rawData.forceLogoutAt === 'number' ? rawData.forceLogoutAt : null;
+          if (!hasSeenInitialProfileSnap) {
+            hasSeenInitialProfileSnap = true;
+            initialForceLogoutAt = rawForceLogoutAt;
+          }
+
+          const isRecentExplicitLogin =
+            explicitLoginAtRef.current > 0 && Date.now() - explicitLoginAtRef.current < 60_000;
+          const forceLogoutChangedLive =
+            rawForceLogoutAt !== null && rawForceLogoutAt !== initialForceLogoutAt;
+          const lastLoginMs = typeof rawData.lastLoginAtMs === 'number' ? rawData.lastLoginAtMs : 0;
+          const isNewerThanLastLogin = rawForceLogoutAt !== null && rawForceLogoutAt > lastLoginMs;
+
           const isBlocked =
             rawData.status === 'blocked' &&
             (rawData.email || user.email) !== 'aicodtznation@gmail.com';
           const isForceLoggedOut =
-            typeof rawData.forceLogoutAt === 'number' &&
-            rawData.forceLogoutAt > sessionStartedAtRef.current &&
-            (rawData.email || user.email) !== 'aicodtznation@gmail.com';
+            rawForceLogoutAt !== null &&
+            (rawData.email || user.email) !== 'aicodtznation@gmail.com' &&
+            !isRecentExplicitLogin &&
+            isNewerThanLastLogin &&
+            (forceLogoutChangedLive || rawForceLogoutAt > sessionStartedAtRef.current);
 
           if (isBlocked || isForceLoggedOut) {
             toast.error(
@@ -143,6 +166,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setStaffProfile(null);
           setLoading(false);
         } else {
+          if (isSigningUpRef.current) {
+            // Wait for signUp() to write the exact role/station document before auto-creating fallback customer profile
+            return;
+          }
           // Check if driver document exists in 'drivers' collection
           const driverDocRef = doc(db, 'drivers', user.uid);
           const driverSnap = await getDoc(driverDocRef);
@@ -220,12 +247,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     try {
+      explicitLoginAtRef.current = Date.now();
       const cred = await signInWithPopup(auth, provider);
       if (cred?.user) {
+        const nowMs = Date.now();
         updateDoc(doc(db, 'users', cred.user.uid), {
           lastLoginAt: serverTimestamp(),
-          lastLoginAtMs: Date.now(),
+          lastLoginAtMs: nowMs,
+          forceLogoutAt: null,
         }).catch(() => {});
+        setDoc(
+          doc(db, 'user_presence', cred.user.uid),
+          {
+            uid: cred.user.uid,
+            adminCommand: {
+              id: `login-clear-${nowMs}`,
+              type: 'cleared_on_login',
+              acknowledgedAtMs: nowMs,
+              issuedAtMs: nowMs,
+            },
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {});
         logUserActivity({
           uid: cred.user.uid,
           userName: cred.user.displayName || '',
@@ -352,6 +396,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     try {
+      explicitLoginAtRef.current = Date.now();
+      isSigningUpRef.current = true;
       const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
       const newUser = userCredential.user;
 
@@ -362,6 +408,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         fullName: extraData?.fullName || '',
         photoURL: '',
         role: role,
+        lastLoginAtMs: Date.now(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -465,18 +512,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       }
       throw error;
+    } finally {
+      isSigningUpRef.current = false;
     }
   };
 
   const login = async (email: string, pass: string) => {
     const cleanEmail = email.trim().toLowerCase();
     try {
+      explicitLoginAtRef.current = Date.now();
       const cred = await signInWithEmailAndPassword(auth, cleanEmail, pass);
       if (cred?.user) {
-        updateDoc(doc(db, 'users', cred.user.uid), {
+        const nowMs = Date.now();
+        await updateDoc(doc(db, 'users', cred.user.uid), {
           lastLoginAt: serverTimestamp(),
-          lastLoginAtMs: Date.now(),
+          lastLoginAtMs: nowMs,
+          forceLogoutAt: null,
         }).catch(() => {});
+        await setDoc(
+          doc(db, 'user_presence', cred.user.uid),
+          {
+            uid: cred.user.uid,
+            adminCommand: {
+              id: `login-clear-${nowMs}`,
+              type: 'cleared_on_login',
+              acknowledgedAtMs: nowMs,
+              issuedAtMs: nowMs,
+            },
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch(() => {});
         logUserActivity({
           uid: cred.user.uid,
           userName: cred.user.displayName || cleanEmail.split('@')[0],
