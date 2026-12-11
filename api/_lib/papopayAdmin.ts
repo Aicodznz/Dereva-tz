@@ -1,5 +1,12 @@
 import crypto from 'node:crypto';
-import { cleanUndefined, deleteInMemoryFirestoreDoc, isFirebaseAdminSdkReady } from './getFirestoreDb.js';
+import {
+  cleanUndefined,
+  deleteInMemoryFirestoreDoc,
+  firestoreRestGetDoc,
+  firestoreRestRunQuery,
+  isFirebaseAdminSdkReady,
+  syncInMemoryFirestoreDoc,
+} from './getFirestoreDb.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
 import { deriveCanonicalWalletId } from './walletEngine.js';
 import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
@@ -81,6 +88,43 @@ export async function getPapoPayAdminOverview(
 ) {
   if (!dbAdmin) {
     throw new Error('Database unavailable');
+  }
+
+  if (!isFirebaseAdminSdkReady() && opts?.callerIdToken) {
+    try {
+      const [restWakalas, restAgents, restMerchantsPos, restMerchants, restVendors] = await Promise.all([
+        firestoreRestRunQuery('users', 'role', 'EQUAL', 'wakala', opts.callerIdToken, 120),
+        firestoreRestRunQuery('users', 'role', 'EQUAL', 'agent', opts.callerIdToken, 60),
+        firestoreRestRunQuery('users', 'role', 'EQUAL', 'merchant_pos', opts.callerIdToken, 120),
+        firestoreRestRunQuery('users', 'role', 'EQUAL', 'merchant', opts.callerIdToken, 60),
+        firestoreRestRunQuery('users', 'role', 'EQUAL', 'vendor', opts.callerIdToken, 60),
+      ]);
+      const allRestUsers = [...restWakalas, ...restAgents, ...restMerchantsPos, ...restMerchants, ...restVendors];
+      for (const ru of allRestUsers) {
+        const memSnap = await dbAdmin.collection('users').doc(ru.id).get().catch(() => null);
+        const memData = memSnap?.exists ? memSnap.data() || {} : null;
+        if (!memData) {
+          syncInMemoryFirestoreDoc('users', ru.id, ru.data, true);
+        } else {
+          // Merge REST metadata without clobbering newer server-authoritative financial balances
+          const merged: Record<string, any> = {
+            ...ru.data,
+            ...memData,
+            role:
+              memData.role && memData.role !== 'customer'
+                ? memData.role
+                : ru.data.role || memData.role || 'customer',
+          };
+          if (typeof ru.data.wakalaFloatBalance === 'number' && typeof memData.wakalaFloatBalance !== 'number') {
+            merged.wakalaFloatBalance = ru.data.wakalaFloatBalance;
+          }
+          if (typeof ru.data.walletBalance === 'number' && typeof memData.walletBalance !== 'number') {
+            merged.walletBalance = ru.data.walletBalance;
+          }
+          syncInMemoryFirestoreDoc('users', ru.id, merged, true);
+        }
+      }
+    } catch {}
   }
 
   const [
@@ -199,7 +243,14 @@ export async function getPapoPayAdminOverview(
     wallets.push(walletRow);
 
     const roleLower = String(u.role || '').toLowerCase();
-    if (roleLower === 'wakala' || typeof u.wakalaFloatBalance === 'number') {
+    const emailLower = String(u.email || '').toLowerCase();
+    if (
+      roleLower === 'wakala' ||
+      roleLower === 'agent' ||
+      typeof u.wakalaFloatBalance === 'number' ||
+      Boolean(u.wakalaId || u.wakalaStationId || u.wakalaCode) ||
+      emailLower.endsWith('@wakala.papo.tz')
+    ) {
       const floatBal = Number(u.wakalaFloatBalance || 0);
       totalWakalaFloat += floatBal;
       if (u.status !== 'blocked' && u.approvalStatus !== 'suspended') {
@@ -869,6 +920,7 @@ export async function adminManageWakala(
     reason?: string;
     actorUid: string;
     actorEmail?: string;
+    callerIdToken?: string;
   }
 ): Promise<{ ok: boolean; message?: string; error?: string; newFloat?: number }> {
   if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
@@ -876,25 +928,35 @@ export async function adminManageWakala(
   if (!uid) return { ok: false, error: 'Chagua Wakala kwanza.' };
 
   const userRef = dbAdmin.collection('users').doc(uid);
-  const snap = await userRef.get();
+  let snap = await userRef.get();
+  if (!snap?.exists && !isFirebaseAdminSdkReady() && params.callerIdToken) {
+    const restUser = await firestoreRestGetDoc('users', uid, params.callerIdToken).catch(() => null);
+    if (restUser) {
+      syncInMemoryFirestoreDoc('users', uid, restUser, true);
+      snap = await userRef.get();
+    }
+  }
   if (!snap?.exists) return { ok: false, error: 'Wakala hajapatikana.' };
 
+  const existingData = snap.data() || {};
+  const preservedRole = String(existingData.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala';
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
   const reason = String(params.reason || '').trim().slice(0, 180);
 
   if (params.action === 'approve' || params.action === 'suspend') {
     const approve = params.action === 'approve';
-    await userRef.set(
-      {
-        role: 'wakala',
-        status: approve ? 'active' : 'blocked',
-        approvalStatus: approve ? 'approved' : 'suspended',
-        kycVerified: approve,
-        updatedAt: nowIso,
-      },
-      { merge: true }
-    );
+    const patch = {
+      role: preservedRole,
+      status: approve ? 'active' : 'blocked',
+      approvalStatus: approve ? 'approved' : 'suspended',
+      kycVerified: approve,
+      updatedAt: nowIso,
+    };
+    await userRef.set(patch, { merge: true });
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
+    }
     await writeAuditLog(dbAdmin, {
       action: approve ? 'ADMIN_WAKALA_APPROVED' : 'ADMIN_WAKALA_SUSPENDED',
       actorUid: params.actorUid,
@@ -916,13 +978,31 @@ export async function adminManageWakala(
     let nextFloat = 0;
     await dbAdmin.runTransaction(async (tx: any) => {
       const s = await tx.get(userRef);
-      const cur = Number(s.data()?.wakalaFloatBalance || 0);
+      const sd = s?.data() || {};
+      const cur = Number(sd.wakalaFloatBalance || 0);
       if (params.action === 'deduct_float' && cur < amt) {
         throw new Error(`Float haitoshi kukata (Ana TZS ${cur.toLocaleString()}).`);
       }
       nextFloat = params.action === 'topup_float' ? cur + amt : Math.max(0, cur - amt);
-      tx.set(userRef, { wakalaFloatBalance: nextFloat, role: 'wakala', updatedAt: nowIso }, { merge: true });
+      tx.set(
+        userRef,
+        {
+          wakalaFloatBalance: nextFloat,
+          role: String(sd.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala',
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
     });
+
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(
+        uid,
+        params.callerIdToken,
+        { wakalaFloatBalance: nextFloat, role: preservedRole, updatedAt: nowIso },
+        false
+      );
+    }
 
     const refCode = makeAdminRef('WKL-FLT');
     await Promise.allSettled([
@@ -967,7 +1047,7 @@ export async function adminManageWakala(
   }
 
   if (params.action === 'update_details') {
-    const updates: Record<string, any> = { updatedAt: nowIso };
+    const updates: Record<string, any> = { role: preservedRole, updatedAt: nowIso };
     if (typeof params.businessName === 'string' && params.businessName.trim()) {
       updates.businessName = params.businessName.trim().slice(0, 80);
     }
@@ -978,6 +1058,9 @@ export async function adminManageWakala(
       updates.commissionRate = Math.max(0, Math.min(25, Number(params.commissionRate)));
     }
     await userRef.set(updates, { merge: true });
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, updates, false);
+    }
     await writeAuditLog(dbAdmin, {
       action: 'ADMIN_WAKALA_UPDATED',
       actorUid: params.actorUid,
@@ -1235,6 +1318,7 @@ export async function adminManageTerminalAndRequest(
     externalReference?: string;
     actorUid: string;
     actorEmail?: string;
+    callerIdToken?: string;
   }
 ): Promise<{ ok: boolean; message?: string; error?: string }> {
   if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
@@ -1246,15 +1330,16 @@ export async function adminManageTerminalAndRequest(
     const uid = String(params.uid || '').trim();
     if (!uid) return { ok: false, error: 'Chagua kituo cha Merchant POS kwanza.' };
     const approve = params.action === 'approve_merchant';
-    await dbAdmin.collection('users').doc(uid).set(
-      {
-        status: approve ? 'active' : 'blocked',
-        approvalStatus: approve ? 'approved' : 'suspended',
-        biometricTerminalBlocked: !approve,
-        updatedAt: nowIso,
-      },
-      { merge: true }
-    );
+    const patch = {
+      status: approve ? 'active' : 'blocked',
+      approvalStatus: approve ? 'approved' : 'suspended',
+      biometricTerminalBlocked: !approve,
+      updatedAt: nowIso,
+    };
+    await dbAdmin.collection('users').doc(uid).set(patch, { merge: true });
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
+    }
     await writeAuditLog(dbAdmin, {
       action: approve ? 'ADMIN_MERCHANT_APPROVED' : 'ADMIN_MERCHANT_SUSPENDED',
       actorUid: params.actorUid,
@@ -1292,6 +1377,9 @@ export async function adminManageTerminalAndRequest(
       updates.location = params.location.trim().slice(0, 120);
     }
     await dbAdmin.collection('users').doc(uid).set(updates, { merge: true });
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, updates, false);
+    }
     await writeAuditLog(dbAdmin, {
       action: 'ADMIN_MERCHANT_UPDATED',
       actorUid: params.actorUid,
@@ -1308,6 +1396,36 @@ export async function adminManageTerminalAndRequest(
     const reqRef = dbAdmin.collection('float_requests').doc(reqId);
     const approve = params.action === 'approve_float_request';
 
+    // Pre-hydrate Wakala user doc from Cloud Firestore when Admin SDK is absent so tx.get() has full state
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      const preReqSnap = await reqRef.get().catch(() => null);
+      const preWakalaUid = String(preReqSnap?.data()?.wakalaUid || '').trim();
+      if (preWakalaUid) {
+        const restUser = await firestoreRestGetDoc('users', preWakalaUid, params.callerIdToken).catch(() => null);
+        if (restUser) {
+          const memUserSnap = await dbAdmin.collection('users').doc(preWakalaUid).get().catch(() => null);
+          const memUser = memUserSnap?.exists ? memUserSnap.data() || {} : {};
+          syncInMemoryFirestoreDoc(
+            'users',
+            preWakalaUid,
+            {
+              ...restUser,
+              ...memUser,
+              role:
+                String(memUser.role || restUser.role || '').toLowerCase() === 'admin'
+                  ? 'admin'
+                  : 'wakala',
+              wakalaFloatBalance:
+                typeof memUser.wakalaFloatBalance === 'number'
+                  ? memUser.wakalaFloatBalance
+                  : Number(restUser.wakalaFloatBalance || 0),
+            },
+            true
+          );
+        }
+      }
+    }
+
     const outcome = await dbAdmin.runTransaction(async (tx: any) => {
       const rSnap = await tx.get(reqRef);
       if (!rSnap?.exists) throw new Error('Ombi la Float halikupatikana.');
@@ -1316,12 +1434,22 @@ export async function adminManageTerminalAndRequest(
       const wakalaUid = String(r.wakalaUid || '');
       const amt = Math.round(Number(r.amount || 0));
       let nextFloat = 0;
+      let wakalaPatch: Record<string, any> | null = null;
       if (approve && wakalaUid) {
         const wRef = dbAdmin.collection('users').doc(wakalaUid);
         const wSnap = await tx.get(wRef);
-        const curFloat = Number(wSnap.data()?.wakalaFloatBalance || 0);
+        const wData = wSnap?.data() || {};
+        const curFloat = Number(wData.wakalaFloatBalance || 0);
         nextFloat = curFloat + amt;
-        tx.set(wRef, { wakalaFloatBalance: nextFloat, updatedAt: nowIso }, { merge: true });
+        const preservedRole = String(wData.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala';
+        wakalaPatch = cleanUndefined({
+          wakalaFloatBalance: nextFloat,
+          role: preservedRole,
+          approvalStatus: wData.approvalStatus === 'suspended' ? 'suspended' : 'approved',
+          businessName: wData.businessName || (r.wakalaName ? String(r.wakalaName) : undefined),
+          updatedAt: nowIso,
+        });
+        tx.set(wRef, wakalaPatch, { merge: true });
       }
       tx.set(
         reqRef,
@@ -1333,12 +1461,20 @@ export async function adminManageTerminalAndRequest(
         },
         { merge: true }
       );
-      return { wakalaUid, amt, nextFloat };
+      return { wakalaUid, amt, nextFloat, wakalaPatch };
     }).catch((e: any) => ({ error: e?.message || 'Imeshindikana kushughulikia ombi la Float.' }));
 
     if ('error' in outcome) return { ok: false, error: outcome.error };
 
     if (approve && outcome.wakalaUid) {
+      if (!isFirebaseAdminSdkReady() && params.callerIdToken && outcome.wakalaPatch) {
+        await adminPatchOrDeleteFirestoreUserRest(
+          outcome.wakalaUid,
+          params.callerIdToken,
+          outcome.wakalaPatch,
+          false
+        );
+      }
       await dbAdmin.collection('wallet_transactions').doc(reqId).set(
         cleanUndefined({
           id: reqId,

@@ -38,7 +38,7 @@ type AuthTab = 'login' | 'signup';
 
 export default function Login() {
   const { t, language, setLanguage } = useLanguage();
-  const { signIn, login, signInGuest, user, loading: authLoading } = useAuth();
+  const { signIn, login, signInGuest, user, profile, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const redirectTarget = ((location.state as { from?: string } | null)?.from) || '/';
@@ -71,10 +71,22 @@ export default function Login() {
   const [swipeCompleted, setSwipeCompleted] = useState(false);
 
   useEffect(() => {
-    if (!authLoading && user) {
+    if (!authLoading && user && profile) {
+      const role = String(profile.role || '').toLowerCase();
+      const emailLower = String(profile.email || user.email || '').toLowerCase();
+      if (redirectTarget === '/') {
+        if (role === 'wakala' || role === 'agent' || emailLower.endsWith('@wakala.papo.tz')) {
+          navigate('/wakala/dashboard', { replace: true });
+          return;
+        }
+        if (role === 'merchant_pos' || role === 'merchant' || emailLower.endsWith('@merchant.papo.tz')) {
+          navigate('/merchant/dashboard', { replace: true });
+          return;
+        }
+      }
       navigate(redirectTarget, { replace: true });
     }
-  }, [user, authLoading, navigate, redirectTarget]);
+  }, [user, profile, authLoading, navigate, redirectTarget]);
 
   const performLogin = useCallback(async () => {
     if (loading) return;
@@ -95,7 +107,14 @@ export default function Login() {
     try {
       await login(trimmedEmail, password);
       toast.success(t('welcome_back'));
-      navigate(redirectTarget, { replace: true });
+      const lowerEmail = trimmedEmail.toLowerCase();
+      const resolvedDest =
+        redirectTarget === '/' && lowerEmail.endsWith('@wakala.papo.tz')
+          ? '/wakala/dashboard'
+          : redirectTarget === '/' && lowerEmail.endsWith('@merchant.papo.tz')
+          ? '/merchant/dashboard'
+          : redirectTarget;
+      navigate(resolvedDest, { replace: true });
     } catch (error: unknown) {
       setSwipeCompleted(false);
       setDragOffset(0);

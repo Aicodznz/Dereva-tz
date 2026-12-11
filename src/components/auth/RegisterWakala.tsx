@@ -85,14 +85,41 @@ export default function RegisterWakala() {
         ? formData.email.trim()
         : `${formData.phone.replace(/\D/g, '') || 'wakala'}@wakala.papo.tz`;
 
-      await signUp(emailToUse, formData.pin.padEnd(6, '0'), 'wakala', wakalaProfile);
+      const cred = await signUp(emailToUse, formData.pin.padEnd(6, '0'), 'wakala', {
+        ...wakalaProfile,
+        wakalaStationId: generatedWakalaId,
+      });
+      const registeredUid = cred?.user?.uid || '';
       try {
         localStorage.setItem(
           'papopay_current_wakala',
-          JSON.stringify({ ...wakalaProfile, wakalaFloatBalance: floatAmount, commissionEarned: 0 })
+          JSON.stringify({
+            ...wakalaProfile,
+            ownerUid: registeredUid,
+            wakalaFloatBalance: floatAmount,
+            commissionEarned: 0,
+          })
         );
         localStorage.setItem('papopay_active_role', 'wakala');
       } catch {}
+
+      if (cred?.user) {
+        try {
+          const idToken = await cred.user.getIdToken();
+          await fetch('/api/wakala/register-sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              ...wakalaProfile,
+              email: emailToUse,
+            }),
+          });
+        } catch {}
+      }
+
       toast.success(`Hongera! Kituo cha Wakala ${formData.businessName} kimesajiliwa kikamilifu.`);
       navigate('/wakala/dashboard', { replace: true });
     } catch (err: any) {

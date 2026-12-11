@@ -86,7 +86,9 @@ function PapoPayRoute({ children }: { children: React.ReactNode }) {
 function WakalaRoute({ children }: { children: React.ReactNode }) {
   const { user, profile, loading } = useAuth();
   const location = useLocation();
-  if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  if (loading || (user && !profile)) {
+    return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  }
   if (!user) {
     return <Navigate to="/wakala/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
   }
@@ -95,7 +97,14 @@ function WakalaRoute({ children }: { children: React.ReactNode }) {
     role === 'wakala' ||
     role === 'agent' ||
     role === 'admin' ||
-    Boolean((profile as any)?.wakalaId || (profile as any)?.wakalaStationId || (profile as any)?.wakalaCode) ||
+    Boolean(
+      (profile as any)?.wakalaId ||
+        (profile as any)?.wakalaStationId ||
+        (profile as any)?.wakalaCode ||
+        (profile as any)?.agentName
+    ) ||
+    typeof (profile as any)?.wakalaFloatBalance === 'number' ||
+    typeof (profile as any)?.wakalaCommissionBalance === 'number' ||
     String(user.email || '').toLowerCase().endsWith('@wakala.papo.tz');
   if (profile && !hasWakalaIdentity) {
     return <Navigate to="/" replace />;
@@ -106,7 +115,9 @@ function WakalaRoute({ children }: { children: React.ReactNode }) {
 function MerchantRoute({ children }: { children: React.ReactNode }) {
   const { user, profile, loading } = useAuth();
   const location = useLocation();
-  if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  if (loading || (user && !profile)) {
+    return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  }
   if (!user) {
     return <Navigate to="/merchant/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
   }
@@ -117,6 +128,8 @@ function MerchantRoute({ children }: { children: React.ReactNode }) {
     role === 'vendor' ||
     role === 'admin' ||
     Boolean((profile as any)?.posTerminalId || (profile as any)?.merchantStationId || (profile as any)?.merchantStoreName) ||
+    typeof (profile as any)?.merchantUnsettledBalance === 'number' ||
+    typeof (profile as any)?.merchantSalesTotal === 'number' ||
     String(user.email || '').toLowerCase().endsWith('@merchant.papo.tz');
   if (profile && !hasMerchantIdentity) {
     return <Navigate to="/" replace />;

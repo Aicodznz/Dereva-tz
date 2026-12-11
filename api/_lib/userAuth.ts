@@ -274,15 +274,46 @@ export async function authorizePortalRole(
         !isAdminDoc ? fetchFirestoreDocRestWithToken('admins', caller.uid, idToken) : Promise.resolve(null),
         !userSnap?.exists ? fetchFirestoreDocRestWithToken('users', caller.uid, idToken) : Promise.resolve(null),
       ]);
-      if (restAdmin) isAdminDoc = true;
-      if (restUser) userData = { ...restUser, ...userData };
+      if (restAdmin) {
+        isAdminDoc = true;
+        syncInMemoryFirestoreDoc('admins', caller.uid, restAdmin, true);
+      }
+      if (restUser) {
+        userData = { ...restUser, ...userData };
+        syncInMemoryFirestoreDoc('users', caller.uid, userData, true);
+      }
     }
 
     if (isAdminDoc) {
       return { ok: true, user: caller, role: 'admin', userData: userData && Object.keys(userData).length > 0 ? userData : { role: 'admin' } };
     }
 
-    const userRole = String(userData.role || 'customer').toLowerCase();
+    let userRole = String(userData.role || 'customer').toLowerCase();
+    if (userRole === 'customer' || !userRole) {
+      if (
+        emailLower.endsWith('@wakala.papo.tz') ||
+        Boolean(userData.wakalaId || userData.wakalaStationId || userData.wakalaCode || userData.agentName) ||
+        typeof userData.wakalaFloatBalance === 'number' ||
+        typeof userData.wakalaCommissionBalance === 'number'
+      ) {
+        userRole = 'wakala';
+        userData = { ...userData, role: 'wakala' };
+        if (dbAdmin) {
+          syncInMemoryFirestoreDoc('users', caller.uid, { role: 'wakala' }, true);
+        }
+      } else if (
+        emailLower.endsWith('@merchant.papo.tz') ||
+        Boolean(userData.posTerminalId || userData.merchantStationId || userData.merchantStoreName) ||
+        typeof userData.merchantUnsettledBalance === 'number' ||
+        typeof userData.merchantSalesTotal === 'number'
+      ) {
+        userRole = 'merchant_pos';
+        userData = { ...userData, role: 'merchant_pos' };
+        if (dbAdmin) {
+          syncInMemoryFirestoreDoc('users', caller.uid, { role: 'merchant_pos' }, true);
+        }
+      }
+    }
     const normalizedAllowed = new Set(allowedRoles.map((r) => String(r).toLowerCase()));
 
     if (userRole === 'admin' || normalizedAllowed.has(userRole)) {
@@ -314,7 +345,7 @@ export async function authorizePortalRole(
       return { ok: true, user: caller, role: userRole, userData };
     }
 
-    // Check /wakalas/{uid} ownership doc via REST/Admin as fallback when role field is unset
+    // Check /wakalas/{uid} or existing float_requests ownership doc as fallback when role field is unset
     if (normalizedAllowed.has('wakala')) {
       const wakalaSnap = dbAdmin
         ? await dbAdmin.collection('wakalas').doc(caller.uid).get().catch(() => null)
@@ -326,7 +357,28 @@ export async function authorizePortalRole(
           ? await fetchFirestoreDocRestWithToken('wakalas', caller.uid, idToken)
           : null;
       if (wakalaData) {
-        return { ok: true, user: caller, role: 'wakala', userData: { ...userData, role: userData.role || 'wakala' } };
+        const merged = { ...userData, ...wakalaData, role: 'wakala' };
+        syncInMemoryFirestoreDoc('users', caller.uid, merged, true);
+        return { ok: true, user: caller, role: 'wakala', userData: merged };
+      }
+      if (dbAdmin) {
+        const floatReqSnap = await dbAdmin
+          .collection('float_requests')
+          .where('wakalaUid', '==', caller.uid)
+          .limit(1)
+          .get()
+          .catch(() => null);
+        if (floatReqSnap && !floatReqSnap.empty) {
+          const reqRow = floatReqSnap.docs[0]?.data() || {};
+          const recovered = {
+            ...userData,
+            role: 'wakala',
+            businessName: userData.businessName || reqRow.wakalaName,
+            phone: userData.phone || reqRow.wakalaPhone,
+          };
+          syncInMemoryFirestoreDoc('users', caller.uid, recovered, true);
+          return { ok: true, user: caller, role: 'wakala', userData: recovered };
+        }
       }
     }
 

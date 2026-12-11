@@ -112,6 +112,7 @@ import {
   saveMerchantProduct,
   submitMerchantSettlement,
   submitWakalaFloatTopUp,
+  syncWakalaRegistrationServer,
   topUpCustomerStudentCard,
   updateCustomerVirtualCard,
   withdrawWakalaCommission,
@@ -2290,6 +2291,33 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
+  app.post("/api/wakala/register-sync", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "wakala",
+        "agent",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await syncWakalaRegistrationServer(dbAdmin, roleCheck.user.uid, {
+        wakalaId: typeof body.wakalaId === "string" ? body.wakalaId : undefined,
+        businessName: typeof body.businessName === "string" ? body.businessName : undefined,
+        agentName: typeof body.agentName === "string" ? body.agentName : undefined,
+        fullName: typeof body.fullName === "string" ? body.fullName : undefined,
+        phone: typeof body.phone === "string" ? body.phone : undefined,
+        email: roleCheck.user.email || (typeof body.email === "string" ? body.email : undefined),
+        location: typeof body.location === "string" ? body.location : undefined,
+        nidaNumber: typeof body.nidaNumber === "string" ? body.nidaNumber : undefined,
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to sync wakala profile" });
+    }
+  });
+
   app.post("/api/wakala/float-topup", async (req, res) => {
     try {
       const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
@@ -2301,12 +2329,17 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
       }
       const body = req.body || {};
-      const result = await submitWakalaFloatTopUp(dbAdmin, roleCheck.user.uid, {
-        amount: Number(body.amount || 0),
-        method: ["mpesa", "tigo", "bank", "admin_request"].includes(body.method) ? body.method : "mpesa",
-        reference: typeof body.reference === "string" ? body.reference : undefined,
-        note: typeof body.note === "string" ? body.note : undefined,
-      });
+      const result = await submitWakalaFloatTopUp(
+        dbAdmin,
+        roleCheck.user.uid,
+        {
+          amount: Number(body.amount || 0),
+          method: ["mpesa", "tigo", "bank", "admin_request"].includes(body.method) ? body.method : "mpesa",
+          reference: typeof body.reference === "string" ? body.reference : undefined,
+          note: typeof body.note === "string" ? body.note : undefined,
+        },
+        roleCheck.userData
+      );
       if (!result.ok) return res.status(400).json(result);
       return res.json(result);
     } catch (err: any) {
@@ -3727,6 +3760,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if ('error' in authRes) {
         return res.status(authRes.status).json({ ok: false, error: authRes.error });
       }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
       const result = await adminManageWakala(dbAdmin, {
         uid: body.uid,
@@ -3738,6 +3772,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         reason: body.reason,
         actorUid: authRes.admin.uid,
         actorEmail: authRes.admin.email,
+        callerIdToken,
       });
       if (!result.ok) {
         return res.status(400).json(result);
@@ -3755,6 +3790,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if ('error' in authRes) {
         return res.status(authRes.status).json({ ok: false, error: authRes.error });
       }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
       const result = await adminManageTerminalAndRequest(dbAdmin, {
         action: body.action,
@@ -3767,6 +3803,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         externalReference: body.externalReference,
         actorUid: authRes.admin.uid,
         actorEmail: authRes.admin.email,
+        callerIdToken,
       });
       if (!result.ok) {
         return res.status(400).json(result);

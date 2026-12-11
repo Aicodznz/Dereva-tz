@@ -24,6 +24,42 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function recoverEffectiveRole(rawData: Record<string, any> | null | undefined, authEmail?: string | null): UserRole {
+  const data = rawData || {};
+  const emailLower = String(data.email || authEmail || '').toLowerCase();
+  const rawRole = String(data.role || '').toLowerCase();
+
+  if (rawRole === 'admin') return 'admin';
+  if (rawRole === 'driver' || rawRole === 'rider') return 'rider';
+  if (rawRole === 'wakala' || rawRole === 'agent') return 'wakala';
+  if (rawRole === 'merchant_pos' || rawRole === 'merchant') return 'merchant_pos';
+  if (rawRole === 'vendor') return 'vendor';
+  if (rawRole === 'fundi' || rawRole === 'handyman') return rawRole as UserRole;
+
+  // Recover specific portal roles if role field is missing or was inadvertently reset to 'customer'
+  if (
+    emailLower.endsWith('@wakala.papo.tz') ||
+    Boolean(data.wakalaId || data.wakalaStationId || data.wakalaCode || data.agentName || data.wakalaBusinessName) ||
+    typeof data.wakalaFloatBalance === 'number' ||
+    typeof data.wakalaCommissionBalance === 'number'
+  ) {
+    return 'wakala';
+  }
+  if (
+    emailLower.endsWith('@merchant.papo.tz') ||
+    Boolean(data.posTerminalId || data.merchantStationId || data.merchantStoreName) ||
+    typeof data.merchantUnsettledBalance === 'number' ||
+    typeof data.merchantSalesTotal === 'number'
+  ) {
+    return 'merchant_pos';
+  }
+  if (data.driverType || data.vehicleType || data.licensePlate || data.licenseNumber) {
+    return 'rider';
+  }
+
+  return (rawData?.role as UserRole) || 'customer';
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -37,9 +73,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       if (currentUser) {
         sessionStartedAtRef.current = Date.now();
-      }
-      setUser(currentUser);
-      if (!currentUser) {
+        setLoading(true);
+        setUser(currentUser);
+      } else {
+        setUser(null);
         setProfile(null);
         setStaffProfile(null);
         setLoading(false);
@@ -75,7 +112,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       console.warn("Live staff profile sync warning:", error);
     });
 
-    // 2. Subscribe to driver/passenger profile with live updates
+    // Helper: recover Wakala profile from /wakalas/{uid}, UID-bound localStorage, or /api/wakala/profile
+    const tryRecoverWakalaMetadata = async (): Promise<Record<string, any> | null> => {
+      try {
+        const wakalaSnap = await getDoc(doc(db, 'wakalas', user.uid)).catch(() => null);
+        if (wakalaSnap?.exists()) {
+          return wakalaSnap.data() || {};
+        }
+      } catch {}
+
+      let localWakala: Record<string, any> | null = null;
+      let hasWakalaHint =
+        String(user.email || '').toLowerCase().endsWith('@wakala.papo.tz') ||
+        (typeof window !== 'undefined' && window.location.pathname.startsWith('/wakala'));
+      try {
+        const rawLocal = localStorage.getItem('papopay_current_wakala');
+        if (rawLocal) {
+          const parsed = JSON.parse(rawLocal);
+          if (parsed && parsed.ownerUid && parsed.ownerUid === user.uid) {
+            localWakala = parsed;
+            hasWakalaHint = true;
+          }
+        }
+      } catch {}
+
+      if (hasWakalaHint) {
+        try {
+          const idToken = await user.getIdToken();
+          const resp = await fetch('/api/wakala/profile', {
+            headers: { Authorization: `Bearer ${idToken}` },
+            cache: 'no-store',
+          });
+          if (resp.ok) {
+            const json = await resp.json().catch(() => null);
+            if (json?.ok && json?.profile) {
+              return {
+                wakalaId: json.profile.wakalaId,
+                wakalaStationId: json.profile.wakalaId,
+                businessName: json.profile.businessName,
+                location: json.profile.location,
+                phone: json.profile.phone,
+                wakalaFloatBalance: json.profile.floatBalance,
+                wakalaCommissionBalance: json.profile.commissionBalance,
+                role: 'wakala',
+              };
+            }
+          }
+        } catch {}
+      }
+
+      return localWakala ? { ...localWakala, role: 'wakala' } : null;
+    };
+
+    // 2. Subscribe to user profile with live updates & role self-healing
     let hasSeenInitialProfileSnap = false;
     let initialForceLogoutAt: number | null = null;
     const unsubProfile = onSnapshot(doc(db, 'users', user.uid), async (docSnap) => {
@@ -104,7 +193,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (docSnap.exists()) {
-          const rawData = docSnap.data() as any;
+          let rawData: Record<string, any> = docSnap.data() || {};
 
           const rawForceLogoutAt = typeof rawData.forceLogoutAt === 'number' ? rawData.forceLogoutAt : null;
           if (!hasSeenInitialProfileSnap) {
@@ -147,18 +236,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             return;
           }
           
-          // Auto-normalize driver role and recover rider state if driver details exist
-          let effectiveRole: UserRole = rawData.role || 'customer';
-          if ((effectiveRole as string) === 'driver') {
-            effectiveRole = 'rider';
-          } else if (effectiveRole === 'customer' || !effectiveRole) {
-            if (rawData.driverType || rawData.vehicleType || rawData.licensePlate || rawData.licenseNumber) {
-              effectiveRole = 'rider';
+          let effectiveRole = recoverEffectiveRole(rawData, user.email);
+          if (effectiveRole === 'customer') {
+            const recoveredWakala = await tryRecoverWakalaMetadata();
+            if (recoveredWakala) {
+              rawData = {
+                ...recoveredWakala,
+                ...rawData,
+                wakalaId: rawData.wakalaId || recoveredWakala.wakalaId,
+                wakalaStationId: rawData.wakalaStationId || recoveredWakala.wakalaStationId || recoveredWakala.wakalaId,
+                businessName: rawData.businessName || recoveredWakala.businessName,
+                role: 'wakala',
+              };
+              effectiveRole = 'wakala';
             }
           }
 
+          // Self-heal Firestore role field if it was missing or drifted back to customer
+          const storedRole = String(rawData.role || '').toLowerCase();
+          if (effectiveRole !== 'customer' && storedRole !== effectiveRole) {
+            const healPatch: Record<string, any> = {
+              role: effectiveRole,
+              updatedAt: serverTimestamp(),
+            };
+            if (effectiveRole === 'wakala') {
+              if (rawData.wakalaId) healPatch.wakalaId = rawData.wakalaId;
+              if (rawData.wakalaStationId) healPatch.wakalaStationId = rawData.wakalaStationId;
+              if (rawData.businessName) healPatch.businessName = rawData.businessName;
+            }
+            updateDoc(doc(db, 'users', user.uid), healPatch).catch(() => {});
+          }
+
           const normalizedProfile: UserProfile = {
-            ...rawData,
+            ...(rawData as any),
+            uid: rawData.uid || user.uid,
+            email: rawData.email || user.email || '',
             role: effectiveRole
           };
 
@@ -166,19 +278,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setStaffProfile(null);
           setLoading(false);
         } else {
-          if (isSigningUpRef.current) {
-            // Wait for signUp() to write the exact role/station document before auto-creating fallback customer profile
+          if (isSigningUpRef.current || (docSnap as any)?.metadata?.fromCache) {
+            // Wait for signUp() or authoritative server snapshot before auto-creating fallback profile
             return;
           }
-          // Check if driver document exists in 'drivers' collection
-          const driverDocRef = doc(db, 'drivers', user.uid);
-          const driverSnap = await getDoc(driverDocRef);
+          // Check if driver or wakala document exists before falling back to customer
+          const [driverSnap, recoveredWakala] = await Promise.all([
+            getDoc(doc(db, 'drivers', user.uid)).catch(() => null),
+            tryRecoverWakalaMetadata(),
+          ]);
 
           const currentUser = auth.currentUser;
           if (currentUser) {
             const isAdminEmail = currentUser.email === 'aicodtznation@gmail.com';
+            const emailLower = String(currentUser.email || '').toLowerCase();
             
-            if (driverSnap.exists()) {
+            if (driverSnap?.exists()) {
               const driverData = driverSnap.data();
               const driverProfile: any = {
                 uid: currentUser.uid,
@@ -199,12 +314,45 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 updatedAt: serverTimestamp(),
               };
 
-              await setDoc(doc(db, 'users', currentUser.uid), driverProfile);
+              await setDoc(doc(db, 'users', currentUser.uid), driverProfile, { merge: true });
               setProfile(driverProfile);
               setStaffProfile(null);
               setLoading(false);
               return;
             }
+
+            if (recoveredWakala || emailLower.endsWith('@wakala.papo.tz')) {
+              const wk = recoveredWakala || {};
+              const wakalaProfileDoc: any = {
+                uid: currentUser.uid,
+                ownerUid: currentUser.uid,
+                email: currentUser.email || wk.email || '',
+                displayName: wk.agentName || wk.fullName || wk.businessName || currentUser.displayName || 'Wakala wa PapoPay',
+                fullName: wk.fullName || wk.agentName || wk.businessName || currentUser.displayName || 'Wakala wa PapoPay',
+                photoURL: currentUser.photoURL || '',
+                role: 'wakala',
+                ...(wk.wakalaId ? { wakalaId: wk.wakalaId, wakalaStationId: wk.wakalaStationId || wk.wakalaId } : {}),
+                ...(wk.businessName ? { businessName: wk.businessName } : {}),
+                ...(wk.phone ? { phone: wk.phone, phoneNumber: wk.phone } : {}),
+                ...(wk.location ? { location: wk.location } : {}),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              };
+              await setDoc(doc(db, 'users', currentUser.uid), wakalaProfileDoc, { merge: true });
+              setProfile({
+                ...wakalaProfileDoc,
+                ...(typeof wk.wakalaFloatBalance === 'number' ? { wakalaFloatBalance: wk.wakalaFloatBalance } : {}),
+              });
+              setStaffProfile(null);
+              setLoading(false);
+              return;
+            }
+
+            const inferredRole: UserRole = isAdminEmail
+              ? 'admin'
+              : emailLower.endsWith('@merchant.papo.tz')
+              ? 'merchant_pos'
+              : 'customer';
 
             const newProfile: any = {
               uid: currentUser.uid,
@@ -212,12 +360,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               displayName: currentUser.displayName || (isAdminEmail ? 'Super Admin' : ''),
               fullName: currentUser.displayName || (isAdminEmail ? 'Super Admin' : ''),
               photoURL: currentUser.photoURL || '',
-              role: isAdminEmail ? 'admin' : 'customer',
+              role: inferredRole,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             };
 
-            await setDoc(doc(db, 'users', currentUser.uid), newProfile);
+            await setDoc(doc(db, 'users', currentUser.uid), newProfile, { merge: true });
             setProfile(newProfile);
             setStaffProfile(null);
           }
@@ -403,6 +551,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const newProfile: any = {
         uid: newUser.uid,
+        ownerUid: newUser.uid,
         email: newUser.email || cleanEmail,
         displayName: extraData?.fullName || '',
         fullName: extraData?.fullName || '',
@@ -414,11 +563,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
       
       const dbFields = [
+        'ownerUid',
         'phoneNumber', 'phone', 'normalizedPhone', 'gender', 'city', 'address', 'approvalStatus', 'status', 
         'driverType', 'vehicleType', 'vehicleBrand', 'vehicleModel', 'vehicleColor', 
         'licensePlate', 'vehicleYear', 'carryingCapacity', 'category', 'businessName', 
         'tinNumber', 'hotelDescription', 'location', 'nidaNumber', 'licenseNumber',
-        'wakalaId', 'agentName', 'posTerminalId', 'merchantCategory', 'merchantStoreName',
+        'wakalaId', 'wakalaStationId', 'wakalaCode', 'wakalaBusinessName', 'agentName',
+        'posTerminalId', 'merchantStationId', 'merchantCategory', 'merchantStoreName',
         'ownerName', 'settlementAccount'
       ];
       if (extraData) {
@@ -429,7 +580,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       }
       
-      await setDoc(doc(db, 'users', newUser.uid), newProfile);
+      await setDoc(doc(db, 'users', newUser.uid), newProfile, { merge: true });
       
       // If rider/driver, also sync to drivers collection
       if ((role === 'rider' || (role as string) === 'driver') && extraData) {
@@ -543,11 +694,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           },
           { merge: true }
         ).catch(() => {});
+        const inferredActivityRole = cleanEmail.endsWith('@wakala.papo.tz')
+          ? 'wakala'
+          : cleanEmail.endsWith('@merchant.papo.tz')
+          ? 'merchant_pos'
+          : 'customer';
         logUserActivity({
           uid: cred.user.uid,
           userName: cred.user.displayName || cleanEmail.split('@')[0],
           userEmail: cleanEmail,
-          role: 'customer',
+          role: inferredActivityRole,
           action: 'LOGIN_EMAIL',
           title: 'Ameingia kwenye mfumo (Login)',
           details: `Email: ${cleanEmail}`,

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
+import { auth } from '../../firebase';
 import { toast } from 'sonner';
 
 export default function WakalaLogin() {
@@ -22,7 +23,7 @@ export default function WakalaLogin() {
   const [phoneOrEmail, setPhoneOrEmail] = useState('');
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
-  const { login, user, profile, loading: authLoading } = useAuth();
+  const { login, logout, user, profile, loading: authLoading } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -32,7 +33,14 @@ export default function WakalaLogin() {
         role === 'wakala' ||
         role === 'agent' ||
         role === 'admin' ||
-        Boolean((profile as any)?.wakalaId || (profile as any)?.wakalaStationId || (profile as any)?.wakalaCode) ||
+        Boolean(
+          (profile as any)?.wakalaId ||
+            (profile as any)?.wakalaStationId ||
+            (profile as any)?.wakalaCode ||
+            (profile as any)?.agentName
+        ) ||
+        typeof (profile as any)?.wakalaFloatBalance === 'number' ||
+        typeof (profile as any)?.wakalaCommissionBalance === 'number' ||
         String(user.email || '').toLowerCase().endsWith('@wakala.papo.tz');
       if (isWakalaAccount) {
         navigate('/wakala/dashboard', { replace: true });
@@ -48,12 +56,77 @@ export default function WakalaLogin() {
     }
 
     setLoading(true);
-    const emailToUse = phoneOrEmail.includes('@')
-      ? phoneOrEmail.trim()
-      : `${phoneOrEmail.replace(/\D/g, '')}@wakala.papo.tz`;
+    const trimmed = phoneOrEmail.trim();
+    const candidateEmails: string[] = [];
+    if (trimmed.includes('@')) {
+      candidateEmails.push(trimmed.toLowerCase());
+    } else {
+      const digits = trimmed.replace(/\D/g, '');
+      candidateEmails.push(`${digits}@wakala.papo.tz`);
+      if (digits.startsWith('255') && digits.length === 12) {
+        candidateEmails.push(`0${digits.slice(3)}@wakala.papo.tz`);
+      } else if (digits.startsWith('0') && digits.length === 10) {
+        candidateEmails.push(`255${digits.slice(1)}@wakala.papo.tz`);
+      } else if (digits.length === 9 && /^[67]/.test(digits)) {
+        candidateEmails.push(`0${digits}@wakala.papo.tz`);
+        candidateEmails.push(`255${digits}@wakala.papo.tz`);
+      }
+    }
+    const secret = pin.padEnd(6, '0');
 
     try {
-      await login(emailToUse, pin.padEnd(6, '0'));
+      let lastError: any = null;
+      let loggedIn = false;
+      for (const candidate of Array.from(new Set(candidateEmails))) {
+        try {
+          await login(candidate, secret);
+          loggedIn = true;
+          break;
+        } catch (err: any) {
+          lastError = err;
+          const c = err?.code || '';
+          if (c !== 'auth/user-not-found' && c !== 'auth/invalid-credential') {
+            throw err;
+          }
+        }
+      }
+      if (!loggedIn && lastError) {
+        throw lastError;
+      }
+
+      const currentUser = auth.currentUser;
+      if (currentUser) {
+        const idToken = await currentUser.getIdToken();
+        const verifyRes = await fetch('/api/wakala/profile', {
+          headers: { Authorization: `Bearer ${idToken}` },
+          cache: 'no-store',
+        }).catch(() => null);
+        const verifyJson = await verifyRes?.json().catch(() => null);
+        if (verifyRes && verifyRes.status === 403 && !String(currentUser.email || '').toLowerCase().endsWith('@wakala.papo.tz')) {
+          await logout();
+          toast.error('Akaunti hii haijasajiliwa kama kituo cha Wakala.');
+          return;
+        }
+        if (verifyRes?.ok && verifyJson?.profile) {
+          try {
+            localStorage.setItem(
+              'papopay_current_wakala',
+              JSON.stringify({
+                ownerUid: currentUser.uid,
+                wakalaId: verifyJson.profile.wakalaId,
+                businessName: verifyJson.profile.businessName,
+                location: verifyJson.profile.location,
+                phone: verifyJson.profile.phone,
+                wakalaFloatBalance: verifyJson.profile.floatBalance,
+                commissionEarned: verifyJson.profile.commissionBalance,
+                role: 'wakala',
+              })
+            );
+            localStorage.setItem('papopay_active_role', 'wakala');
+          } catch {}
+        }
+      }
+
       toast.success('Karibu kwenye Portal ya Wakala!');
       navigate('/wakala/dashboard', { replace: true });
     } catch (err: any) {

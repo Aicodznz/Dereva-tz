@@ -1465,11 +1465,16 @@ export async function upsertWakalaFaceCustomer(
   } else if (docId) {
     if (_opts?.callerIdToken) {
       const restDoc = await fetchFirestoreUserDocWithToken(docId, _opts.callerIdToken);
-      if (restDoc) existingData = restDoc.data;
+      if (restDoc) {
+        existingData = restDoc.data;
+        syncInMemoryFirestoreDoc('users', docId, existingData, true);
+      }
     }
-    if (!existingData && dbAdmin) {
+    if (dbAdmin) {
       const memSnap = await dbAdmin.collection('users').doc(docId).get().catch(() => null);
-      if (memSnap?.exists) existingData = memSnap.data() || {};
+      if (memSnap?.exists) {
+        existingData = { ...(existingData || {}), ...(memSnap.data() || {}) };
+      }
     }
   }
 
@@ -1665,7 +1670,20 @@ export async function upsertWakalaFaceCustomer(
     ...pinFields,
     nidaNumber: input.nidaNumber || existingData?.nidaNumber || prevVaultEntry?.dto?.nidaNumber,
     walletBalance: preservedBalance,
-    role: existingData?.role || 'customer',
+    role:
+      existingData?.role && existingData.role !== 'customer'
+        ? existingData.role
+        : existingData?.wakalaId ||
+          existingData?.wakalaStationId ||
+          existingData?.wakalaCode ||
+          typeof existingData?.wakalaFloatBalance === 'number' ||
+          String(existingData?.email || '').toLowerCase().endsWith('@wakala.papo.tz')
+        ? 'wakala'
+        : existingData?.posTerminalId ||
+          existingData?.merchantStationId ||
+          String(existingData?.email || '').toLowerCase().endsWith('@merchant.papo.tz')
+        ? 'merchant_pos'
+        : existingData?.role || 'customer',
     createdAt: existingData?.createdAt || new Date(),
     updatedAt: new Date(),
   });

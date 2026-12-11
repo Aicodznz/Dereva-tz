@@ -303,9 +303,14 @@ export async function getWakalaPortalProfile(
 ) {
   if (!dbAdmin || !uid) return null;
   const userRef = dbAdmin.collection('users').doc(uid);
-  const snap = await userRef.get().catch(() => null);
+  const wakalaRef = dbAdmin.collection('wakalas').doc(uid);
+  const [snap, wakalaSnap] = await Promise.all([
+    userRef.get().catch(() => null),
+    wakalaRef.get().catch(() => null),
+  ]);
   const dbData = snap?.exists ? snap.data() || {} : {};
-  const data = { ...(seedUserData || {}), ...dbData };
+  const wkData = wakalaSnap?.exists ? wakalaSnap.data() || {} : {};
+  const data = { ...wkData, ...(seedUserData || {}), ...dbData };
 
   // Ensure canonical station defaults exist once on server without wiping real values
   const floatBal = typeof data.wakalaFloatBalance === 'number' ? Number(data.wakalaFloatBalance) : 0;
@@ -328,19 +333,62 @@ export async function getWakalaPortalProfile(
       data.wakalaCode ||
       `TZ-WKL-${uid.slice(-5).toUpperCase()}`
   ).trim();
+  const businessName = String(
+    data.businessName ||
+      data.wakalaBusinessName ||
+      data.agentName ||
+      data.displayName ||
+      'Wakala wa PapoPay'
+  );
+  const location = typeof data.location === 'string' && data.location.trim() ? data.location : 'Tanzania';
+  const phone = String(data.phone || data.phoneNumber || data.normalizedPhone || '');
+
+  // Self-heal server users/{uid} & wakalas/{uid} docs so role is never lost
+  const preservedRole = String(data.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala';
+  if (!snap?.exists || String(dbData.role || '').toLowerCase() !== preservedRole || !wakalaSnap?.exists) {
+    const nowIso = new Date().toISOString();
+    await Promise.allSettled([
+      userRef.set(
+        cleanUndefined({
+          uid,
+          role: preservedRole,
+          wakalaId: canonicalWakalaId,
+          wakalaStationId: canonicalWakalaId,
+          businessName,
+          location,
+          phone: phone || undefined,
+          phoneNumber: phone || undefined,
+          email: data.email || undefined,
+          wakalaFloatBalance: floatBal,
+          wakalaCommissionBalance: commEarned,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      ),
+      wakalaRef.set(
+        cleanUndefined({
+          uid,
+          ownerUid: uid,
+          role: 'wakala',
+          wakalaId: canonicalWakalaId,
+          wakalaStationId: canonicalWakalaId,
+          businessName,
+          location,
+          phone: phone || undefined,
+          email: data.email || undefined,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      ),
+    ]);
+  }
 
   return {
     uid,
     wakalaId: canonicalWakalaId,
-    businessName: String(
-      data.businessName ||
-        data.wakalaBusinessName ||
-        data.agentName ||
-        data.displayName ||
-        'Wakala wa PapoPay'
-    ),
-    location: typeof data.location === 'string' && data.location.trim() ? data.location : 'Tanzania',
-    phone: String(data.phone || data.phoneNumber || data.normalizedPhone || ''),
+    businessName,
+    location,
+    phone,
     floatBalance: floatBal,
     commissionBalance: commEarned,
     totalCommissionEarned: Number(data.wakalaTotalCommissionEarned ?? commEarned),
@@ -352,6 +400,85 @@ export async function getWakalaPortalProfile(
   };
 }
 
+export async function syncWakalaRegistrationServer(
+  dbAdmin: any,
+  uid: string,
+  payload: {
+    wakalaId?: string;
+    businessName?: string;
+    agentName?: string;
+    fullName?: string;
+    phone?: string;
+    email?: string;
+    location?: string;
+    nidaNumber?: string;
+  }
+): Promise<{ ok: boolean; wakalaId: string }> {
+  const nowIso = new Date().toISOString();
+  const userRef = dbAdmin.collection('users').doc(uid);
+  const existingSnap = await userRef.get().catch(() => null);
+  const existing = existingSnap?.exists ? existingSnap.data() || {} : {};
+  const wakalaId = String(
+    payload.wakalaId || existing.wakalaId || existing.wakalaStationId || `TZ-WKL-${uid.slice(-5).toUpperCase()}`
+  ).trim();
+  const businessName = String(payload.businessName || existing.businessName || 'Wakala wa PapoPay').trim();
+  const fullName = String(payload.fullName || payload.agentName || existing.fullName || businessName).trim();
+  const phone = String(payload.phone || existing.phone || existing.phoneNumber || '').trim();
+  const location =
+    typeof payload.location === 'string' && payload.location.trim()
+      ? payload.location.trim()
+      : typeof existing.location === 'string' && existing.location.trim()
+      ? existing.location
+      : 'Tanzania';
+
+  await Promise.allSettled([
+    userRef.set(
+      cleanUndefined({
+        uid,
+        ownerUid: uid,
+        role: String(existing.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala',
+        wakalaId,
+        wakalaStationId: wakalaId,
+        businessName,
+        agentName: payload.agentName || fullName,
+        fullName,
+        displayName: fullName,
+        phone: phone || undefined,
+        phoneNumber: phone || undefined,
+        email: payload.email || existing.email || undefined,
+        location,
+        nidaNumber: payload.nidaNumber || existing.nidaNumber || undefined,
+        wakalaFloatBalance: typeof existing.wakalaFloatBalance === 'number' ? existing.wakalaFloatBalance : 0,
+        wakalaCommissionBalance:
+          typeof existing.wakalaCommissionBalance === 'number' ? existing.wakalaCommissionBalance : 0,
+        status: existing.status || 'active',
+        approvalStatus: existing.approvalStatus || 'pending',
+        updatedAt: nowIso,
+      }),
+      { merge: true }
+    ),
+    dbAdmin.collection('wakalas').doc(uid).set(
+      cleanUndefined({
+        uid,
+        ownerUid: uid,
+        role: 'wakala',
+        wakalaId,
+        wakalaStationId: wakalaId,
+        businessName,
+        agentName: payload.agentName || fullName,
+        phone: phone || undefined,
+        email: payload.email || existing.email || undefined,
+        location,
+        nidaNumber: payload.nidaNumber || existing.nidaNumber || undefined,
+        updatedAt: nowIso,
+      }),
+      { merge: true }
+    ),
+  ]);
+
+  return { ok: true, wakalaId };
+}
+
 export async function submitWakalaFloatTopUp(
   dbAdmin: any,
   uid: string,
@@ -360,7 +487,8 @@ export async function submitWakalaFloatTopUp(
     method: 'mpesa' | 'tigo' | 'bank' | 'admin_request';
     reference?: string;
     note?: string;
-  }
+  },
+  seedUserData?: Record<string, any>
 ): Promise<{
   ok: boolean;
   status?: 'pending' | 'completed';
@@ -377,7 +505,7 @@ export async function submitWakalaFloatTopUp(
 
   const userRef = dbAdmin.collection('users').doc(uid);
   const userSnap = await userRef.get().catch(() => null);
-  const uData = userSnap?.data() || {};
+  const uData = { ...(seedUserData || {}), ...(userSnap?.exists ? userSnap.data() || {} : {}) };
   if (uData.status === 'blocked' || uData.approvalStatus === 'suspended') {
     return { ok: false, error: 'Kituo chako kimesimamishwa kwa muda. Wasiliana na Admin.' };
   }
@@ -394,6 +522,35 @@ export async function submitWakalaFloatTopUp(
       : params.method === 'bank'
       ? 'CRDB / NMB Bank Transfer'
       : 'Ombi la Float kwa Admin';
+
+  // Ensure server user & wakalas records always preserve 'wakala' role before Admin approves float
+  await Promise.allSettled([
+    userRef.set(
+      cleanUndefined({
+        uid,
+        role: String(uData.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala',
+        businessName: uData.businessName || uData.displayName || undefined,
+        wakalaId: uData.wakalaId || uData.wakalaStationId || undefined,
+        wakalaStationId: uData.wakalaStationId || uData.wakalaId || undefined,
+        phone: uData.phone || uData.phoneNumber || undefined,
+        email: uData.email || undefined,
+        updatedAt: nowIso,
+      }),
+      { merge: true }
+    ),
+    dbAdmin.collection('wakalas').doc(uid).set(
+      cleanUndefined({
+        uid,
+        ownerUid: uid,
+        role: 'wakala',
+        businessName: uData.businessName || uData.displayName || undefined,
+        wakalaId: uData.wakalaId || uData.wakalaStationId || undefined,
+        phone: uData.phone || uData.phoneNumber || undefined,
+        updatedAt: nowIso,
+      }),
+      { merge: true }
+    ),
+  ]);
 
   // Store persistent request for Admin audit & confirmation (status pending until Admin approves, OR instant if wallet transfer)
   const record = {
