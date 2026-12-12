@@ -13,6 +13,7 @@ import LocationPicker from './LocationPicker';
 import WhatsAppAIAssistantModal from './common/WhatsAppAIAssistantModal';
 import SuperSplatViewerModal, { ScenePreset } from './common/SuperSplatViewerModal';
 import PapoCreditModal from './credit/PapoCreditModal';
+import { PWAInstallButton } from './common/PWAInstallButton';
 
 export default function Header() {
   const { language, setLanguage, t, isRTL } = useLanguage();
@@ -252,6 +253,8 @@ export default function Header() {
           </div>
 
           <div className="w-px h-4 sm:h-5 bg-border hidden sm:block mx-0.5" />
+
+          <PWAInstallButton variant="light" compact />
 
           {/* Theme Toggle */}
           <button 

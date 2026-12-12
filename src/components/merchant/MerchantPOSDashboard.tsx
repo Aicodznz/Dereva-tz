@@ -6,7 +6,7 @@ import {
   VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, 
   Clock, Coins, Plus, Trash2, ArrowRight, User, LogOut, 
-  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users, Lock, Edit3, AlertTriangle, Radio, Camera
+  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users, Lock, Edit3, AlertTriangle, Radio, Camera, SwitchCamera, Flashlight
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
@@ -37,6 +37,15 @@ import {
   BiometricEnrollmentMeta
 } from '../../lib/faceRegistry';
 import { toast } from 'sonner';
+import { PWAInstallButton } from '../common/PWAInstallButton';
+import { QrCameraScannerModal, ParsedPapoQrData } from '../common/QrCameraScannerModal';
+import {
+  attachStreamToVideo,
+  formatCameraPermissionErrorSw,
+  openMobileCameraStream,
+  setVideoTorchEnabled,
+  stopMediaStream,
+} from '../../lib/mobileCamera';
 
 export type MerchantCategory = 'duka' | 'mgahawa' | 'hotel' | 'other';
 
@@ -205,6 +214,7 @@ export default function MerchantPOSDashboard() {
   const [nfcMedium, setNfcMedium] = useState<'phone_nfc' | 'nfc_card' | 'qr_wallet'>('phone_nfc');
   const [isNfcReading, setIsNfcReading] = useState(false);
   const [isLookingUpNfc, setIsLookingUpNfc] = useState(false);
+  const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
 
   // Payment method mode: FacePay / NFCPay / PalmPay + Randomized Active Liveness Challenge
   const [biometricMode, setBiometricMode] = useState<'face' | 'nfc' | 'palm'>('face');
@@ -271,6 +281,10 @@ export default function MerchantPOSDashboard() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchEnabled, setTorchEnabled] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const isCameraOpenRef = useRef<boolean>(false);
   isCameraOpenRef.current = isCameraOpen;
   const cameraStartedAtRef = useRef<number>(0);
@@ -278,6 +292,7 @@ export default function MerchantPOSDashboard() {
   const pendingAutoScanCheckoutRef = useRef<boolean>(false);
   pendingAutoScanCheckoutRef.current = pendingAutoScanCheckout;
   const autoScanDebounceRef = useRef<number>(0);
+  const pendingCheckoutTxIdRef = useRef<{ signature: string; txId: string } | null>(null);
 
   const speak = (text: string) => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -295,53 +310,58 @@ export default function MerchantPOSDashboard() {
   const stopCamera = () => {
     autoScanDebounceRef.current = 0;
     setPendingAutoScanCheckout(false);
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      mediaStreamRef.current = null;
-    }
-    if (videoRef.current) {
-      const existing = videoRef.current.srcObject as MediaStream | null;
-      if (existing) {
-        existing.getTracks().forEach(t => t.stop());
-      }
-      videoRef.current.srcObject = null;
-    }
+    setTorchEnabled(false);
+    setTorchSupported(false);
+    stopMediaStream(mediaStreamRef.current, videoRef.current);
+    mediaStreamRef.current = null;
     setIsCameraOpen(false);
   };
 
-  const startCamera = async (): Promise<boolean> => {
+  const startCamera = async (facingOverride?: 'user' | 'environment'): Promise<boolean> => {
     try {
       stopCamera();
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
-          audio: false
-        });
-      } catch {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user' },
-            audio: false
-          });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        }
-      }
+      setCameraError(null);
+      const facingMode = facingOverride || cameraFacing;
+      const { stream, torchSupported: hasTorch } = await openMobileCameraStream({
+        facingMode,
+        idealWidth: 640,
+        idealHeight: 640,
+      });
       mediaStreamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
+      setTorchSupported(hasTorch);
+      setTorchEnabled(false);
+      await attachStreamToVideo(videoRef.current, stream);
       cameraStartedAtRef.current = Date.now();
       autoScanDebounceRef.current = 0;
       setVerificationPhase('idle');
       setIsCameraOpen(true);
       return true;
-    } catch {
+    } catch (err) {
       stopCamera();
-      toast.error('Kamera haikufunguka. Tafadhali ruhusu kamera kwenye kivinjari chako.');
+      const friendlyErr = formatCameraPermissionErrorSw(err);
+      setCameraError(friendlyErr);
+      toast.error(friendlyErr);
       return false;
+    }
+  };
+
+  const toggleCameraFacing = async () => {
+    const nextFacing = cameraFacing === 'user' ? 'environment' : 'user';
+    setCameraFacing(nextFacing);
+    if (isCameraOpenRef.current) {
+      await startCamera(nextFacing);
+    }
+    triggerHapticTap();
+    toast.info(nextFacing === 'environment' ? 'Kamera ya Nyuma (Kaunta) imewashwa' : 'Kamera ya Mbele (Selfie) imewashwa');
+  };
+
+  const toggleTorch = async () => {
+    const nextState = !torchEnabled;
+    const ok = await setVideoTorchEnabled(mediaStreamRef.current, nextState);
+    if (ok) {
+      setTorchEnabled(nextState);
+    } else {
+      toast.error('Tochi ya kamera haipatikani kwenye kamera hii.');
     }
   };
 
@@ -744,7 +764,7 @@ export default function MerchantPOSDashboard() {
     }
     const NdefCtor = typeof window !== 'undefined' ? (window as any).NDEFReader : undefined;
     if (!NdefCtor) {
-      toast.info('Kivinjari hiki hakina kisoma NFC cha hardware; ingiza Wallet ID (mf. PP...) au namba ya simu ya mteja.');
+      toast.info('Kifaa/kivinjari hiki hakina kisoma NFC cha hardware (kawaida kwenye iPhone/Desktop). Bofya "Skani QR" au ingiza Wallet ID ya mteja.');
       return;
     }
     try {
@@ -806,7 +826,8 @@ export default function MerchantPOSDashboard() {
     setVerificationPhase('verifying');
 
     try {
-      const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
+      const isMirrored = cameraFacing === 'user';
+      const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, isMirrored, 640);
       // Close hardware camera immediately after capturing the probe frame
       stopCamera();
 
@@ -843,7 +864,7 @@ export default function MerchantPOSDashboard() {
 
         const res = await identifyCustomerByPalm(frozenCanvas, palmPool, {
           mirrored: false,
-          sourceAlreadyMirrored: true,
+          sourceAlreadyMirrored: isMirrored,
           maxDistance: 0.70,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
@@ -1140,7 +1161,12 @@ export default function MerchantPOSDashboard() {
     // 1. NFCPay + Customer PIN Flow
     if (pendingNfcCustomer) {
       const nfcPayer = pendingNfcCustomer;
-      const txId = `POS-NFC-${Math.floor(100000 + Math.random() * 900000)}`;
+      const txSignature = `nfc:${nfcPayer.uid}:${chargeAmt}:${nfcMedium}`;
+      const txId =
+        pendingCheckoutTxIdRef.current?.signature === txSignature
+          ? pendingCheckoutTxIdRef.current.txId
+          : `POS-NFC-${Math.floor(100000 + Math.random() * 900000)}`;
+      pendingCheckoutTxIdRef.current = { signature: txSignature, txId };
       try {
         const headers = await getBiometricRequestHeaders();
         const res = await fetch('/api/merchant/nfc-checkout', {
@@ -1164,9 +1190,21 @@ export default function MerchantPOSDashboard() {
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok || !json?.ok) {
+          if (res.status === 409 || /tayari umekamilishwa|CONFLICT/i.test(String(json?.error || ''))) {
+            pendingCheckoutTxIdRef.current = null;
+            setShowPinModal(false);
+            setPendingNfcCustomer(null);
+            setNfcCustomerInput('');
+            setCustomerPinInput('');
+            setVerificationPhase('idle');
+            loadMerchantServerState();
+            toast.info('Muamala huu tayari umekamilishwa na kurekodiwa dukani.');
+            return;
+          }
           throw new Error(json?.error || 'Imeshindikana kukamilisha malipo ya NFCPay.');
         }
 
+        pendingCheckoutTxIdRef.current = null;
         setShowPinModal(false);
         setPendingNfcCustomer(null);
         setNfcCustomerInput('');
@@ -1255,7 +1293,12 @@ export default function MerchantPOSDashboard() {
       return;
     }
     const payer = pendingCheckoutPayer;
-    const txId = `POS-SALE-${Math.floor(100000 + Math.random() * 900000)}`;
+    const bioSig = `bio:${payer.uid || payer.id}:${chargeAmt}:${biometricMode}`;
+    const txId =
+      pendingCheckoutTxIdRef.current?.signature === bioSig
+        ? pendingCheckoutTxIdRef.current.txId
+        : `POS-SALE-${Math.floor(100000 + Math.random() * 900000)}`;
+    pendingCheckoutTxIdRef.current = { signature: bioSig, txId };
 
     try {
       const txRes = await recordWakalaFaceTransaction({
@@ -1299,6 +1342,7 @@ export default function MerchantPOSDashboard() {
         })),
       });
 
+      pendingCheckoutTxIdRef.current = null;
       setShowPinModal(false);
       setPendingCheckoutPayer(null);
       setCustomerPinInput('');
@@ -1364,8 +1408,19 @@ export default function MerchantPOSDashboard() {
       loadMerchantServerState();
       setTimeout(() => setVerificationPhase('idle'), 3500);
     } catch (txErr: any) {
-      toast.error(txErr?.message || 'Imeshindikana kukamilisha malipo. Hakiki PIN na salio la mteja.');
-      setVerificationPhase('idle');
+      const errMsg = String(txErr?.message || '');
+      if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
+        pendingCheckoutTxIdRef.current = null;
+        setShowPinModal(false);
+        setPendingCheckoutPayer(null);
+        setCustomerPinInput('');
+        setVerificationPhase('idle');
+        loadMerchantServerState();
+        toast.info('Muamala huu tayari umekamilishwa na kurekodiwa dukani.');
+      } else {
+        toast.error(errMsg || 'Imeshindikana kukamilisha malipo. Hakiki PIN na salio la mteja.');
+        setVerificationPhase('idle');
+      }
     } finally {
       setIsSubmittingPinTx(false);
     }
@@ -1477,6 +1532,8 @@ export default function MerchantPOSDashboard() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3">
+            <PWAInstallButton variant="dark" compact label="App ya POS" />
+
             <button
               type="button"
               onClick={() => setSoundEnabled(!soundEnabled)}
@@ -1967,14 +2024,24 @@ export default function MerchantPOSDashboard() {
                       Baada ya kugusa au kuingiza ID ya mteja, skrini ya kuweka PIN ya mteja itafunguka kuthibitisha malipo.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleStartPosWebNfcScan}
-                    className="px-4 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer transition-all"
-                  >
-                    <Radio className="w-4 h-4" />
-                    <span>{isNfcReading ? 'Inasikiliza NFC...' : 'Washa Kisoma NFC (Tap-to-Pay)'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleStartPosWebNfcScan}
+                      className="px-4 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer transition-all"
+                    >
+                      <Radio className="w-4 h-4" />
+                      <span>{isNfcReading ? 'Inasikiliza NFC...' : 'Washa Kisoma NFC'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsQrScannerOpen(true)}
+                      className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-xs uppercase tracking-wider flex items-center gap-2 cursor-pointer transition-all"
+                    >
+                      <QrCode className="w-4 h-4" />
+                      <span>Skani QR ya Mteja</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Wallet ID / Phone / QR Input Lookup */}
@@ -1994,8 +2061,16 @@ export default function MerchantPOSDashboard() {
                       value={nfcCustomerInput}
                       onChange={(e) => setNfcCustomerInput(e.target.value)}
                       placeholder="Mfano: PP1234567 au 0754..."
-                      className="flex-1 bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-violet-400"
+                      className="flex-1 min-w-0 bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-violet-400"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setIsQrScannerOpen(true)}
+                      className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-cyan-300 font-black text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                      title="Skani QR Pass ya Mteja kwa Kamera"
+                    >
+                      <QrCode className="w-4 h-4" />
+                    </button>
                     <button
                       type="submit"
                       disabled={isLookingUpNfc}
@@ -2045,9 +2120,9 @@ export default function MerchantPOSDashboard() {
                 playsInline
                 muted
                 autoPlay
-                className={`absolute inset-0 w-full h-full object-cover scale-x-[-1] transition-opacity duration-200 ${
-                  isCameraOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                }`}
+                className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+                  cameraFacing === 'user' ? 'scale-x-[-1]' : ''
+                } ${isCameraOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
               />
 
               {/* Face Mesh or Palm HandLandmarker Biometric Canvas */}
@@ -2056,7 +2131,7 @@ export default function MerchantPOSDashboard() {
                   videoRef={videoRef}
                   isVideoActive={isCameraOpen}
                   onPalmTracked={setLivePalmTrack}
-                  mirrored={true}
+                  mirrored={cameraFacing === 'user'}
                   phase={
                     verificationPhase === 'unregistered'
                       ? 'unregistered'
@@ -2077,7 +2152,7 @@ export default function MerchantPOSDashboard() {
                   videoRef={videoRef}
                   isVideoActive={isCameraOpen}
                   onFaceTracked={setLiveTrack}
-                  mirrored={true}
+                  mirrored={cameraFacing === 'user'}
                   phase={
                     verificationPhase === 'unregistered'
                       ? 'unregistered'
@@ -2098,38 +2173,51 @@ export default function MerchantPOSDashboard() {
 
               {/* Standby Overlay when Camera is Closed */}
               {!isCameraOpen && verificationPhase !== 'unregistered' && verificationPhase !== 'success' && (
-                <div className="absolute inset-0 z-30 bg-[#060b16]/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-3">
-                  <div className="w-16 h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_25px_rgba(6,182,212,0.2)]">
-                    <Camera className="w-8 h-8" />
+                <div className="absolute inset-0 z-30 bg-[#060b16]/95 backdrop-blur-md flex flex-col items-center justify-center p-5 text-center space-y-3">
+                  <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 flex items-center justify-center shadow-[0_0_25px_rgba(6,182,212,0.2)]">
+                    <Camera className="w-7 h-7 sm:w-8 sm:h-8" />
                   </div>
                   <div className="space-y-1 max-w-xs">
                     <h4 className="text-sm sm:text-base font-black text-white">
                       Kamera Imezimwa (Standby)
                     </h4>
                     <p className="text-[11px] text-neutral-400 leading-relaxed">
-                      Bofya kitufe hapa chini kufungua kamera kwa {biometricMode === 'palm' ? 'PalmPay' : 'FacePay'}. Baada ya kuskani itajifunga kiotomatiki.
+                      {cameraError
+                        ? cameraError
+                        : `Bofya kitufe hapa chini kufungua kamera kwa ${biometricMode === 'palm' ? 'PalmPay' : 'FacePay'}. Baada ya kuskani itajifunga kiotomatiki.`}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={isVerifying}
-                    onClick={() => {
-                      setVerificationPhase('idle');
-                      startCamera();
-                    }}
-                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
-                  >
-                    <Camera className="w-4 h-4" />
-                    <span>Washa Kamera Kuskani</span>
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isVerifying}
+                      onClick={() => {
+                        setVerificationPhase('idle');
+                        startCamera();
+                      }}
+                      className="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Washa Kamera Kuskani</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleCameraFacing}
+                      className="px-3.5 py-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-cyan-300 font-bold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                      title="Badili Kamera ya Mbele/Nyuma"
+                    >
+                      <SwitchCamera className="w-4 h-4" />
+                      <span>{cameraFacing === 'user' ? 'Mbele' : 'Nyuma'}</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
               {/* Top Corner AI Tag + Manual Camera Toggle (Only when camera is open) */}
               {isCameraOpen && (
                 <>
-                  <div className="absolute top-3 left-3 z-20 flex items-center gap-2 max-w-[64%]">
-                    <span className="px-3 py-1 rounded-xl bg-black/80 backdrop-blur-md text-[10px] font-mono text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 truncate tabular-nums">
+                  <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 max-w-[60%]">
+                    <span className="px-2.5 py-1 rounded-xl bg-black/80 backdrop-blur-md text-[10px] font-mono text-cyan-300 border border-cyan-500/30 flex items-center gap-1.5 truncate tabular-nums">
                       <Sparkles className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                       <span className="truncate">
                         {biometricMode === 'palm'
@@ -2143,16 +2231,39 @@ export default function MerchantPOSDashboard() {
                     </span>
                     <button
                       type="button"
+                      onClick={toggleCameraFacing}
+                      className="px-2 py-1 rounded-xl bg-black/80 hover:bg-black/95 border border-white/15 text-cyan-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                      title="Geuza Kamera (Mbele / Nyuma)"
+                    >
+                      <SwitchCamera className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{cameraFacing === 'user' ? 'Mbele' : 'Nyuma'}</span>
+                    </button>
+                    {torchSupported && cameraFacing === 'environment' && (
+                      <button
+                        type="button"
+                        onClick={toggleTorch}
+                        className={`px-2 py-1 rounded-xl border text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
+                          torchEnabled
+                            ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                            : 'bg-black/80 hover:bg-black/95 border-white/15 text-amber-300'
+                        }`}
+                        title="Washa/Zima Tochi ya Kamera"
+                      >
+                        <Flashlight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
                       onClick={() => stopCamera()}
-                      className="px-2.5 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                      className="px-2 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-rose-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
                     >
                       <X className="w-3 h-3" />
-                      <span>Funga</span>
+                      <span className="hidden sm:inline">Funga</span>
                     </button>
                   </div>
 
                   {/* HUD Mode Switcher */}
-                  <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-black/80 backdrop-blur-md p-1 rounded-xl border border-white/10 text-[10px]">
+                  <div className="hidden sm:flex absolute top-3 right-3 z-20 items-center gap-1 bg-black/80 backdrop-blur-md p-1 rounded-xl border border-white/10 text-[10px]">
                     {(['mesh', 'neural_box', 'liveness_depth'] as BiometricHudMode[]).map((m) => (
                       <button
                         key={m}
@@ -3021,6 +3132,21 @@ export default function MerchantPOSDashboard() {
           setVerificationPhase('idle');
           toast.success(`Kiganja cha ${newCust.name} kimesajiliwa kikamilifu! Sasa anaweza kulipa bili kwa kiganja.`, { icon: '✋' });
           speak(`Kiganja cha ${newCust.name.split(' ')[0]} kimesajiliwa kikamilifu kwenye kaunta.`);
+        }}
+      />
+
+      <QrCameraScannerModal
+        isOpen={isQrScannerOpen}
+        onClose={() => setIsQrScannerOpen(false)}
+        title="Skani QR Pass ya Mteja"
+        subtitle="Elekeza kamera kwenye QR Code ya PapoWallet ya mteja ili kumuomba PIN ya malipo."
+        manualPlaceholder="Au ingiza Wallet ID / Simu (mf. PP1234567)"
+        onScan={(parsed: ParsedPapoQrData) => {
+          const id = parsed.walletId || parsed.phone || parsed.stationCode || parsed.raw;
+          if (!id) return;
+          setNfcMedium('qr_wallet');
+          setNfcCustomerInput(id);
+          handleLookupNfcCustomer(id, true);
         }}
       />
     </div>

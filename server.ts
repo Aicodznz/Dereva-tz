@@ -3283,6 +3283,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const result = await executeCustomerNfcPay(dbAdmin, {
         uid: boundUid,
         phone: hasValidWaToken ? senderPhone : undefined,
+        txId: typeof body.txId === "string" ? body.txId : typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined,
         merchantName: String(body.merchantName || "PapoPay NFC"),
         description: String(body.description || "NFC Tap-to-Pay"),
         category: ["restaurant", "transport", "retail"].includes(body.category) ? body.category : "restaurant",
@@ -3294,7 +3295,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       }
 
       const notifyDigits = String(result.phone || senderPhone || "").replace(/\D/g, "");
-      if (notifyDigits.length >= 9) {
+      if (!result.deduped && notifyDigits.length >= 9) {
         sendMetaOutboundMessage({
           channel: "whatsapp",
           recipientId: notifyDigits,
@@ -3333,6 +3334,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const result = await executeStationQrPayment(dbAdmin, {
         uid: boundUid,
         phone: hasValidWaToken ? senderPhone : undefined,
+        txId: typeof body.txId === "string" ? body.txId : typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined,
         stationCode: String(body.stationCode || ""),
         operation: body.operation === "merchant_pay" ? "merchant_pay" : "wakala_withdraw",
         amount: Number(body.amount || 0),
@@ -3343,7 +3345,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(result.code === "INVALID_PIN" || result.code === "PIN_NOT_SET" || result.code === "LOCKED" ? 403 : 400).json(result);
       }
       const notifyDigits = String(result.phone || senderPhone || "").replace(/\D/g, "");
-      if (notifyDigits.length >= 9) {
+      if (!result.deduped && notifyDigits.length >= 9) {
         sendMetaOutboundMessage({
           channel: "whatsapp",
           recipientId: notifyDigits,

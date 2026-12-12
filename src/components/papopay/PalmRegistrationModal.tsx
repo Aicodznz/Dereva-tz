@@ -16,6 +16,7 @@ import {
   Check,
   Lock,
   SwitchCamera,
+  Flashlight,
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
@@ -36,6 +37,13 @@ import {
   RegisteredFaceCustomer,
   saveEnrolledPalmCustomer,
 } from '../../lib/faceRegistry';
+import {
+  attachStreamToVideo,
+  formatCameraPermissionErrorSw,
+  openMobileCameraStream,
+  setVideoTorchEnabled,
+  stopMediaStream,
+} from '../../lib/mobileCamera';
 
 interface PalmRegistrationModalProps {
   isOpen: boolean;
@@ -131,6 +139,9 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   const [isStageBusy, setIsStageBusy] = useState(false);
   const [autoCaptureEnabled, setAutoCaptureEnabled] = useState(true);
 
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchEnabled, setTorchEnabled] = useState(false);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const readyFramesRef = useRef<number>(0);
@@ -165,27 +176,40 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   }, [isOpen, initialName, initialPhone]);
 
   const stopCamera = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
-    }
+    setTorchEnabled(false);
+    setTorchSupported(false);
+    stopMediaStream(mediaStreamRef.current, videoRef.current);
+    mediaStreamRef.current = null;
   };
 
   const startCamera = async (facing: 'user' | 'environment' = cameraFacing) => {
     try {
       setCameraError(null);
-      stopCamera();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
+      stopMediaStream(mediaStreamRef.current);
+      mediaStreamRef.current = null;
+      const { stream, torchSupported: hasTorch } = await openMobileCameraStream({
+        facingMode: facing,
+        idealWidth: 640,
+        idealHeight: 480,
       });
       mediaStreamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-    } catch {
-      setCameraError('Kamera haipatikani. Tafadhali ruhusu matumizi ya kamera kwenye kivinjari.');
+      setTorchSupported(hasTorch);
+      setTorchEnabled(false);
+      await attachStreamToVideo(videoRef.current, stream);
+    } catch (err) {
+      setTorchSupported(false);
+      setTorchEnabled(false);
+      setCameraError(formatCameraPermissionErrorSw(err));
+    }
+  };
+
+  const toggleTorch = async () => {
+    const nextState = !torchEnabled;
+    const ok = await setVideoTorchEnabled(mediaStreamRef.current, nextState);
+    if (ok) {
+      setTorchEnabled(nextState);
+    } else {
+      toast.error('Tochi ya kamera haipatikani.');
     }
   };
 
@@ -635,7 +659,20 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
                     showCornerStats={false}
                   />
 
-                  <div className="absolute top-2.5 right-2.5 z-20">
+                  <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
+                    {torchSupported && cameraFacing === 'environment' && (
+                      <button
+                        type="button"
+                        onClick={toggleTorch}
+                        className={`px-2.5 py-1 rounded-full border text-[10px] font-bold flex items-center gap-1 cursor-pointer ${
+                          torchEnabled
+                            ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                            : 'bg-black/75 border-white/15 text-amber-300'
+                        }`}
+                      >
+                        <Flashlight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setCameraFacing((prev) => (prev === 'user' ? 'environment' : 'user'))}

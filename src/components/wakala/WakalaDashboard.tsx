@@ -9,7 +9,7 @@ import {
   LogOut, Wallet, Building2, Sliders, MapPin, Phone,
   Zap, Droplets, Tv, Send, FileText, ChevronRight, Camera,
   AlertTriangle, SwitchCamera, ChevronDown, ChevronUp, Users, CreditCard,
-  Lock, KeyRound, Download, Copy, Upload, Hand
+  Lock, KeyRound, Download, Copy, Upload, Hand, Flashlight
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
@@ -58,6 +58,14 @@ import {
   RegisteredFaceCustomer
 } from '../../lib/faceRegistry';
 import { toast } from 'sonner';
+import { PWAInstallButton } from '../common/PWAInstallButton';
+import {
+  attachStreamToVideo,
+  formatCameraPermissionErrorSw,
+  openMobileCameraStream,
+  setVideoTorchEnabled,
+  stopMediaStream,
+} from '../../lib/mobileCamera';
 
 export interface SimulatedCustomer {
   id: string;
@@ -237,6 +245,15 @@ export default function WakalaDashboard() {
   useEffect(() => {
     customersRef.current = customers;
   }, [customers]);
+  const pendingWakalaTxIdRef = useRef<{ signature: string; txId: string } | null>(null);
+  const getStableWakalaTxId = (signature: string, prefix: string) => {
+    if (pendingWakalaTxIdRef.current?.signature === signature) {
+      return pendingWakalaTxIdRef.current.txId;
+    }
+    const nextId = `${prefix}-${Math.floor(10000 + Math.random() * 89999)}`;
+    pendingWakalaTxIdRef.current = { signature, txId: nextId };
+    return nextId;
+  };
 
   // Helper to merge real Firestore/cloud customers (face-enrolled first) ahead of demo fallbacks
   const mergeCustomersWithDemo = (realList: RegisteredFaceCustomer[]): SimulatedCustomer[] => {
@@ -615,6 +632,8 @@ export default function WakalaDashboard() {
   // Mobile Phone View Tabs ('camera' | 'pos' | 'customers' | 'ledger')
   const [mobileTab, setMobileTab] = useState<'camera' | 'pos' | 'customers' | 'ledger'>('camera');
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [torchSupported, setTorchSupported] = useState<boolean>(false);
+  const [torchEnabled, setTorchEnabled] = useState<boolean>(false);
   const [isMetricsCollapsed, setIsMetricsCollapsed] = useState<boolean>(false);
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
   const isCameraOpenRef = useRef<boolean>(false);
@@ -641,62 +660,51 @@ export default function WakalaDashboard() {
     setIsCameraOpen(false);
     setLiveFaceDetected(false);
     setLiveConfidence(0);
+    setTorchEnabled(false);
+    setTorchSupported(false);
     facePresenceCountRef.current = 0;
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      mediaStreamRef.current = null;
-    }
-    if (videoRef.current) {
-      const srcObj = videoRef.current.srcObject as MediaStream | null;
-      if (srcObj && typeof srcObj.getTracks === 'function') {
-        srcObj.getTracks().forEach(t => t.stop());
-      }
-      videoRef.current.srcObject = null;
-    }
+    stopMediaStream(mediaStreamRef.current, videoRef.current);
+    mediaStreamRef.current = null;
   };
 
   const startCamera = async (facingModeParam?: 'user' | 'environment') => {
     try {
       setCameraError(null);
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
-        mediaStreamRef.current = null;
-      }
+      stopMediaStream(mediaStreamRef.current);
+      mediaStreamRef.current = null;
       const mode = facingModeParam || cameraFacing;
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: mode, width: { ideal: 640 }, height: { ideal: 640 } },
-          audio: false
-        });
-      } catch {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: mode },
-            audio: false
-          });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false
-          });
-        }
-      }
+      const { stream, torchSupported: hasTorch } = await openMobileCameraStream({
+        facingMode: mode,
+        idealWidth: 640,
+        idealHeight: 640,
+      });
       mediaStreamRef.current = stream;
+      setTorchSupported(hasTorch);
+      setTorchEnabled(false);
       cameraStartedAtRef.current = Date.now();
       facePresenceCountRef.current = 0;
       isCameraOpenRef.current = true;
       setIsCameraOpen(true);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
+      await attachStreamToVideo(videoRef.current, stream);
     } catch (err: any) {
       console.warn("Camera fallback active in Wakala", err);
       isCameraOpenRef.current = false;
       setIsCameraOpen(false);
-      setCameraError("Kamera haipatikani au imezuiwa kwenye kivinjari. Unaweza kuchagua mteja hapa chini kuthibitisha.");
-      toast.error("Kamera haikuweza kufunguka. Hakikisha ruhusa ya kamera imewashwa.");
+      setTorchSupported(false);
+      setTorchEnabled(false);
+      const friendlyMsg = formatCameraPermissionErrorSw(err);
+      setCameraError(friendlyMsg);
+      toast.error(friendlyMsg);
+    }
+  };
+
+  const toggleTorch = async () => {
+    const nextState = !torchEnabled;
+    const ok = await setVideoTorchEnabled(mediaStreamRef.current, nextState);
+    if (ok) {
+      setTorchEnabled(nextState);
+    } else {
+      toast.error("Tochi ya kamera haipatikani kwenye kifaa hiki.");
     }
   };
 
@@ -1685,7 +1693,7 @@ export default function WakalaDashboard() {
       speak(`Inathibitisha PIN na kuweka shilingi ${amt.toLocaleString()} kwenye akaunti ya ${matchedCustomer.name.split(' ')[0]}...`);
       try {
         const estCommission = Math.round(amt * rateFrac);
-        const newTxId = `WAK-DEP-${Math.floor(10000 + Math.random() * 89999)}`;
+        const newTxId = getStableWakalaTxId(`dep:${matchedCustomer.uid || matchedCustomer.id}:${amt}`, 'WAK-DEP');
 
         const txRes = await recordWakalaFaceTransaction({
           customer: {
@@ -1710,6 +1718,7 @@ export default function WakalaDashboard() {
           faceConfidence: matchedCustomer.matchConfidence
         });
 
+        pendingWakalaTxIdRef.current = null;
         const finalCommission = typeof txRes?.commission === 'number' ? txRes.commission : estCommission;
         playPaymentChime();
         triggerHapticTap();
@@ -1765,8 +1774,14 @@ export default function WakalaDashboard() {
       } catch (err: any) {
         console.error('Deposit failed:', err);
         const errMsg = err?.message || 'Hitilafu imetokea wakati wa kuweka pesa. Hakiki PIN ya mteja.';
-        toast.error(errMsg);
-        speak(errMsg);
+        if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
+          pendingWakalaTxIdRef.current = null;
+          setEnteredPin('');
+          toast.info('Muamala huu tayari umekamilishwa awali. Hakiki historia ya miamala.');
+        } else {
+          toast.error(errMsg);
+          speak(errMsg);
+        }
       } finally {
         setIsProcessingAction(false);
       }
@@ -1777,7 +1792,7 @@ export default function WakalaDashboard() {
 
     try {
       const estCommission = Math.round(amt * rateFrac);
-      const newTxId = `WAK-WTH-${Math.floor(10000 + Math.random() * 89999)}`;
+      const newTxId = getStableWakalaTxId(`wth:${matchedCustomer.uid || matchedCustomer.id}:${amt}`, 'WAK-WTH');
 
       const txRes = await recordWakalaFaceTransaction({
         customer: {
@@ -1802,6 +1817,7 @@ export default function WakalaDashboard() {
         faceConfidence: matchedCustomer.matchConfidence
       });
 
+      pendingWakalaTxIdRef.current = null;
       const finalCommission = typeof txRes?.commission === 'number' ? txRes.commission : estCommission;
       playPaymentChime();
       triggerHapticTap();
@@ -1850,9 +1866,15 @@ export default function WakalaDashboard() {
       }).catch(() => {});
     } catch (err: any) {
       console.error('Withdraw failed:', err);
-      const errMsg = err?.message || 'Imeshindikana kukamilisha kutoa pesa. Hakiki PIN au salio kwenye App/WhatsApp.';
-      toast.error(errMsg);
-      speak(errMsg);
+      const errMsg = String(err?.message || 'Imeshindikana kukamilisha kutoa pesa. Hakiki PIN au salio kwenye App/WhatsApp.');
+      if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
+        pendingWakalaTxIdRef.current = null;
+        setEnteredPin('');
+        toast.info('Muamala huu tayari umekamilishwa awali. Hakiki historia ya miamala.');
+      } else {
+        toast.error(errMsg);
+        speak(errMsg);
+      }
     } finally {
       setIsProcessingAction(false);
     }
@@ -2105,7 +2127,7 @@ export default function WakalaDashboard() {
       }
 
       const estCommission = Math.round(directPhoneAmount * (Math.max(0, Number(stationCommissionRate || 1.2)) / 100));
-      const newTxId = `WAK-DEP-${Math.floor(10000 + Math.random() * 89999)}`;
+      const newTxId = getStableWakalaTxId(`dir:${normPhone}:${directPhoneAmount}`, 'WAK-DEP');
       const targetName = existingCust?.name || directCustomerName.trim() || 'Mteja wa PapoPay';
       const targetAvatar = existingCust?.avatar || '';
 
@@ -2137,6 +2159,7 @@ export default function WakalaDashboard() {
         securityMethod: 'Direct Phone Deposit'
       });
 
+      pendingWakalaTxIdRef.current = null;
       const commission = typeof txRes?.commission === 'number' ? txRes.commission : estCommission;
       if (existingCust) {
         setMatchedCustomer(existingCust);
@@ -2199,7 +2222,7 @@ export default function WakalaDashboard() {
 
     try {
       const commission = Math.round(airtimeAmount * 0.03);
-      const newTxId = `WAK-AIR-${Math.floor(10000 + Math.random() * 89999)}`;
+      const newTxId = getStableWakalaTxId(`air:${matchedCustomer.uid || matchedCustomer.id}:${airtimeNetwork}:${airtimeAmount}`, 'WAK-AIR');
 
       await recordWakalaFaceTransaction({
         customer: {
@@ -2219,6 +2242,7 @@ export default function WakalaDashboard() {
         faceConfidence: matchedCustomer.matchConfidence
       });
 
+      pendingWakalaTxIdRef.current = null;
       playPaymentChime();
       triggerHapticTap();
       setCommissionEarned(prev => prev + commission);
@@ -2238,7 +2262,13 @@ export default function WakalaDashboard() {
       speak(`Vocha ya ${airtimeNetwork} ya shilingi ${airtimeAmount.toLocaleString()} imetumwa kwenye simu ya ${matchedCustomer.name.split(' ')[0]}.`);
       toast.success(`Vocha ya ${airtimeNetwork} TZS ${airtimeAmount.toLocaleString()} Imetumwa!`, { icon: '📱' });
     } catch (err: any) {
-      toast.error(err?.message || 'Imeshindwa kununua vocha. Mteja ahakiki salio lake kwenye App au WhatsApp.');
+      const errMsg = String(err?.message || '');
+      if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
+        pendingWakalaTxIdRef.current = null;
+        toast.info('Muamala huu tayari umekamilishwa awali.');
+      } else {
+        toast.error(errMsg || 'Imeshindwa kununua vocha. Mteja ahakiki salio lake kwenye App au WhatsApp.');
+      }
     } finally {
       setIsProcessingAction(false);
     }
@@ -2255,7 +2285,7 @@ export default function WakalaDashboard() {
 
     try {
       const commission = 500;
-      const newTxId = `WAK-BIL-${Math.floor(10000 + Math.random() * 89999)}`;
+      const newTxId = getStableWakalaTxId(`bil:${matchedCustomer.uid || matchedCustomer.id}:${billType}:${billMeterNumber.trim()}:${billAmount}`, 'WAK-BIL');
       const tokenLuku = billType === 'luku' ? `${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}` : undefined;
 
       await recordWakalaFaceTransaction({
@@ -2277,6 +2307,7 @@ export default function WakalaDashboard() {
         extraNote: tokenLuku ? `Token: ${tokenLuku}` : undefined
       });
 
+      pendingWakalaTxIdRef.current = null;
       playPaymentChime();
       triggerHapticTap();
       setCommissionEarned(prev => prev + commission);
@@ -2297,7 +2328,13 @@ export default function WakalaDashboard() {
       speak(`Bili ya ${billName} imelipwa kikamilifu. ${tokenLuku ? 'Token ya LUKU imetolewa.' : ''}`);
       toast.success(`Bili ya ${billName} TZS ${billAmount.toLocaleString()} Imelipwa!`, { icon: '⚡' });
     } catch (err: any) {
-      toast.error(err?.message || 'Imeshindwa kulipa bili. Mteja ahakiki salio lake kwenye App au WhatsApp.');
+      const errMsg = String(err?.message || '');
+      if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
+        pendingWakalaTxIdRef.current = null;
+        toast.info('Muamala huu tayari umekamilishwa awali.');
+      } else {
+        toast.error(errMsg || 'Imeshindwa kulipa bili. Mteja ahakiki salio lake kwenye App au WhatsApp.');
+      }
     } finally {
       setIsProcessingAction(false);
     }
@@ -2468,6 +2505,8 @@ export default function WakalaDashboard() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            <PWAInstallButton variant="dark" compact label="App ya Wakala" />
+
             {/* Quick Float Pill on Mobile */}
             <button
               type="button"
@@ -2990,9 +3029,24 @@ export default function WakalaDashboard() {
                     </span>
                   </div>
 
-                  {/* Camera Flip / Close Buttons */}
+                  {/* Camera Flip / Torch / Close Buttons */}
                   {isCameraOpen && (
                     <div className="pointer-events-auto flex items-center gap-1.5">
+                      {torchSupported && cameraFacing === 'environment' && (
+                        <button
+                          type="button"
+                          onClick={toggleTorch}
+                          className={`px-2.5 py-1 rounded-full backdrop-blur-md border flex items-center gap-1 text-[10px] sm:text-[11px] font-bold shadow-lg cursor-pointer active:scale-95 transition-all ${
+                            torchEnabled
+                              ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                              : 'bg-black/70 hover:bg-black/90 text-amber-300 border-white/15'
+                          }`}
+                          title="Washa / Zima Tochi"
+                        >
+                          <Flashlight className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">{torchEnabled ? 'Tochi ON' : 'Tochi'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={toggleCameraFacing}

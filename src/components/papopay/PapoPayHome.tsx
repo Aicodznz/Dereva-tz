@@ -38,6 +38,8 @@ import { PapoPayWakalaPOS } from './PapoPayWakalaPOS';
 import WhatsAppAIAssistantModal from '../common/WhatsAppAIAssistantModal';
 import { PAPO_LIPA_NAMBA, PAPO_LIPA_NAMBA_NAME } from '../../constants/lipaNamba';
 import { getAuthHeaders } from '../../lib/authHeaders';
+import { PWAInstallButton } from '../common/PWAInstallButton';
+import { QrCameraScannerModal, ParsedPapoQrData } from '../common/QrCameraScannerModal';
 
 export type PapoPayNavSection = 
   | 'overview' 
@@ -292,7 +294,27 @@ export default function PapoPayHome() {
   const [securityNewPin, setSecurityNewPin] = useState('');
   const [securityCurrentPin, setSecurityCurrentPin] = useState('');
   const [isSavingSecurity, setIsSavingSecurity] = useState(false);
+  const [isPinOnboardingDismissed, setIsPinOnboardingDismissed] = useState(false);
   const serverWalletSyncedRef = useRef<{ uid: string; balance: number; coins: number; ts: number } | null>(null);
+  const pendingNfcTxIdRef = useRef<{ signature: string; txId: string } | null>(null);
+  const pendingStationTxIdRef = useRef<{ signature: string; txId: string } | null>(null);
+  const pendingWithdrawKeyRef = useRef<{ signature: string; key: string } | null>(null);
+  const pendingTransferKeyRef = useRef<{ signature: string; key: string } | null>(null);
+
+  const getStableAttemptTxId = (
+    ref: React.MutableRefObject<{ signature: string; txId: string } | null>,
+    signature: string,
+    prefix: string
+  ) => {
+    if (ref.current?.signature === signature) return ref.current.txId;
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 12).toUpperCase()
+        : `${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const txId = `${prefix}-${rand}`;
+    ref.current = { signature, txId };
+    return txId;
+  };
 
   useEffect(() => {
     if (!isSecurityModalOpen) return;
@@ -1035,6 +1057,7 @@ export default function PapoPayHome() {
   const [stationCodeInput, setStationCodeInput] = useState('');
   const [stationOperationType, setStationOperationType] = useState<'wakala_withdraw' | 'merchant_pay'>('wakala_withdraw');
   const [stationPinInput, setStationPinInput] = useState('');
+  const [qrScanTarget, setQrScanTarget] = useState<'station_withdraw' | 'merchant_nfc' | null>(null);
   const [pendingPinAction, setPendingPinAction] = useState<{
     title: string;
     subtitle: string;
@@ -1519,12 +1542,15 @@ export default function PapoPayHome() {
 
     setIsNfcPayingRestaurant(true);
     try {
+      const nfcSig = `${restaurantName}:${tableNumber}:${amount}:${nfcCategory}`;
+      const txId = getStableAttemptTxId(pendingNfcTxIdRef, nfcSig, 'PAPONFC');
       const headers = await getAuthHeaders();
       const senderPhone = linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
       const resp = await fetch('/api/wallet/nfc-pay', {
         method: 'POST',
         headers,
         body: JSON.stringify({
+          txId,
           merchantName: restaurantName,
           description: `${tableNumber} • ${itemsDesc}`,
           category: nfcCategory,
@@ -1552,6 +1578,7 @@ export default function PapoPayHome() {
         return;
       }
 
+      pendingNfcTxIdRef.current = null;
       if (typeof json.newBalance === 'number') setBalanceTZS(json.newBalance);
       if (typeof json.newPoints === 'number') setCoinsBalance(json.newPoints);
 
@@ -1580,7 +1607,8 @@ export default function PapoPayHome() {
   const handleStartWebNfcScan = async () => {
     const NdefCtor = (window as any)?.NDEFReader;
     if (!NdefCtor) {
-      toast.info('Kivinjari au kifaa hiki hakina kisomaji cha Web NFC. Chagua kituo au weka Namba ya Kituo hapo chini.');
+      toast.info('Kifaa/kivinjari hiki hakiauni Web NFC (mfano iPhone Safari). Tumia "Skani QR" au chagua kituo hapo chini.');
+      setQrScanTarget('merchant_nfc');
       return;
     }
     setIsWebNfcScanning(true);
@@ -1640,7 +1668,7 @@ export default function PapoPayHome() {
     const NdefCtor = (window as any)?.NDEFReader;
     if (!NdefCtor) {
       navigator.clipboard?.writeText(wId).catch(() => {});
-      toast.info(`Kivinjari hakiauni kuandika kadi ya NFC moja kwa moja — Wallet ID yako (${wId}) imenakiliwa ili kuitumia kwenye POS.`);
+      toast.info(`Simu/kivinjari hiki hakiauni kuandika stika ya NFC moja kwa moja — onyesha QR yako hapo juu au tumia Wallet ID (${wId}) iliyonakiliwa.`);
       return;
     }
     try {
@@ -1695,12 +1723,15 @@ export default function PapoPayHome() {
       }
       setIsNfcPayingRestaurant(true);
       try {
+        const stSig = `merchant_pay:${cleanStation}:${amt}:${cleanRef}`;
+        const txId = getStableAttemptTxId(pendingStationTxIdRef, stSig, 'POSQR');
         const headers = await getAuthHeaders();
         const senderPhone = linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
         const resp = await fetch('/api/wallet/station-pay', {
           method: 'POST',
           headers,
           body: JSON.stringify({
+            txId,
             stationCode: cleanStation,
             operation: 'merchant_pay',
             amount: amt,
@@ -1715,6 +1746,7 @@ export default function PapoPayHome() {
           toast.error(json?.error || 'Imeshindikana kukamilisha malipo kwa kituo.');
           return;
         }
+        pendingStationTxIdRef.current = null;
         if (typeof json.newBalance === 'number') setBalanceTZS(json.newBalance);
         setNfcPinInput('');
         setNfcAmountInput('');
@@ -1892,12 +1924,15 @@ export default function PapoPayHome() {
 
     setIsNfcWithdrawing(true);
     try {
+      const wklSig = `${stationOperationType}:${cleanStation}:${amount}`;
+      const txId = getStableAttemptTxId(pendingStationTxIdRef, wklSig, 'WKLQR');
       const headers = await getAuthHeaders();
       const senderPhone = linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
       const resp = await fetch('/api/wallet/station-pay', {
         method: 'POST',
         headers,
         body: JSON.stringify({
+          txId,
           stationCode: cleanStation,
           operation: stationOperationType,
           amount,
@@ -1912,6 +1947,7 @@ export default function PapoPayHome() {
         return;
       }
 
+      pendingStationTxIdRef.current = null;
       if (typeof json.newBalance === 'number') setBalanceTZS(json.newBalance);
       setStationPinInput('');
       const newTx = mapServerTxToItem(
@@ -1982,10 +2018,14 @@ export default function PapoPayHome() {
 
     setIsMobileWithdrawing(true);
     try {
+      const wthSig = `${withdrawNetwork}:${withdrawPhone.trim()}:${amt}`;
       const idempotencyKey =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        pendingWithdrawKeyRef.current?.signature === wthSig
+          ? pendingWithdrawKeyRef.current.key
+          : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `wth-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      pendingWithdrawKeyRef.current = { signature: wthSig, key: idempotencyKey };
 
       const headers = await getAuthHeaders();
       const senderPhone = profile?.phoneNumber || profile?.phone || linkedPhone || linkedWalletInfo?.phone || '';
@@ -2010,6 +2050,7 @@ export default function PapoPayHome() {
         return;
       }
 
+      pendingWithdrawKeyRef.current = null;
       if (typeof json.newAvailableBalance === 'number') setBalanceTZS(json.newAvailableBalance);
       if (typeof json.newReservedBalance === 'number') setReservedBalanceTZS(json.newReservedBalance);
       setWithdrawPin('');
@@ -2095,10 +2136,14 @@ export default function PapoPayHome() {
 
     setIsTransferring(true);
     try {
+      const trfSig = `${transferRecipient.trim().toLowerCase()}:${amt}:${transferNote.trim()}`;
       const idempotencyKey =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        pendingTransferKeyRef.current?.signature === trfSig
+          ? pendingTransferKeyRef.current.key
+          : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `trf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      pendingTransferKeyRef.current = { signature: trfSig, key: idempotencyKey };
 
       const headers = await getAuthHeaders();
       const senderPhone = profile?.phoneNumber || profile?.phone || linkedPhone || linkedWalletInfo?.phone || '';
@@ -2123,6 +2168,7 @@ export default function PapoPayHome() {
         return;
       }
 
+      pendingTransferKeyRef.current = null;
       if (typeof json.newSenderBalance === 'number') {
         setBalanceTZS(json.newSenderBalance);
       }
@@ -2728,6 +2774,8 @@ export default function PapoPayHome() {
               </button>
             </div>
 
+            <PWAInstallButton variant="light" compact label="Weka App" />
+
             {/* Tumia PapoPay Kwenye WhatsApp Button (Desktop & Tablet) */}
             <button
               type="button"
@@ -2984,6 +3032,11 @@ export default function PapoPayHome() {
                     </div>
                     <ChevronRight className="w-4 h-4 opacity-60 shrink-0" />
                   </button>
+                </div>
+
+                {/* PWA Install in Drawer */}
+                <div className="px-1">
+                  <PWAInstallButton variant="light" label="Sakinisha App ya PapoPay" className="w-full" />
                 </div>
 
                 {/* Referral Boost inside Drawer */}
@@ -3807,6 +3860,48 @@ export default function PapoPayHome() {
             </div>
           )}
 
+          {/* TRANSACTION PIN ONBOARDING BANNER (NON-BLOCKING) */}
+          {(user?.uid || waToken) && !hasPinSet && !isPinOnboardingDismissed && (
+            <div className="mb-4 rounded-2xl border border-amber-300/80 dark:border-amber-700/70 bg-gradient-to-r from-amber-50 via-orange-50/70 to-white dark:from-amber-950/40 dark:via-orange-950/20 dark:to-[#111625] px-4 py-3 flex items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-bold text-neutral-900 dark:text-white truncate">
+                    Weka Transaction PIN ya PapoPay (Tarakimu 4–6)
+                  </p>
+                  <p className="text-[11px] sm:text-xs text-neutral-600 dark:text-neutral-300">
+                    PIN inahitajika kutuma pesa, kutoa kwa Wakala/Simu, au kulipa dukani kwa Face/Palm/NFC.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSecurityPhoneInput(
+                      linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || ''
+                    );
+                    setSecurityUsernameInput(usernameHandle ? usernameHandle.replace(/^@+/, '') : '');
+                    setIsSecurityModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                >
+                  Weka PIN Sasa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPinOnboardingDismissed(true)}
+                  aria-label="Funga tangazo la PIN"
+                  className="p-1.5 rounded-lg hover:bg-amber-200/50 dark:hover:bg-amber-900/40 text-neutral-500 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ========================================================================= */}
           {/* TAB 1: OVERVIEW (COMPACT & ORGANIZED DASHBOARD COCKPIT) */}
           {/* ========================================================================= */}
@@ -4585,16 +4680,27 @@ export default function PapoPayHome() {
                             ))}
                         </div>
                       )}
-                      <input
-                        type="text"
-                        placeholder="Mfano: TZ-WAKALA-9689-DAR au TZ-POS-..."
-                        value={stationCodeInput || selectedAgent}
-                        onChange={(e) => {
-                          setStationCodeInput(e.target.value.toUpperCase());
-                          setSelectedAgent(e.target.value.toUpperCase());
-                        }}
-                        className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-sm font-mono font-bold uppercase focus:outline-none focus:border-rose-500"
-                      />
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          placeholder="Mfano: TZ-WAKALA-9689-DAR au TZ-POS-..."
+                          value={stationCodeInput || selectedAgent}
+                          onChange={(e) => {
+                            setStationCodeInput(e.target.value.toUpperCase());
+                            setSelectedAgent(e.target.value.toUpperCase());
+                          }}
+                          className="flex-1 min-w-0 bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-sm font-mono font-bold uppercase focus:outline-none focus:border-rose-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setQrScanTarget('station_withdraw')}
+                          className="px-3.5 py-3 rounded-2xl bg-[#3b66f5] hover:bg-[#2f55e0] text-white font-black text-xs flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition-all"
+                          title="Skani QR Code ya Kituo"
+                        >
+                          <QrCode className="w-4 h-4" />
+                          <span className="hidden sm:inline">Skani QR</span>
+                        </button>
+                      </div>
                     </div>
 
                     <div>
@@ -4729,15 +4835,25 @@ export default function PapoPayHome() {
                           Kiasi kinakatwa kwenye salio lako la seva na kuingia moja kwa moja kwenye akaunti ya mpokeaji.
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        disabled={isWebNfcScanning}
-                        onClick={handleStartWebNfcScan}
-                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer"
-                      >
-                        <Radio className={`w-3.5 h-3.5 ${isWebNfcScanning ? 'animate-ping' : ''}`} />
-                        <span>{isWebNfcScanning ? 'Inasubiri NFC...' : 'Soma Stika ya NFC'}</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setQrScanTarget('merchant_nfc')}
+                          className="px-3.5 py-2 rounded-xl bg-[#3b66f5] hover:bg-[#2f55e0] text-white text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95 transition-all"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          <span>Skani QR</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isWebNfcScanning}
+                          onClick={handleStartWebNfcScan}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer"
+                        >
+                          <Radio className={`w-3.5 h-3.5 ${isWebNfcScanning ? 'animate-ping' : ''}`} />
+                          <span>{isWebNfcScanning ? 'Inasubiri NFC...' : 'Soma Stika ya NFC'}</span>
+                        </button>
+                      </div>
                     </div>
 
                     {/* Category Selector */}
@@ -7576,6 +7692,52 @@ export default function PapoPayHome() {
         )}
       </AnimatePresence>
 
+      <QrCameraScannerModal
+        isOpen={Boolean(qrScanTarget)}
+        onClose={() => setQrScanTarget(null)}
+        title={qrScanTarget === 'station_withdraw' ? 'Skani QR ya Wakala / Duka' : 'Skani QR ya Muuzaji / POS'}
+        subtitle="Elekeza kamera kwenye msimbo wa QR ili kujaza taarifa za malipo kiotomatiki."
+        manualPlaceholder="Au bandika Station Code (mf. TZ-WAKALA-... au TZ-POS-...)"
+        onScan={(parsed: ParsedPapoQrData) => {
+          const code = (parsed.stationCode || parsed.raw || '').trim().toUpperCase();
+          const matchedStation = verifiedStations.find(
+            (st) => st.stationCode.toUpperCase() === code
+          );
+          if (qrScanTarget === 'station_withdraw') {
+            if (code) {
+              setStationCodeInput(code);
+              setSelectedAgent(code);
+            }
+            if (parsed.amount && parsed.amount >= 500) {
+              setWithdrawAmount(String(parsed.amount));
+            }
+            toast.success(
+              matchedStation
+                ? `Kituo kimepatikana: ${matchedStation.businessName} (${matchedStation.stationCode})`
+                : `Kodi ${code} imejazwa! Weka PIN kuthibitisha.`
+            );
+          } else {
+            if (code) {
+              setNfcSelectedStationCode(code);
+            }
+            if (parsed.merchantName || matchedStation?.businessName) {
+              setNfcMerchantNameInput(parsed.merchantName || matchedStation?.businessName || '');
+            }
+            if (parsed.amount && parsed.amount >= 500) {
+              setNfcAmountInput(String(parsed.amount));
+            }
+            if (parsed.reference) {
+              setNfcReferenceInput(parsed.reference);
+            }
+            toast.success(
+              matchedStation
+                ? `Duka limepatikana: ${matchedStation.businessName}. Hakikisha kiasi na PIN!`
+                : `QR imesomwa! Hakikisha kiasi na PIN kisha uthibitishe.`
+            );
+          }
+          setQrScanTarget(null);
+        }}
+      />
     </div>
   );
 }

@@ -116,6 +116,15 @@ const CDN_HAND_MODEL_URL =
 let videoLandmarkerPromise: Promise<any> | null = null;
 let imageLandmarkerPromise: Promise<any> | null = null;
 
+function isIOSPalmHost(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isAppleMobile = /iPad|iPhone|iPod/i.test(ua);
+  const isIpadOS =
+    navigator.platform === 'MacIntel' && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1;
+  return isAppleMobile || isIpadOS;
+}
+
 async function createHandLandmarkerWithSource(
   vision: any,
   wasmRoot: string,
@@ -123,31 +132,27 @@ async function createHandLandmarkerWithSource(
   runningMode: 'VIDEO' | 'IMAGE'
 ): Promise<any> {
   const fileset = await vision.FilesetResolver.forVisionTasks(wasmRoot);
-  try {
-    return await vision.HandLandmarker.createFromOptions(fileset, {
-      baseOptions: {
-        modelAssetPath: modelUrl,
-        delegate: 'GPU',
-      },
-      runningMode,
-      numHands: 2,
-      minHandDetectionConfidence: 0.58,
-      minHandPresenceConfidence: 0.58,
-      minTrackingConfidence: 0.58,
-    });
-  } catch {
-    return await vision.HandLandmarker.createFromOptions(fileset, {
-      baseOptions: {
-        modelAssetPath: modelUrl,
-        delegate: 'CPU',
-      },
-      runningMode,
-      numHands: 2,
-      minHandDetectionConfidence: 0.58,
-      minHandPresenceConfidence: 0.58,
-      minTrackingConfidence: 0.58,
-    });
+  const delegateOrder: Array<'GPU' | 'CPU'> = isIOSPalmHost() ? ['CPU', 'GPU'] : ['GPU', 'CPU'];
+  let lastDelegateErr: any = null;
+
+  for (const delegate of delegateOrder) {
+    try {
+      return await vision.HandLandmarker.createFromOptions(fileset, {
+        baseOptions: {
+          modelAssetPath: modelUrl,
+          delegate,
+        },
+        runningMode,
+        numHands: 2,
+        minHandDetectionConfidence: 0.58,
+        minHandPresenceConfidence: 0.58,
+        minTrackingConfidence: 0.58,
+      });
+    } catch (err) {
+      lastDelegateErr = err;
+    }
   }
+  throw lastDelegateErr || new Error('Failed to create MediaPipe HandLandmarker');
 }
 
 async function createHandLandmarker(runningMode: 'VIDEO' | 'IMAGE'): Promise<any> {

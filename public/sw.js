@@ -1,6 +1,7 @@
-const CACHE_NAME = 'papo-hapo-v6';
+const CACHE_NAME = 'papo-hapo-v7';
 const MAP_TILE_CACHE = 'papo-map-tiles-v1';
 const MAP_STYLE_CACHE = 'papo-map-styles-v1';
+const MODEL_CACHE = 'papo-ai-models-v1';
 
 const ASSETS = [
   '/',
@@ -8,11 +9,52 @@ const ASSETS = [
   '/manifest.json',
   '/maplibre-gl-worker.mjs',
   '/brand/app-icon.png',
+  '/brand/icon-192.png',
+  '/brand/icon-512.png',
+  '/brand/icon-maskable-512.png',
   '/brand/logo-full.png',
   '/brand/whatsapp-badge.png',
 ];
 
+const BIOMETRIC_MODEL_ASSETS = [
+  '/models/face/tiny_face_detector_model-weights_manifest.json',
+  '/models/face/tiny_face_detector_model.bin',
+  '/models/face/face_landmark_68_model-weights_manifest.json',
+  '/models/face/face_landmark_68_model.bin',
+  '/models/face/face_recognition_model-weights_manifest.json',
+  '/models/face/face_recognition_model.bin',
+  '/models/face/face_expression_model-weights_manifest.json',
+  '/models/face/face_expression_model.bin',
+  '/models/mediapipe/hand_landmarker.task',
+  '/models/mediapipe/wasm/vision_wasm_internal.js',
+  '/models/mediapipe/wasm/vision_wasm_internal.wasm',
+  '/models/mediapipe/wasm/vision_wasm_module_internal.js',
+  '/models/mediapipe/wasm/vision_wasm_module_internal.wasm',
+];
+
 let forceOfflineMode = false;
+
+function isBiometricModelUrl(url) {
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.toLowerCase();
+
+  if (url.origin === self.location.origin && (path.startsWith('/models/') || path.startsWith('/brand/'))) {
+    return true;
+  }
+
+  if (
+    host === 'cdn.jsdelivr.net' &&
+    (path.includes('@vladmandic/face-api') || path.includes('@mediapipe/tasks-vision'))
+  ) {
+    return true;
+  }
+
+  if (host === 'storage.googleapis.com' && path.includes('mediapipe-models/hand_landmarker')) {
+    return true;
+  }
+
+  return false;
+}
 
 function isMapTileUrl(url) {
   const host = url.hostname.toLowerCase();
@@ -106,9 +148,9 @@ self.addEventListener('install', (e) => {
   self.skipWaiting();
 });
 
-// Activate Event (preserve user-downloaded offline map caches!)
+// Activate Event (preserve user-downloaded offline map caches & AI biometric models!)
 self.addEventListener('activate', (e) => {
-  const keepCaches = new Set([CACHE_NAME, MAP_TILE_CACHE, MAP_STYLE_CACHE]);
+  const keepCaches = new Set([CACHE_NAME, MAP_TILE_CACHE, MAP_STYLE_CACHE, MODEL_CACHE]);
   e.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
@@ -133,6 +175,30 @@ self.addEventListener('fetch', (e) => {
   }
 
   if (shouldBypassCompletely(e.request, url)) {
+    return;
+  }
+
+  // 0. AI Face/Palm Models, WASM & Brand Assets (Cache-First for ~1s instant mobile startup)
+  if (isBiometricModelUrl(url)) {
+    e.respondWith(
+      caches.open(MODEL_CACHE).then(async (cache) => {
+        const cached = await cache.match(e.request, { ignoreVary: true });
+        if (cached) return cached;
+
+        try {
+          const networkResponse = await fetch(e.request);
+          if (
+            networkResponse &&
+            (networkResponse.status === 200 || networkResponse.type === 'opaque')
+          ) {
+            cache.put(e.request, networkResponse.clone()).catch(() => {});
+          }
+          return networkResponse;
+        } catch {
+          return new Response('', { status: 504, statusText: 'Offline Model Miss' });
+        }
+      })
+    );
     return;
   }
 
@@ -331,6 +397,34 @@ self.addEventListener('message', (event) => {
 
   if (event.data.type === 'CLEAR_MAP_CACHE') {
     Promise.all([caches.delete(MAP_TILE_CACHE), caches.delete(MAP_STYLE_CACHE)]).catch(() => {});
+    return;
+  }
+
+  if (event.data.type === 'PRECACHE_AI_MODELS') {
+    const task = (async () => {
+      try {
+        const cache = await caches.open(MODEL_CACHE);
+        await Promise.all(
+          BIOMETRIC_MODEL_ASSETS.map(async (assetUrl) => {
+            try {
+              const existing = await cache.match(assetUrl);
+              if (existing) return;
+              const resp = await fetch(assetUrl, { cache: 'default' });
+              if (resp && resp.ok) {
+                await cache.put(assetUrl, resp);
+              }
+            } catch {
+              // Skip individual missing/transient model asset silently
+            }
+          })
+        );
+      } catch {
+        // Ignore cache storage errors
+      }
+    })();
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(task);
+    }
     return;
   }
 

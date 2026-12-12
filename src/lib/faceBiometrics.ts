@@ -210,6 +210,18 @@ export async function ensureFaceModelsLoaded(): Promise<void> {
 
   modelsLoadingPromise = (async () => {
     let lastErr: any = null;
+    try {
+      const tf = (faceapi as any).tf;
+      if (tf && typeof tf.ready === 'function') {
+        await tf.ready().catch(async () => {
+          if (typeof tf.setBackend === 'function') {
+            await tf.setBackend('cpu').catch(() => {});
+          }
+        });
+      }
+    } catch {
+      // Continue with default backend
+    }
     for (const baseUrl of MODEL_BASE_URLS) {
       try {
         await Promise.all([

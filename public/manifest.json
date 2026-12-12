@@ -1,25 +1,53 @@
 {
+  "id": "/",
   "name": "Papo Hapo Super App",
   "short_name": "Papo Hapo",
-  "description": "A clean, modern multi-service platform providing easy access to food, grocery, taxi, parcel, and more.",
+  "description": "Mkoba wa PapoPay, malipo ya uso, kiganja, NFC, QR, usafiri na huduma za haraka Tanzania.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
+  "background_color": "#0b1120",
   "theme_color": "#ea580c",
   "orientation": "portrait-primary",
-  "categories": ["shopping", "productivity", "utilities"],
+  "categories": ["finance", "shopping", "productivity", "utilities"],
   "icons": [
     {
-      "src": "/brand/app-icon.png",
+      "src": "/brand/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/brand/whatsapp-badge.png",
+      "src": "/brand/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "PapoPay Mkoba",
+      "short_name": "PapoPay",
+      "url": "/papopay",
+      "icons": [{ "src": "/brand/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Merchant POS",
+      "short_name": "POS",
+      "url": "/merchant",
+      "icons": [{ "src": "/brand/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Portal ya Wakala",
+      "short_name": "Wakala",
+      "url": "/wakala/dashboard",
+      "icons": [{ "src": "/brand/icon-192.png", "sizes": "192x192" }]
     }
   ]
 }

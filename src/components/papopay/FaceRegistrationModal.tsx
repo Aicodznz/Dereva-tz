@@ -17,7 +17,9 @@ import {
   Lock,
   Upload,
   Smile,
-  Eye
+  Eye,
+  SwitchCamera,
+  Flashlight
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, FaceTrackResult } from './BiometricFaceCanvas';
@@ -36,6 +38,13 @@ import {
   RegisteredFaceCustomer,
   saveEnrolledFaceCustomer
 } from '../../lib/faceRegistry';
+import {
+  attachStreamToVideo,
+  formatCameraPermissionErrorSw,
+  openMobileCameraStream,
+  setVideoTorchEnabled,
+  stopMediaStream,
+} from '../../lib/mobileCamera';
 
 interface FaceRegistrationModalProps {
   isOpen: boolean;
@@ -131,6 +140,10 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   >([]);
   const [isStageBusy, setIsStageBusy] = useState(false);
 
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchEnabled, setTorchEnabled] = useState(false);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -151,49 +164,57 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
     } catch {}
   };
 
-  const startCamera = async () => {
+  const stopCamera = () => {
+    setTorchEnabled(false);
+    setTorchSupported(false);
+    stopMediaStream(mediaStreamRef.current, videoRef.current);
+    mediaStreamRef.current = null;
+    setIsCameraReady(false);
+  };
+
+  const startCamera = async (facingOverride?: 'user' | 'environment') => {
     setCameraError(null);
     setCaptureError(null);
     setIsCameraReady(false);
     try {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
-          audio: false
-        });
-      } catch {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user' },
-            audio: false
-          });
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        }
-      }
+      stopMediaStream(mediaStreamRef.current);
+      mediaStreamRef.current = null;
+      const mode = facingOverride || cameraFacing;
+      const { stream, torchSupported: hasTorch } = await openMobileCameraStream({
+        facingMode: mode,
+        idealWidth: 640,
+        idealHeight: 640,
+      });
       mediaStreamRef.current = stream;
+      setTorchSupported(hasTorch);
+      setTorchEnabled(false);
       if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
+        await attachStreamToVideo(videoRef.current, stream);
         setIsCameraReady(true);
       }
     } catch (err) {
       console.warn('Camera unavailable during face registration:', err);
-      setCameraError('Kamera haikuweza kufunguka. Unaweza kupakia picha ya uso wako hapa chini.');
+      setCameraError(formatCameraPermissionErrorSw(err));
       setIsCameraReady(false);
     }
   };
 
-  const stopCamera = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-      mediaStreamRef.current = null;
+  const toggleCameraFacing = async () => {
+    const nextFacing = cameraFacing === 'user' ? 'environment' : 'user';
+    setCameraFacing(nextFacing);
+    if (step === 'camera_capture') {
+      await startCamera(nextFacing);
     }
-    setIsCameraReady(false);
+  };
+
+  const toggleTorch = async () => {
+    const nextState = !torchEnabled;
+    const ok = await setVideoTorchEnabled(mediaStreamRef.current, nextState);
+    if (ok) {
+      setTorchEnabled(nextState);
+    } else {
+      toast.error('Tochi ya kamera haipatikani.');
+    }
   };
 
   useEffect(() => {
@@ -374,7 +395,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
 
     try {
       const extraction = await extractFaceBiometrics(videoRef.current, {
-        mirrored: true,
+        mirrored: cameraFacing === 'user',
         requireSingleFace: true,
         allowAngledPose: stage.id === 'angle_blink',
         enforceQuality: !manualTrigger
@@ -706,6 +727,32 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   })}
                 </div>
 
+                {/* Camera Controls Row (Flip Front/Rear + Torch) */}
+                <div className="w-full flex items-center justify-between gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={toggleCameraFacing}
+                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-cyan-300 font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <SwitchCamera className="w-3.5 h-3.5" />
+                    <span>Kamera: {cameraFacing === 'user' ? 'Mbele (Selfie)' : 'Nyuma (Wakala/POS)'}</span>
+                  </button>
+                  {torchSupported && cameraFacing === 'environment' && (
+                    <button
+                      type="button"
+                      onClick={toggleTorch}
+                      className={`px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer ${
+                        torchEnabled
+                          ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                          : 'bg-white/5 hover:bg-white/10 border-white/10 text-amber-300'
+                      }`}
+                    >
+                      <Flashlight className="w-3.5 h-3.5" />
+                      <span>{torchEnabled ? 'Tochi ON' : 'Tochi'}</span>
+                    </button>
+                  )}
+                </div>
+
                 {/* Live Camera Viewport */}
                 <div
                   className={`relative w-64 h-64 rounded-full overflow-hidden border-4 ${
@@ -717,12 +764,13 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                     playsInline
                     muted
                     autoPlay
-                    className="absolute inset-0 w-full h-full object-cover scale-x-[-1]"
+                    className={`absolute inset-0 w-full h-full object-cover ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''}`}
                   />
 
                   <BiometricFaceCanvas
                     videoRef={videoRef}
                     onFaceTracked={handleFaceTracked}
+                    mirrored={cameraFacing === 'user'}
                     phase={activeStage.id === 'smile' ? 'smile_confirm' : activeStage.id === 'angle_blink' ? 'blink_detect' : 'align_center'}
                     isUnregistered={false}
                     hudMode="mesh"

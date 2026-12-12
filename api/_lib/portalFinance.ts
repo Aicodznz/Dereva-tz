@@ -1074,6 +1074,7 @@ export async function executeCustomerNfcPay(
   params: {
     uid?: string;
     phone?: string;
+    txId?: string;
     merchantName: string;
     description: string;
     category: 'restaurant' | 'transport' | 'retail';
@@ -1082,6 +1083,7 @@ export async function executeCustomerNfcPay(
   }
 ): Promise<{
   ok: boolean;
+  deduped?: boolean;
   code?: string;
   txId?: string;
   newBalance?: number;
@@ -1104,6 +1106,32 @@ export async function executeCustomerNfcPay(
   });
   if (!userDoc) return { ok: false, error: 'Akaunti ya PapoWallet haijapatikana.' };
 
+  const customTxId =
+    typeof params.txId === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(params.txId.trim())
+      ? params.txId.trim()
+      : null;
+  const txId = customTxId || makePortalRef('PAPO-NFC');
+  const txRef = dbAdmin.collection('wallet_transactions').doc(txId);
+
+  if (customTxId) {
+    const preSnap = await txRef.get().catch(() => null);
+    if (preSnap?.exists && preSnap.data()?.status === 'completed') {
+      const existingData = preSnap.data();
+      if (existingData.ownerUid === userDoc.uid) {
+        return {
+          ok: true,
+          deduped: true,
+          txId,
+          newBalance: Number(existingData.balanceAfter ?? userDoc.data?.walletBalance ?? 0),
+          txRecord: existingData,
+          phone: String(userDoc.data?.phone || userDoc.data?.phoneNumber || ''),
+          message: `Malipo tayari yamekamilishwa (#${txId}).`,
+        };
+      }
+      return { ok: false, error: 'Muamala huu tayari umekamilishwa.' };
+    }
+  }
+
   const uData = userDoc.data || {};
   const hasPin = Boolean(uData.walletPinHash || uData.walletPin || uData.pin);
   if (hasPin && (amt >= 20_000 || params.pin)) {
@@ -1113,13 +1141,23 @@ export async function executeCustomerNfcPay(
     }
   }
 
-  const txId = makePortalRef('PAPO-NFC');
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const pointsEarned = Math.max(5, Math.floor(amt / 1000) * 8);
+  const merchantLabel = String(params.merchantName || 'PapoPay NFC Terminal').trim().slice(0, 70);
+  const desc = String(params.description || 'NFC Tap-to-Pay').trim().slice(0, 120);
 
   const userRef = dbAdmin.collection('users').doc(userDoc.uid);
   const outcome = await dbAdmin.runTransaction(async (tx: any) => {
+    const existingSnap = await tx.get(txRef);
+    if (existingSnap?.exists && existingSnap.data()?.status === 'completed') {
+      const existingData = existingSnap.data();
+      if (existingData.ownerUid === userDoc.uid) {
+        return { deduped: true as const, existingData };
+      }
+      throw new Error('Muamala huu tayari umekamilishwa.');
+    }
+
     const snap = await tx.get(userRef);
     const d = snap.data() || {};
     if (d.walletFrozen || d.isCardFrozen || d.status === 'blocked') {
@@ -1131,39 +1169,48 @@ export async function executeCustomerNfcPay(
     }
     const nextBal = bal - amt;
     const nextPts = Number(d.points || 0) + pointsEarned;
+    const record = {
+      id: txId,
+      transactionId: txId,
+      refCode: txId,
+      ownerUid: userDoc.uid,
+      type: 'NFC_TAP_PAYMENT',
+      typeLabel: `NFC Pay (${merchantLabel})`,
+      category: params.category,
+      direction: 'debit',
+      amount: amt,
+      fee: 0,
+      balanceAfter: nextBal,
+      status: 'completed',
+      paymentMethod: 'PapoPay NFC Tap',
+      title: `Malipo ya NFC (${merchantLabel})`,
+      subtitle: `${desc} • +${pointsEarned} PapoPoints`,
+      createdAt: nowIso,
+      createdAtMs: nowMs,
+    };
     tx.set(userRef, { walletBalance: nextBal, points: nextPts, updatedAt: nowIso }, { merge: true });
-    return { nextBal, nextPts, d };
+    tx.set(txRef, cleanUndefined(record), { merge: true });
+    return { deduped: false as const, nextBal, nextPts, d, record };
   }).catch((e: any) => ({ error: e?.message || 'Malipo ya NFC yameshindikana.' }));
 
   if ('error' in outcome) {
     return { ok: false, error: outcome.error };
   }
+  if (outcome.deduped) {
+    return {
+      ok: true,
+      deduped: true,
+      txId,
+      newBalance: Number(outcome.existingData.balanceAfter ?? userDoc.data?.walletBalance ?? 0),
+      txRecord: outcome.existingData,
+      phone: String(userDoc.data?.phone || userDoc.data?.phoneNumber || ''),
+      message: `Malipo tayari yamekamilishwa (#${txId}).`,
+    };
+  }
 
-  const merchantLabel = String(params.merchantName || 'PapoPay NFC Terminal').trim().slice(0, 70);
-  const desc = String(params.description || 'NFC Tap-to-Pay').trim().slice(0, 120);
-
-  const txRecord = {
-    id: txId,
-    transactionId: txId,
-    refCode: txId,
-    ownerUid: userDoc.uid,
-    type: 'NFC_TAP_PAYMENT',
-    typeLabel: `NFC Pay (${merchantLabel})`,
-    category: params.category,
-    direction: 'debit',
-    amount: amt,
-    fee: 0,
-    balanceAfter: outcome.nextBal,
-    status: 'completed',
-    paymentMethod: 'PapoPay NFC Tap',
-    title: `Malipo ya NFC (${merchantLabel})`,
-    subtitle: `${desc} • +${pointsEarned} PapoPoints`,
-    createdAt: nowIso,
-    createdAtMs: nowMs,
-  };
+  const txRecord = outcome.record;
 
   await Promise.allSettled([
-    dbAdmin.collection('wallet_transactions').doc(txId).set(cleanUndefined(txRecord)),
     emitInAppNotification(dbAdmin, {
       userId: userDoc.uid,
       title: `Malipo ya NFC (${merchantLabel})`,
@@ -1191,6 +1238,7 @@ export async function executeStationQrPayment(
   params: {
     uid?: string;
     phone?: string;
+    txId?: string;
     stationCode: string;
     operation: 'wakala_withdraw' | 'merchant_pay';
     amount: number;
@@ -1199,6 +1247,7 @@ export async function executeStationQrPayment(
   }
 ): Promise<{
   ok: boolean;
+  deduped?: boolean;
   code?: string;
   txId?: string;
   stationName?: string;
@@ -1224,6 +1273,34 @@ export async function executeStationQrPayment(
     createIfMissing: false,
   });
   if (!userDoc) return { ok: false, error: 'Akaunti ya PapoWallet haijapatikana.' };
+
+  const customTxId =
+    typeof params.txId === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(params.txId.trim())
+      ? params.txId.trim()
+      : null;
+  const txId =
+    customTxId || makePortalRef(params.operation === 'wakala_withdraw' ? 'WKL-QR' : 'POS-QR');
+  const txRef = dbAdmin.collection('wallet_transactions').doc(txId);
+
+  if (customTxId) {
+    const preSnap = await txRef.get().catch(() => null);
+    if (preSnap?.exists && preSnap.data()?.status === 'completed') {
+      const existingData = preSnap.data();
+      if (existingData.ownerUid === userDoc.uid) {
+        return {
+          ok: true,
+          deduped: true,
+          txId,
+          stationName: String(existingData.wakalaName || `Kituo ${stationCode}`),
+          newBalance: Number(existingData.balanceAfter ?? userDoc.data?.walletBalance ?? 0),
+          txRecord: existingData,
+          phone: String(userDoc.data?.phone || userDoc.data?.phoneNumber || ''),
+          message: `Muamala tayari umekamilishwa (#${txId}).`,
+        };
+      }
+      return { ok: false, error: 'Muamala huu tayari umekamilishwa.' };
+    }
+  }
 
   const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, userDoc.uid, String(params.pin || ''));
   if (!pinCheck.ok) {
@@ -1254,7 +1331,6 @@ export async function executeStationQrPayment(
     return { ok: false, error: 'Kituo hiki kimesimamishwa kwa muda na Admin.' };
   }
 
-  const txId = makePortalRef(params.operation === 'wakala_withdraw' ? 'WKL-QR' : 'POS-QR');
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const stationName = terminalDoc
@@ -1270,8 +1346,23 @@ export async function executeStationQrPayment(
       ? Math.max(100, Math.round((amt * terminalCommRate) / 100))
       : 0;
 
+  const title =
+    params.operation === 'wakala_withdraw'
+      ? `Toa Pesa kwa Wakala (${stationName})`
+      : `Lipa Duka / POS (${stationName})`;
+  const subtitle = `${stationCode} • Uthibitisho wa QR & PIN`;
+
   const userRef = dbAdmin.collection('users').doc(userDoc.uid);
   const outcome = await dbAdmin.runTransaction(async (tx: any) => {
+    const existingSnap = await tx.get(txRef);
+    if (existingSnap?.exists && existingSnap.data()?.status === 'completed') {
+      const existingData = existingSnap.data();
+      if (existingData.ownerUid === userDoc.uid) {
+        return { deduped: true as const, existingData };
+      }
+      throw new Error('Muamala huu tayari umekamilishwa.');
+    }
+
     const cSnap = await tx.get(userRef);
     const cData = cSnap.data() || {};
     if (cData.walletFrozen || cData.isCardFrozen || cData.status === 'blocked') {
@@ -1290,7 +1381,31 @@ export async function executeStationQrPayment(
       tSnap = await tx.get(tRef);
     }
 
+    const txRecord = {
+      id: txId,
+      transactionId: txId,
+      refCode: txId,
+      ownerUid: userDoc.uid,
+      wakalaUid: terminalDoc?.uid,
+      wakalaId: stationCode,
+      wakalaName: stationName,
+      type: params.operation === 'wakala_withdraw' ? 'MOBILE_MONEY_WITHDRAWAL' : 'MERCHANT_QR_PAYMENT',
+      typeLabel: title,
+      category: params.operation === 'wakala_withdraw' ? 'withdraw' : 'merchant',
+      direction: 'debit',
+      amount: amt,
+      fee: 0,
+      balanceAfter: nextCustBal,
+      status: 'completed',
+      paymentMethod: 'PapoPay Station QR + PIN',
+      title,
+      subtitle,
+      createdAt: nowIso,
+      createdAtMs: nowMs,
+    };
+
     tx.set(userRef, { walletBalance: nextCustBal, updatedAt: nowIso }, { merge: true });
+    tx.set(txRef, cleanUndefined(txRecord), { merge: true });
 
     if (tRef && tSnap?.exists) {
       const td = tSnap.data() || {};
@@ -1322,44 +1437,28 @@ export async function executeStationQrPayment(
       }
     }
 
-    return { nextCustBal, cData };
+    return { deduped: false as const, nextCustBal, cData, txRecord };
   }).catch((e: any) => ({ error: e?.message || 'Muamala umeshindikana.' }));
 
   if ('error' in outcome) {
     return { ok: false, error: outcome.error };
   }
+  if (outcome.deduped) {
+    return {
+      ok: true,
+      deduped: true,
+      txId,
+      stationName: String(outcome.existingData.wakalaName || stationName),
+      newBalance: Number(outcome.existingData.balanceAfter ?? userDoc.data?.walletBalance ?? 0),
+      txRecord: outcome.existingData,
+      phone: String(userDoc.data?.phone || userDoc.data?.phoneNumber || ''),
+      message: `Muamala tayari umekamilishwa (#${txId}).`,
+    };
+  }
 
-  const title =
-    params.operation === 'wakala_withdraw'
-      ? `Toa Pesa kwa Wakala (${stationName})`
-      : `Lipa Duka / POS (${stationName})`;
-  const subtitle = `${stationCode} • Uthibitisho wa QR & PIN`;
-
-  const txRecord = {
-    id: txId,
-    transactionId: txId,
-    refCode: txId,
-    ownerUid: userDoc.uid,
-    wakalaUid: terminalDoc?.uid,
-    wakalaId: stationCode,
-    wakalaName: stationName,
-    type: params.operation === 'wakala_withdraw' ? 'MOBILE_MONEY_WITHDRAWAL' : 'MERCHANT_QR_PAYMENT',
-    typeLabel: title,
-    category: params.operation === 'wakala_withdraw' ? 'withdraw' : 'merchant',
-    direction: 'debit',
-    amount: amt,
-    fee: 0,
-    balanceAfter: outcome.nextCustBal,
-    status: 'completed',
-    paymentMethod: 'PapoPay Station QR + PIN',
-    title,
-    subtitle,
-    createdAt: nowIso,
-    createdAtMs: nowMs,
-  };
+  const txRecord = outcome.txRecord;
 
   await Promise.allSettled([
-    dbAdmin.collection('wallet_transactions').doc(txId).set(cleanUndefined(txRecord)),
     dbAdmin.collection('payments').doc(txId).set(
       cleanUndefined({
         txId,
