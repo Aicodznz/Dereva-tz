@@ -3,6 +3,7 @@ import { cleanUndefined } from './getFirestoreDb.js';
 import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
 import { lookupP2PRecipientVerified, verifyAndConsumePinAttempt } from './walletEngine.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
+import { computeWakalaCashOutBreakdown } from '../../src/lib/papopayFees.js';
 
 function makePortalRef(prefix: string): string {
   const rand = crypto.randomBytes(2).toString('hex').toUpperCase();
@@ -737,6 +738,63 @@ export async function getMerchantPortalProfile(
   const dbData = snap?.exists ? snap.data() || {} : {};
   const data = { ...(seedUserData || {}), ...dbData };
 
+  const canonicalMerchantId = String(
+    data.merchantStationId ||
+      data.posTerminalId ||
+      data.wakalaCode ||
+      `TZ-POS-${uid.slice(-5).toUpperCase()}`
+  ).trim();
+  const businessName = String(
+    data.businessName ||
+      data.merchantStoreName ||
+      data.merchantName ||
+      data.displayName ||
+      'Duka la Merchant POS'
+  );
+  const location = typeof data.location === 'string' && data.location.trim() ? data.location : 'Tanzania';
+  const phone = String(data.phone || data.phoneNumber || data.normalizedPhone || '');
+  const preservedRole =
+    String(data.role || '').toLowerCase() === 'admin'
+      ? 'admin'
+      : String(data.role || '').toLowerCase() === 'vendor'
+      ? 'vendor'
+      : 'merchant_pos';
+
+  // Self-heal server users/{uid} record so Merchant POS never disappears from Admin
+  if (
+    !snap?.exists ||
+    !['merchant_pos', 'merchant', 'vendor', 'admin'].includes(String(dbData.role || '').toLowerCase()) ||
+    !dbData.merchantStationId
+  ) {
+    const nowIso = new Date().toISOString();
+    await userRef
+      .set(
+        cleanUndefined({
+          uid,
+          ownerUid: uid,
+          role: preservedRole,
+          merchantStationId: canonicalMerchantId,
+          posTerminalId: canonicalMerchantId,
+          businessName,
+          merchantStoreName: businessName,
+          merchantCategory: data.merchantCategory || undefined,
+          location,
+          phone: phone || undefined,
+          phoneNumber: phone || undefined,
+          email: data.email || undefined,
+          settlementAccount: data.settlementAccount || undefined,
+          merchantUnsettledBalance: Number(data.merchantUnsettledBalance ?? data.walletBalance ?? 0),
+          merchantSalesTotal: Number(data.merchantSalesTotal || 0),
+          merchantFeeRate: Number(data.merchantFeeRate ?? 0),
+          status: data.status || 'active',
+          approvalStatus: data.approvalStatus || 'pending',
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      )
+      .catch(() => {});
+  }
+
   const setSnap = await dbAdmin
     .collection('settlement_requests')
     .where('merchantUid', '==', uid)
@@ -749,21 +807,10 @@ export async function getMerchantPortalProfile(
 
   return {
     uid,
-    merchantId: String(
-      data.merchantStationId ||
-        data.posTerminalId ||
-        data.wakalaCode ||
-        `TZ-POS-${uid.slice(-5).toUpperCase()}`
-    ).trim(),
-    businessName: String(
-      data.businessName ||
-        data.merchantStoreName ||
-        data.merchantName ||
-        data.displayName ||
-        'Duka la Merchant POS'
-    ),
-    location: typeof data.location === 'string' && data.location.trim() ? data.location : 'Tanzania',
-    phone: String(data.phone || data.phoneNumber || data.normalizedPhone || ''),
+    merchantId: canonicalMerchantId,
+    businessName,
+    location,
+    phone,
     walletBalance: Number(data.walletBalance || 0),
     unsettledSalesBalance: Number(data.merchantUnsettledBalance ?? data.walletBalance ?? 0),
     totalSalesVolume: Number(data.merchantSalesTotal || 0),
@@ -773,6 +820,73 @@ export async function getMerchantPortalProfile(
     blocked: data.status === 'blocked' || data.approvalStatus === 'suspended' || Boolean(data.biometricTerminalBlocked),
     settlements,
   };
+}
+
+export async function syncMerchantRegistrationServer(
+  dbAdmin: any,
+  uid: string,
+  payload: {
+    posTerminalId?: string;
+    businessName?: string;
+    merchantStoreName?: string;
+    merchantCategory?: string;
+    ownerName?: string;
+    fullName?: string;
+    phone?: string;
+    email?: string;
+    location?: string;
+    settlementAccount?: string;
+  }
+): Promise<{ ok: boolean; merchantId: string }> {
+  const nowIso = new Date().toISOString();
+  const userRef = dbAdmin.collection('users').doc(uid);
+  const existingSnap = await userRef.get().catch(() => null);
+  const existing = existingSnap?.exists ? existingSnap.data() || {} : {};
+  const merchantId = String(
+    payload.posTerminalId || existing.merchantStationId || existing.posTerminalId || `TZ-POS-${uid.slice(-5).toUpperCase()}`
+  ).trim();
+  const businessName = String(
+    payload.businessName || payload.merchantStoreName || existing.businessName || 'Duka la Merchant POS'
+  ).trim();
+  const fullName = String(payload.fullName || payload.ownerName || existing.fullName || businessName).trim();
+  const phone = String(payload.phone || existing.phone || existing.phoneNumber || '').trim();
+  const location =
+    typeof payload.location === 'string' && payload.location.trim()
+      ? payload.location.trim()
+      : typeof existing.location === 'string' && existing.location.trim()
+      ? existing.location
+      : 'Tanzania';
+
+  await userRef.set(
+    cleanUndefined({
+      uid,
+      ownerUid: uid,
+      role: String(existing.role || '').toLowerCase() === 'admin' ? 'admin' : 'merchant_pos',
+      posTerminalId: merchantId,
+      merchantStationId: merchantId,
+      businessName,
+      merchantStoreName: businessName,
+      merchantCategory: payload.merchantCategory || existing.merchantCategory || 'duka',
+      ownerName: payload.ownerName || fullName,
+      fullName,
+      displayName: fullName,
+      phone: phone || undefined,
+      phoneNumber: phone || undefined,
+      email: payload.email || existing.email || undefined,
+      location,
+      settlementAccount: payload.settlementAccount || existing.settlementAccount || undefined,
+      merchantUnsettledBalance:
+        typeof existing.merchantUnsettledBalance === 'number' ? existing.merchantUnsettledBalance : 0,
+      merchantSalesTotal: typeof existing.merchantSalesTotal === 'number' ? existing.merchantSalesTotal : 0,
+      merchantFeeRate: typeof existing.merchantFeeRate === 'number' ? existing.merchantFeeRate : 0,
+      status: existing.status || 'active',
+      approvalStatus: existing.approvalStatus || 'pending',
+      updatedAt: nowIso,
+    }),
+    { merge: true }
+  );
+
+  return { ok: true, merchantId };
 }
 
 export async function submitMerchantSettlement(
@@ -1338,19 +1452,36 @@ export async function executeStationQrPayment(
     : `Kituo ${stationCode}`;
 
   const settings = await getPapoPayTreasurySettings(dbAdmin);
-  const terminalCommRate = Number(
-    terminalDoc?.data?.commissionRate ?? (params.operation === 'wakala_withdraw' ? 1.2 : 0)
-  );
-  const commEarned =
+  const cashOutBreakdown =
     params.operation === 'wakala_withdraw'
-      ? Math.max(100, Math.round((amt * terminalCommRate) / 100))
-      : 0;
+      ? computeWakalaCashOutBreakdown(amt, settings, terminalDoc?.data?.commissionRate)
+      : null;
+
+  const rawMerchantRate = terminalDoc?.data?.merchantFeeRate;
+  const merchantFeePct = Math.max(
+    0,
+    Math.min(
+      15,
+      rawMerchantRate !== undefined && rawMerchantRate !== null && Number(rawMerchantRate) > 0
+        ? Number(rawMerchantRate)
+        : Number(settings.defaultMerchantFeePercent ?? 1.0)
+    )
+  );
+  const merchantFeeAmt = params.operation === 'merchant_pay' ? Math.round((amt * merchantFeePct) / 100) : 0;
+
+  const customerFee = cashOutBreakdown ? cashOutBreakdown.customerFee : 0;
+  const totalCustomerDebit = cashOutBreakdown ? cashOutBreakdown.totalCustomerDebit : amt;
+  const commEarned = cashOutBreakdown ? cashOutBreakdown.wakalaCommission : merchantFeeAmt;
+  const platformProfit = cashOutBreakdown ? cashOutBreakdown.platformProfit : merchantFeeAmt;
 
   const title =
     params.operation === 'wakala_withdraw'
       ? `Toa Pesa kwa Wakala (${stationName})`
       : `Lipa Duka / POS (${stationName})`;
-  const subtitle = `${stationCode} • Uthibitisho wa QR & PIN`;
+  const subtitle =
+    customerFee > 0
+      ? `${stationCode} • QR & PIN • Ada TZS ${customerFee.toLocaleString()}`
+      : `${stationCode} • Uthibitisho wa QR & PIN`;
 
   const userRef = dbAdmin.collection('users').doc(userDoc.uid);
   const outcome = await dbAdmin.runTransaction(async (tx: any) => {
@@ -1369,10 +1500,14 @@ export async function executeStationQrPayment(
       throw new Error('Pochi yako imefungwa kwa muda.');
     }
     const cBal = Number(cData.walletBalance || 0);
-    if (cBal < amt) {
-      throw new Error(`Salio lako halitoshi (Una TZS ${cBal.toLocaleString()}).`);
+    if (cBal < totalCustomerDebit) {
+      throw new Error(
+        customerFee > 0
+          ? `Salio lako halitoshi kutoa TZS ${amt.toLocaleString()} + Ada TZS ${customerFee.toLocaleString()} (Jumla TZS ${totalCustomerDebit.toLocaleString()}). Una TZS ${cBal.toLocaleString()}.`
+          : `Salio lako halitoshi (Una TZS ${cBal.toLocaleString()}).`
+      );
     }
-    const nextCustBal = cBal - amt;
+    const nextCustBal = cBal - totalCustomerDebit;
 
     let tSnap: any = null;
     let tRef: any = null;
@@ -1394,7 +1529,9 @@ export async function executeStationQrPayment(
       category: params.operation === 'wakala_withdraw' ? 'withdraw' : 'merchant',
       direction: 'debit',
       amount: amt,
-      fee: 0,
+      fee: customerFee || merchantFeeAmt,
+      totalAmount: totalCustomerDebit,
+      platformProfit,
       balanceAfter: nextCustBal,
       status: 'completed',
       paymentMethod: 'PapoPay Station QR + PIN',
@@ -1422,8 +1559,7 @@ export async function executeStationQrPayment(
           { merge: true }
         );
       } else {
-        const feePct = Number(td.merchantFeeRate ?? 0);
-        const netSale = Math.max(0, amt - Math.round((amt * feePct) / 100));
+        const netSale = Math.max(0, amt - merchantFeeAmt);
         tx.set(
           tRef,
           {
@@ -1435,6 +1571,27 @@ export async function executeStationQrPayment(
           { merge: true }
         );
       }
+    }
+
+    if (platformProfit > 0) {
+      tx.set(
+        dbAdmin.collection('platform_revenue').doc(`${txId}-REV`),
+        cleanUndefined({
+          id: `${txId}-REV`,
+          refCode: txId,
+          source: params.operation === 'wakala_withdraw' ? 'wakala_withdraw' : 'merchant_pos',
+          amount: platformProfit,
+          grossFee: customerFee || merchantFeeAmt,
+          wakalaCommission: params.operation === 'wakala_withdraw' ? commEarned : 0,
+          principalAmount: amt,
+          uid: userDoc.uid,
+          wakalaUid: terminalDoc?.uid,
+          wakalaName: stationName,
+          createdAt: nowIso,
+          createdAtMs: nowMs,
+        }),
+        { merge: true }
+      );
     }
 
     return { deduped: false as const, nextCustBal, cData, txRecord };
@@ -1469,7 +1626,10 @@ export async function executeStationQrPayment(
         operation: params.operation === 'wakala_withdraw' ? 'withdraw' : 'merchant_pos',
         typeLabel: title,
         amount: amt,
+        fee: customerFee || merchantFeeAmt,
+        totalDebit: totalCustomerDebit,
         commission: commEarned,
+        platformProfit,
         wakalaId: stationCode,
         wakalaUid: terminalDoc?.uid,
         wakalaName: stationName,
@@ -1483,7 +1643,10 @@ export async function executeStationQrPayment(
     emitInAppNotification(dbAdmin, {
       userId: userDoc.uid,
       title,
-      body: `Umeuidhinisha TZS ${amt.toLocaleString()} kwa ${stationName}. Salio: TZS ${outcome.nextCustBal.toLocaleString()}.`,
+      body:
+        customerFee > 0
+          ? `Umeuidhinisha TZS ${amt.toLocaleString()} + Ada TZS ${customerFee.toLocaleString()} kwa ${stationName}. Salio: TZS ${outcome.nextCustBal.toLocaleString()}.`
+          : `Umeuidhinisha TZS ${amt.toLocaleString()} kwa ${stationName}. Salio: TZS ${outcome.nextCustBal.toLocaleString()}.`,
       type: 'payment',
       importance: 'important',
       actionUrl: '/papopay',
@@ -1500,7 +1663,6 @@ export async function executeStationQrPayment(
       : Promise.resolve(null),
   ]);
 
-  void settings;
   return {
     ok: true,
     txId,
@@ -1508,7 +1670,10 @@ export async function executeStationQrPayment(
     newBalance: outcome.nextCustBal,
     txRecord,
     phone: String(outcome.cData.phone || outcome.cData.phoneNumber || outcome.cData.normalizedPhone || ''),
-    message: `Umeuidhinisha TZS ${amt.toLocaleString()} kwenye ${stationName} (#${txId})!`,
+    message:
+      customerFee > 0
+        ? `Umeuidhinisha TZS ${amt.toLocaleString()} (Ada TZS ${customerFee.toLocaleString()}) kwenye ${stationName} (#${txId})!`
+        : `Umeuidhinisha TZS ${amt.toLocaleString()} kwenye ${stationName} (#${txId})!`,
   };
 }
 

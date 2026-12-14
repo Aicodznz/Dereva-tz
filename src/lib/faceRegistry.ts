@@ -1216,6 +1216,9 @@ export async function recordWakalaFaceTransaction(params: {
 }): Promise<{
   ok: boolean;
   txId: string;
+  fee?: number;
+  netCredited?: number;
+  totalCustomerDebit?: number;
   commission?: number;
   merchantFee?: number;
   merchantNetCredited?: number;
@@ -1287,6 +1290,9 @@ export async function recordWakalaFaceTransaction(params: {
   return {
     ok: true,
     txId,
+    fee: typeof json.fee === 'number' ? json.fee : undefined,
+    netCredited: typeof json.netCredited === 'number' ? json.netCredited : undefined,
+    totalCustomerDebit: typeof json.totalCustomerDebit === 'number' ? json.totalCustomerDebit : undefined,
     commission: typeof json.commission === 'number' ? json.commission : undefined,
     merchantFee: typeof json.merchantFee === 'number' ? json.merchantFee : undefined,
     merchantNetCredited: typeof json.merchantNetCredited === 'number' ? json.merchantNetCredited : undefined,

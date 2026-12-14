@@ -3,11 +3,14 @@ import {
   cleanUndefined,
   deleteInMemoryFirestoreDoc,
   firestoreRestGetDoc,
+  firestoreRestListCollection,
   firestoreRestRunQuery,
+  firestoreRestSetDoc,
   isFirebaseAdminSdkReady,
   syncInMemoryFirestoreDoc,
 } from './getFirestoreDb.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
+import { getClickPesaConfig } from './clickpesa.js';
 import { deriveCanonicalWalletId } from './walletEngine.js';
 import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
 import { normalizeUsername } from './userAuth.js';
@@ -92,36 +95,98 @@ export async function getPapoPayAdminOverview(
 
   if (!isFirebaseAdminSdkReady() && opts?.callerIdToken) {
     try {
-      const [restWakalas, restAgents, restMerchantsPos, restMerchants, restVendors] = await Promise.all([
+      const [
+        restUsersPage,
+        restWakalaCol,
+        restWakalas,
+        restAgents,
+        restMerchantsPos,
+        restMerchants,
+        restVendors,
+        restFloatReqs,
+        restSettlementReqs,
+        restPlatformRev,
+      ] = await Promise.all([
+        firestoreRestListCollection('users', opts.callerIdToken, 180),
+        firestoreRestListCollection('wakalas', opts.callerIdToken, 120),
         firestoreRestRunQuery('users', 'role', 'EQUAL', 'wakala', opts.callerIdToken, 120),
         firestoreRestRunQuery('users', 'role', 'EQUAL', 'agent', opts.callerIdToken, 60),
         firestoreRestRunQuery('users', 'role', 'EQUAL', 'merchant_pos', opts.callerIdToken, 120),
         firestoreRestRunQuery('users', 'role', 'EQUAL', 'merchant', opts.callerIdToken, 60),
         firestoreRestRunQuery('users', 'role', 'EQUAL', 'vendor', opts.callerIdToken, 60),
+        firestoreRestListCollection('float_requests', opts.callerIdToken, 100),
+        firestoreRestListCollection('settlement_requests', opts.callerIdToken, 100),
+        firestoreRestListCollection('platform_revenue', opts.callerIdToken, 200),
       ]);
-      const allRestUsers = [...restWakalas, ...restAgents, ...restMerchantsPos, ...restMerchants, ...restVendors];
-      for (const ru of allRestUsers) {
-        const memSnap = await dbAdmin.collection('users').doc(ru.id).get().catch(() => null);
+
+      const wakalaDocByUid = new Map<string, Record<string, any>>();
+      for (const wd of restWakalaCol) {
+        wakalaDocByUid.set(wd.id, wd.data);
+        syncInMemoryFirestoreDoc('wakalas', wd.id, wd.data, true);
+      }
+
+      const combinedUserMap = new Map<string, Record<string, any>>();
+      for (const ru of [...restUsersPage, ...restWakalas, ...restAgents, ...restMerchantsPos, ...restMerchants, ...restVendors]) {
+        const prev = combinedUserMap.get(ru.id) || {};
+        combinedUserMap.set(ru.id, { ...prev, ...ru.data });
+      }
+      for (const [wUid, wDoc] of wakalaDocByUid.entries()) {
+        if (!combinedUserMap.has(wUid)) {
+          combinedUserMap.set(wUid, { uid: wUid, role: 'wakala', ...wDoc });
+        } else {
+          const cur = combinedUserMap.get(wUid)!;
+          combinedUserMap.set(wUid, {
+            ...wDoc,
+            ...cur,
+            role: cur.role && cur.role !== 'customer' ? cur.role : 'wakala',
+          });
+        }
+      }
+
+      for (const [ruId, ruData] of combinedUserMap.entries()) {
+        const memSnap = await dbAdmin.collection('users').doc(ruId).get().catch(() => null);
         const memData = memSnap?.exists ? memSnap.data() || {} : null;
         if (!memData) {
-          syncInMemoryFirestoreDoc('users', ru.id, ru.data, true);
+          syncInMemoryFirestoreDoc('users', ruId, ruData, true);
         } else {
           // Merge REST metadata without clobbering newer server-authoritative financial balances
           const merged: Record<string, any> = {
-            ...ru.data,
+            ...ruData,
             ...memData,
             role:
               memData.role && memData.role !== 'customer'
                 ? memData.role
-                : ru.data.role || memData.role || 'customer',
+                : ruData.role || memData.role || 'customer',
           };
-          if (typeof ru.data.wakalaFloatBalance === 'number' && typeof memData.wakalaFloatBalance !== 'number') {
-            merged.wakalaFloatBalance = ru.data.wakalaFloatBalance;
+          if (typeof ruData.wakalaFloatBalance === 'number' && typeof memData.wakalaFloatBalance !== 'number') {
+            merged.wakalaFloatBalance = ruData.wakalaFloatBalance;
           }
-          if (typeof ru.data.walletBalance === 'number' && typeof memData.walletBalance !== 'number') {
-            merged.walletBalance = ru.data.walletBalance;
+          if (typeof ruData.walletBalance === 'number' && typeof memData.walletBalance !== 'number') {
+            merged.walletBalance = ruData.walletBalance;
           }
-          syncInMemoryFirestoreDoc('users', ru.id, merged, true);
+          if (typeof ruData.merchantUnsettledBalance === 'number' && typeof memData.merchantUnsettledBalance !== 'number') {
+            merged.merchantUnsettledBalance = ruData.merchantUnsettledBalance;
+          }
+          syncInMemoryFirestoreDoc('users', ruId, merged, true);
+        }
+      }
+
+      for (const fr of restFloatReqs) {
+        const memSnap = await dbAdmin.collection('float_requests').doc(fr.id).get().catch(() => null);
+        if (!memSnap?.exists) {
+          syncInMemoryFirestoreDoc('float_requests', fr.id, fr.data, true);
+        }
+      }
+      for (const sr of restSettlementReqs) {
+        const memSnap = await dbAdmin.collection('settlement_requests').doc(sr.id).get().catch(() => null);
+        if (!memSnap?.exists) {
+          syncInMemoryFirestoreDoc('settlement_requests', sr.id, sr.data, true);
+        }
+      }
+      for (const pr of restPlatformRev) {
+        const memSnap = await dbAdmin.collection('platform_revenue').doc(pr.id).get().catch(() => null);
+        if (!memSnap?.exists) {
+          syncInMemoryFirestoreDoc('platform_revenue', pr.id, pr.data, true);
         }
       }
     } catch {}
@@ -130,6 +195,7 @@ export async function getPapoPayAdminOverview(
   const [
     settings,
     usersSnap,
+    wakalasColSnap,
     disbSnap,
     linksSnap,
     txSnap,
@@ -139,9 +205,11 @@ export async function getPapoPayAdminOverview(
     faceCustomersList,
     floatReqSnap,
     settlementReqSnap,
+    platformRevSnap,
   ] = await Promise.all([
     getPapoPayTreasurySettings(dbAdmin),
     dbAdmin.collection('users').limit(350).get().catch(() => ({ docs: [] })),
+    dbAdmin.collection('wakalas').limit(150).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('disbursements').limit(150).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('payment_links').limit(120).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('wallet_transactions').limit(200).get().catch(() => ({ docs: [] })),
@@ -151,6 +219,7 @@ export async function getPapoPayAdminOverview(
     listWakalaFaceCustomers(dbAdmin, opts).catch(() => []),
     dbAdmin.collection('float_requests').limit(100).get().catch(() => ({ docs: [] })),
     dbAdmin.collection('settlement_requests').limit(100).get().catch(() => ({ docs: [] })),
+    dbAdmin.collection('platform_revenue').limit(250).get().catch(() => ({ docs: [] })),
   ]);
 
   const wallets: any[] = [];
@@ -244,13 +313,14 @@ export async function getPapoPayAdminOverview(
 
     const roleLower = String(u.role || '').toLowerCase();
     const emailLower = String(u.email || '').toLowerCase();
-    if (
+    const isWakalaAccount =
       roleLower === 'wakala' ||
       roleLower === 'agent' ||
       typeof u.wakalaFloatBalance === 'number' ||
       Boolean(u.wakalaId || u.wakalaStationId || u.wakalaCode) ||
-      emailLower.endsWith('@wakala.papo.tz')
-    ) {
+      emailLower.endsWith('@wakala.papo.tz');
+
+    if (isWakalaAccount) {
       const floatBal = Number(u.wakalaFloatBalance || 0);
       totalWakalaFloat += floatBal;
       if (u.status !== 'blocked' && u.approvalStatus !== 'suspended') {
@@ -275,18 +345,27 @@ export async function getPapoPayAdminOverview(
         phone,
         email: u.email || null,
         status: String(u.status || 'active'),
-        approvalStatus: String(u.approvalStatus || 'approved'),
+        approvalStatus: String(u.approvalStatus || 'pending'),
         wakalaFloatBalance: floatBal,
         commissionBalance: Number(u.wakalaCommissionBalance ?? u.commissionEarned ?? 0),
         walletBalance,
         commissionRate: Number(u.commissionRate ?? 1.2),
         nidaNumber: u.nidaNumber || null,
         tinNumber: u.tinNumber || null,
+        hasPinSet,
+        biometricTerminalBlocked: Boolean(u.biometricTerminalBlocked),
         createdAtMs: walletRow.createdAtMs,
       });
     }
 
-    if (['merchant', 'merchant_pos', 'vendor'].includes(roleLower) || typeof u.merchantSalesTotal === 'number' || typeof u.merchantUnsettledBalance === 'number') {
+    const isMerchantAccount =
+      ['merchant', 'merchant_pos', 'vendor'].includes(roleLower) ||
+      typeof u.merchantSalesTotal === 'number' ||
+      typeof u.merchantUnsettledBalance === 'number' ||
+      Boolean(u.posTerminalId || u.merchantStationId || u.merchantStoreName) ||
+      emailLower.endsWith('@merchant.papo.tz');
+
+    if (isMerchantAccount) {
       merchants.push({
         uid,
         walletId,
@@ -301,12 +380,21 @@ export async function getPapoPayAdminOverview(
             : 'Tanzania',
         phone,
         email: u.email || null,
+        role: roleLower || 'merchant_pos',
+        merchantCategory: u.merchantCategory || 'duka',
+        settlementAccount: u.settlementAccount || '',
         status: String(u.status || 'active'),
-        approvalStatus: String(u.approvalStatus || 'approved'),
+        approvalStatus: String(u.approvalStatus || 'pending'),
         walletBalance,
         unsettledSalesBalance: Number(u.merchantUnsettledBalance ?? walletBalance),
         totalSalesVolume: Number(u.merchantSalesTotal || 0),
-        feeRate: Number(u.merchantFeeRate ?? 0),
+        feeRate: Number(
+          u.merchantFeeRate !== undefined && u.merchantFeeRate !== null && Number(u.merchantFeeRate) > 0
+            ? u.merchantFeeRate
+            : settings.defaultMerchantFeePercent ?? 1.0
+        ),
+        hasPinSet,
+        biometricTerminalBlocked: Boolean(u.biometricTerminalBlocked),
         createdAtMs: walletRow.createdAtMs,
       });
     }
@@ -338,6 +426,41 @@ export async function getPapoPayAdminOverview(
         enrolledAtStationId: u.enrolledAtStationId || existingEntry?.enrolledAtStationId || null,
       });
     }
+  }
+
+  // Also ensure any records from /wakalas collection not yet in users/wakalas array are represented
+  const wakalaUidSet = new Set(wakalas.map((w) => w.uid));
+  for (const wSnap of wakalasColSnap?.docs || []) {
+    const w = wSnap.data() || {};
+    const uid = String(w.uid || w.ownerUid || wSnap.id || '').trim();
+    if (!uid || wakalaUidSet.has(uid)) continue;
+    wakalaUidSet.add(uid);
+    const floatBal = Number(w.wakalaFloatBalance || 0);
+    totalWakalaFloat += floatBal;
+    if (w.status !== 'blocked' && w.approvalStatus !== 'suspended') {
+      activeWakalas += 1;
+    }
+    wakalas.push({
+      uid,
+      walletId: deriveCanonicalWalletId(w, uid),
+      displayName: String(w.agentName || w.fullName || w.businessName || `Wakala ${uid.slice(-5)}`),
+      businessName: String(w.businessName || w.agentName || 'Wakala wa PapoPay'),
+      stationId: String(w.wakalaStationId || w.wakalaId || `TZ-WKL-${uid.slice(-5).toUpperCase()}`),
+      location: typeof w.location === 'string' && w.location.trim() ? w.location.trim() : 'Tanzania',
+      phone: String(w.phone || w.phoneNumber || ''),
+      email: w.email || null,
+      status: String(w.status || 'active'),
+      approvalStatus: String(w.approvalStatus || 'pending'),
+      wakalaFloatBalance: floatBal,
+      commissionBalance: Number(w.wakalaCommissionBalance || 0),
+      walletBalance: 0,
+      commissionRate: Number(w.commissionRate ?? 1.2),
+      nidaNumber: w.nidaNumber || null,
+      tinNumber: w.tinNumber || null,
+      hasPinSet: false,
+      biometricTerminalBlocked: Boolean(w.biometricTerminalBlocked),
+      createdAtMs: toEpochMs(w.createdAt || w.updatedAt),
+    });
   }
 
   wallets.sort((a, b) => {
@@ -488,6 +611,26 @@ export async function getPapoPayAdminOverview(
     .map((d: any) => ({ id: d.id, ...(d.data() || {}), createdAtMs: toEpochMs(d.data()?.createdAtMs || d.data()?.createdAt) }))
     .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
 
+  const platformRevenueDocs = (platformRevSnap?.docs || [])
+    .map((d: any) => ({ id: d.id, ...(d.data() || {}), createdAtMs: toEpochMs(d.data()?.createdAtMs || d.data()?.createdAt) }))
+    .sort((a: any, b: any) => b.createdAtMs - a.createdAtMs);
+
+  const profitBySource: Record<string, number> = {
+    mobile_withdrawal: 0,
+    wakala_withdraw: 0,
+    wakala_deposit: 0,
+    merchant_pos: 0,
+    p2p_transfer: 0,
+    deposit_fee: 0,
+  };
+  let totalPlatformProfit = 0;
+  for (const rev of platformRevenueDocs) {
+    const amt = Math.max(0, Number(rev.amount || 0));
+    totalPlatformProfit += amt;
+    const src = String(rev.source || 'other');
+    profitBySource[src] = (profitBySource[src] || 0) + amt;
+  }
+
   return {
     summary: {
       totalWallets: wallets.length,
@@ -507,6 +650,9 @@ export async function getPapoPayAdminOverview(
       pendingDisbursementsCount: pendingDisbursements.length,
       pendingWithdrawalAmount,
       collectedFees,
+      totalPlatformProfit,
+      profitBySource,
+      clickpesaConfigured: getClickPesaConfig().configured,
       activePaymentLinksCount: activePaymentLinks.length,
       paidPaymentLinksCount: paidPaymentLinks.length,
       paidPaymentLinksVolume,
@@ -518,6 +664,7 @@ export async function getPapoPayAdminOverview(
     merchants,
     floatRequests,
     settlementRequests,
+    platformRevenue: platformRevenueDocs,
     faceProfiles,
     disbursements,
     paymentLinks,
@@ -908,22 +1055,199 @@ export async function adminPerformWalletAction(
   return { ok: false, error: 'Hatua ya pochi haijatambuliwa.' };
 }
 
+async function resolveOrProvisionPartnerUser(
+  dbAdmin: any,
+  params: {
+    uid?: string;
+    phone?: string;
+    email?: string;
+    displayName?: string;
+    callerIdToken?: string;
+  }
+): Promise<{ uid: string; data: Record<string, any> } | null> {
+  const cleanUid = String(params.uid || '').trim();
+  if (cleanUid) {
+    const userRef = dbAdmin.collection('users').doc(cleanUid);
+    let snap = await userRef.get().catch(() => null);
+    if (!snap?.exists && !isFirebaseAdminSdkReady() && params.callerIdToken) {
+      const restUser = await firestoreRestGetDoc('users', cleanUid, params.callerIdToken).catch(() => null);
+      if (restUser) {
+        syncInMemoryFirestoreDoc('users', cleanUid, restUser, true);
+        snap = await userRef.get().catch(() => null);
+      }
+    }
+    if (snap?.exists) return { uid: cleanUid, data: snap.data() || {} };
+  }
+
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  if (cleanEmail) {
+    const byEmail = await dbAdmin.collection('users').where('email', '==', cleanEmail).limit(1).get().catch(() => null);
+    if (byEmail && !byEmail.empty) {
+      const docSnap = byEmail.docs[0];
+      return { uid: docSnap.id, data: docSnap.data() || {} };
+    }
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      const restMatches = await firestoreRestRunQuery('users', 'email', 'EQUAL', cleanEmail, params.callerIdToken, 1).catch(() => []);
+      if (restMatches.length > 0) {
+        syncInMemoryFirestoreDoc('users', restMatches[0].id, restMatches[0].data, true);
+        return { uid: restMatches[0].id, data: restMatches[0].data };
+      }
+    }
+  }
+
+  const rawPhone = String(params.phone || '').trim();
+  if (rawPhone && rawPhone.replace(/\D/g, '').length >= 9) {
+    const ensured = await findOrEnsureWalletUser(dbAdmin, {
+      phone: rawPhone,
+      displayName: String(params.displayName || '').trim() || undefined,
+      createIfMissing: true,
+    });
+    if (ensured) {
+      return { uid: ensured.uid, data: ensured.data || {} };
+    }
+  }
+
+  return null;
+}
+
 export async function adminManageWakala(
   dbAdmin: any,
   params: {
-    uid: string;
-    action: 'approve' | 'suspend' | 'topup_float' | 'deduct_float' | 'update_details';
+    uid?: string;
+    action:
+      | 'approve'
+      | 'suspend'
+      | 'topup_float'
+      | 'deduct_float'
+      | 'update_details'
+      | 'reset_pin'
+      | 'unblock_terminal'
+      | 'create_or_promote'
+      | 'demote';
     amount?: number;
     commissionRate?: number;
     businessName?: string;
     location?: string;
+    phone?: string;
+    email?: string;
+    displayName?: string;
+    stationId?: string;
+    biometricTerminalBlocked?: boolean;
     reason?: string;
     actorUid: string;
     actorEmail?: string;
     callerIdToken?: string;
   }
-): Promise<{ ok: boolean; message?: string; error?: string; newFloat?: number }> {
+): Promise<{ ok: boolean; message?: string; error?: string; newFloat?: number; uid?: string }> {
   if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const reason = String(params.reason || '').trim().slice(0, 180);
+
+  if (params.action === 'create_or_promote') {
+    const target = await resolveOrProvisionPartnerUser(dbAdmin, {
+      uid: params.uid,
+      phone: params.phone,
+      email: params.email,
+      displayName: params.displayName || params.businessName,
+      callerIdToken: params.callerIdToken,
+    });
+    if (!target) {
+      return { ok: false, error: 'Weka namba sahihi ya simu, barua pepe, au chagua mtumiaji aliyepo.' };
+    }
+    const uid = target.uid;
+    const existingData = target.data || {};
+    const stationId = String(
+      params.stationId?.trim() ||
+        existingData.wakalaStationId ||
+        existingData.wakalaId ||
+        `TZ-WKL-${uid.slice(-5).toUpperCase()}`
+    ).trim();
+    const businessName = String(
+      params.businessName?.trim() ||
+        existingData.businessName ||
+        params.displayName?.trim() ||
+        existingData.displayName ||
+        'Wakala wa PapoPay'
+    ).slice(0, 80);
+    const location = String(params.location?.trim() || existingData.location || 'Tanzania').slice(0, 120);
+    const phone = String(params.phone?.trim() || existingData.phone || existingData.phoneNumber || '').trim();
+    const initialFloat = Math.max(0, Math.round(Number(params.amount || 0)));
+    const nextFloat = Number(existingData.wakalaFloatBalance || 0) + initialFloat;
+    const rate =
+      typeof params.commissionRate === 'number' && Number.isFinite(params.commissionRate)
+        ? Math.max(0, Math.min(25, Number(params.commissionRate)))
+        : Number(existingData.commissionRate ?? 1.2);
+    const preservedRole = String(existingData.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala';
+
+    const userPatch = cleanUndefined({
+      uid,
+      ownerUid: uid,
+      role: preservedRole,
+      wakalaId: stationId,
+      wakalaStationId: stationId,
+      businessName,
+      agentName: params.displayName?.trim() || existingData.displayName || businessName,
+      displayName: existingData.displayName || params.displayName?.trim() || businessName,
+      location,
+      phone: phone || undefined,
+      phoneNumber: phone || undefined,
+      email: params.email?.trim() || existingData.email || undefined,
+      commissionRate: rate,
+      wakalaFloatBalance: nextFloat,
+      status: 'active',
+      approvalStatus: 'approved',
+      kycVerified: true,
+      biometricTerminalBlocked: false,
+      updatedAt: nowIso,
+    });
+
+    const wakalaPatch = cleanUndefined({
+      uid,
+      ownerUid: uid,
+      role: 'wakala',
+      wakalaId: stationId,
+      wakalaStationId: stationId,
+      businessName,
+      agentName: userPatch.agentName,
+      location,
+      phone: phone || undefined,
+      email: userPatch.email,
+      commissionRate: rate,
+      wakalaFloatBalance: nextFloat,
+      status: 'active',
+      approvalStatus: 'approved',
+      updatedAt: nowIso,
+    });
+
+    await Promise.allSettled([
+      dbAdmin.collection('users').doc(uid).set(userPatch, { merge: true }),
+      dbAdmin.collection('wakalas').doc(uid).set(wakalaPatch, { merge: true }),
+    ]);
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await Promise.allSettled([
+        adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, userPatch, false),
+        firestoreRestSetDoc('wakalas', uid, wakalaPatch, params.callerIdToken, true),
+      ]);
+    }
+
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WAKALA_PROVISIONED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      amount: initialFloat,
+      details: { stationId, businessName, location, phone, commissionRate: rate },
+    });
+
+    return {
+      ok: true,
+      uid,
+      newFloat: nextFloat,
+      message: `Kituo cha Wakala ${businessName} (${stationId}) kimesajiliwa na kuidhinishwa!`,
+    };
+  }
+
   const uid = String(params.uid || '').trim();
   if (!uid) return { ok: false, error: 'Chagua Wakala kwanza.' };
 
@@ -940,9 +1264,6 @@ export async function adminManageWakala(
 
   const existingData = snap.data() || {};
   const preservedRole = String(existingData.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala';
-  const nowIso = new Date().toISOString();
-  const nowMs = Date.now();
-  const reason = String(params.reason || '').trim().slice(0, 180);
 
   if (params.action === 'approve' || params.action === 'suspend') {
     const approve = params.action === 'approve';
@@ -951,11 +1272,18 @@ export async function adminManageWakala(
       status: approve ? 'active' : 'blocked',
       approvalStatus: approve ? 'approved' : 'suspended',
       kycVerified: approve,
+      biometricTerminalBlocked: !approve,
       updatedAt: nowIso,
     };
-    await userRef.set(patch, { merge: true });
+    await Promise.allSettled([
+      userRef.set(patch, { merge: true }),
+      dbAdmin.collection('wakalas').doc(uid).set(patch, { merge: true }),
+    ]);
     if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
-      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
+      await Promise.allSettled([
+        adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false),
+        firestoreRestSetDoc('wakalas', uid, patch, params.callerIdToken, true),
+      ]);
     }
     await writeAuditLog(dbAdmin, {
       action: approve ? 'ADMIN_WAKALA_APPROVED' : 'ADMIN_WAKALA_SUSPENDED',
@@ -995,13 +1323,22 @@ export async function adminManageWakala(
       );
     });
 
+    await dbAdmin
+      .collection('wakalas')
+      .doc(uid)
+      .set({ wakalaFloatBalance: nextFloat, updatedAt: nowIso }, { merge: true })
+      .catch(() => {});
+
     if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
-      await adminPatchOrDeleteFirestoreUserRest(
-        uid,
-        params.callerIdToken,
-        { wakalaFloatBalance: nextFloat, role: preservedRole, updatedAt: nowIso },
-        false
-      );
+      await Promise.allSettled([
+        adminPatchOrDeleteFirestoreUserRest(
+          uid,
+          params.callerIdToken,
+          { wakalaFloatBalance: nextFloat, role: preservedRole, updatedAt: nowIso },
+          false
+        ),
+        firestoreRestSetDoc('wakalas', uid, { wakalaFloatBalance: nextFloat, updatedAt: nowIso }, params.callerIdToken, true),
+      ]);
     }
 
     const refCode = makeAdminRef('WKL-FLT');
@@ -1054,12 +1391,29 @@ export async function adminManageWakala(
     if (typeof params.location === 'string' && params.location.trim()) {
       updates.location = params.location.trim().slice(0, 120);
     }
+    if (typeof params.phone === 'string' && params.phone.trim()) {
+      updates.phone = params.phone.trim().slice(0, 30);
+      updates.phoneNumber = updates.phone;
+    }
+    if (typeof params.stationId === 'string' && params.stationId.trim()) {
+      updates.wakalaId = params.stationId.trim().slice(0, 40);
+      updates.wakalaStationId = updates.wakalaId;
+    }
     if (typeof params.commissionRate === 'number' && Number.isFinite(params.commissionRate)) {
       updates.commissionRate = Math.max(0, Math.min(25, Number(params.commissionRate)));
     }
-    await userRef.set(updates, { merge: true });
+    if (typeof params.biometricTerminalBlocked === 'boolean') {
+      updates.biometricTerminalBlocked = params.biometricTerminalBlocked;
+    }
+    await Promise.allSettled([
+      userRef.set(updates, { merge: true }),
+      dbAdmin.collection('wakalas').doc(uid).set(updates, { merge: true }),
+    ]);
     if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
-      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, updates, false);
+      await Promise.allSettled([
+        adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, updates, false),
+        firestoreRestSetDoc('wakalas', uid, updates, params.callerIdToken, true),
+      ]);
     }
     await writeAuditLog(dbAdmin, {
       action: 'ADMIN_WAKALA_UPDATED',
@@ -1069,6 +1423,85 @@ export async function adminManageWakala(
       details: updates,
     });
     return { ok: true, message: 'Taarifa za Wakala zimehifadhiwa.' };
+  }
+
+  if (params.action === 'reset_pin') {
+    const patch = {
+      walletPinHash: null,
+      walletPinSalt: null,
+      walletPin: null,
+      pin: null,
+      hasPinSet: false,
+      pinResetAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await userRef.set(patch, { merge: true });
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
+    }
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WAKALA_PIN_RESET',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: { reason },
+    });
+    return { ok: true, message: 'PIN ya Wakala imewekwa upya.' };
+  }
+
+  if (params.action === 'unblock_terminal') {
+    const patch = {
+      status: 'active',
+      approvalStatus: 'approved',
+      biometricTerminalBlocked: false,
+      biometricBlocked: false,
+      updatedAt: nowIso,
+    };
+    await Promise.allSettled([
+      userRef.set(patch, { merge: true }),
+      dbAdmin.collection('wakalas').doc(uid).set(patch, { merge: true }),
+    ]);
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await Promise.allSettled([
+        adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false),
+        firestoreRestSetDoc('wakalas', uid, patch, params.callerIdToken, true),
+      ]);
+    }
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WAKALA_TERMINAL_UNBLOCKED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: { reason },
+    });
+    return { ok: true, message: 'Kituo cha Wakala kimefunguliwa na kiko active.' };
+  }
+
+  if (params.action === 'demote') {
+    const patch = {
+      role: 'customer',
+      approvalStatus: 'suspended',
+      wakalaId: null,
+      wakalaStationId: null,
+      wakalaCode: null,
+      updatedAt: nowIso,
+    };
+    await Promise.allSettled([
+      userRef.set(patch, { merge: true }),
+      dbAdmin.collection('wakalas').doc(uid).delete().catch(() => {}),
+    ]);
+    deleteInMemoryFirestoreDoc('wakalas', uid);
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
+    }
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WAKALA_DEMOTED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: { reason },
+    });
+    return { ok: true, message: 'Hadhi ya Wakala imeondolewa kwenye akaunti hii.' };
   }
 
   return { ok: false, error: 'Hatua ya Wakala haijatambuliwa.' };
@@ -1305,6 +1738,12 @@ export async function adminManageTerminalAndRequest(
       | 'approve_merchant'
       | 'suspend_merchant'
       | 'update_merchant_rates'
+      | 'credit_merchant'
+      | 'debit_merchant'
+      | 'reset_merchant_pin'
+      | 'unblock_merchant_terminal'
+      | 'create_or_promote_merchant'
+      | 'demote_merchant'
       | 'approve_float_request'
       | 'reject_float_request'
       | 'approve_settlement_request'
@@ -1312,28 +1751,124 @@ export async function adminManageTerminalAndRequest(
     uid?: string;
     requestId?: string;
     feeRate?: number;
+    amount?: number;
     businessName?: string;
     location?: string;
+    phone?: string;
+    email?: string;
+    displayName?: string;
+    stationId?: string;
+    settlementAccount?: string;
+    merchantCategory?: string;
+    biometricTerminalBlocked?: boolean;
     reason?: string;
     externalReference?: string;
     actorUid: string;
     actorEmail?: string;
     callerIdToken?: string;
   }
-): Promise<{ ok: boolean; message?: string; error?: string }> {
+): Promise<{ ok: boolean; message?: string; error?: string; uid?: string }> {
   if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
   const cleanReason = String(params.reason || '').trim().slice(0, 180);
 
-  if (params.action === 'approve_merchant' || params.action === 'suspend_merchant') {
+  if (params.action === 'create_or_promote_merchant') {
+    const target = await resolveOrProvisionPartnerUser(dbAdmin, {
+      uid: params.uid,
+      phone: params.phone,
+      email: params.email,
+      displayName: params.displayName || params.businessName,
+      callerIdToken: params.callerIdToken,
+    });
+    if (!target) {
+      return { ok: false, error: 'Weka namba sahihi ya simu, barua pepe, au chagua mtumiaji aliyepo.' };
+    }
+    const uid = target.uid;
+    const existingData = target.data || {};
+    const stationId = String(
+      params.stationId?.trim() ||
+        existingData.merchantStationId ||
+        existingData.posTerminalId ||
+        `TZ-POS-${uid.slice(-5).toUpperCase()}`
+    ).trim();
+    const businessName = String(
+      params.businessName?.trim() ||
+        existingData.businessName ||
+        existingData.merchantStoreName ||
+        params.displayName?.trim() ||
+        'Duka la Merchant POS'
+    ).slice(0, 80);
+    const location = String(params.location?.trim() || existingData.location || 'Tanzania').slice(0, 120);
+    const phone = String(params.phone?.trim() || existingData.phone || existingData.phoneNumber || '').trim();
+    const feeRate =
+      typeof params.feeRate === 'number' && Number.isFinite(params.feeRate)
+        ? Math.max(0, Math.min(15, Number(params.feeRate)))
+        : Number(existingData.merchantFeeRate ?? 0);
+    const initialAmt = Math.max(0, Math.round(Number(params.amount || 0)));
+    const nextUnsettled = Number(existingData.merchantUnsettledBalance ?? existingData.walletBalance ?? 0) + initialAmt;
+    const preservedRole = String(existingData.role || '').toLowerCase() === 'admin' ? 'admin' : 'merchant_pos';
+
+    const patch = cleanUndefined({
+      uid,
+      ownerUid: uid,
+      role: preservedRole,
+      posTerminalId: stationId,
+      merchantStationId: stationId,
+      businessName,
+      merchantStoreName: businessName,
+      merchantCategory: params.merchantCategory?.trim() || existingData.merchantCategory || 'duka',
+      displayName: existingData.displayName || params.displayName?.trim() || businessName,
+      location,
+      phone: phone || undefined,
+      phoneNumber: phone || undefined,
+      email: params.email?.trim() || existingData.email || undefined,
+      settlementAccount: params.settlementAccount?.trim() || existingData.settlementAccount || undefined,
+      merchantFeeRate: feeRate,
+      merchantUnsettledBalance: nextUnsettled,
+      status: 'active',
+      approvalStatus: 'approved',
+      kycVerified: true,
+      biometricTerminalBlocked: false,
+      updatedAt: nowIso,
+    });
+
+    await dbAdmin.collection('users').doc(uid).set(patch, { merge: true });
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
+    }
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_MERCHANT_PROVISIONED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      amount: initialAmt,
+      details: { stationId, businessName, location, phone, feeRate },
+    });
+    return {
+      ok: true,
+      uid,
+      message: `Kituo cha Merchant POS ${businessName} (${stationId}) kimesajiliwa na kuidhinishwa!`,
+    };
+  }
+
+  if (params.action === 'approve_merchant' || params.action === 'suspend_merchant' || params.action === 'unblock_merchant_terminal') {
     const uid = String(params.uid || '').trim();
     if (!uid) return { ok: false, error: 'Chagua kituo cha Merchant POS kwanza.' };
-    const approve = params.action === 'approve_merchant';
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      const restUser = await firestoreRestGetDoc('users', uid, params.callerIdToken).catch(() => null);
+      if (restUser) syncInMemoryFirestoreDoc('users', uid, restUser, true);
+    }
+    const existingSnap = await dbAdmin.collection('users').doc(uid).get().catch(() => null);
+    const existing = existingSnap?.data() || {};
+    const approve = params.action === 'approve_merchant' || params.action === 'unblock_merchant_terminal';
     const patch = {
+      role: String(existing.role || '').toLowerCase() === 'admin' ? 'admin' : 'merchant_pos',
       status: approve ? 'active' : 'blocked',
       approvalStatus: approve ? 'approved' : 'suspended',
+      kycVerified: approve,
       biometricTerminalBlocked: !approve,
+      ...(params.action === 'unblock_merchant_terminal' ? { biometricBlocked: false } : {}),
       updatedAt: nowIso,
     };
     await dbAdmin.collection('users').doc(uid).set(patch, { merge: true });
@@ -1366,15 +1901,42 @@ export async function adminManageTerminalAndRequest(
   if (params.action === 'update_merchant_rates') {
     const uid = String(params.uid || '').trim();
     if (!uid) return { ok: false, error: 'Chagua kituo cha Merchant POS kwanza.' };
-    const updates: Record<string, any> = { updatedAt: nowIso };
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      const restUser = await firestoreRestGetDoc('users', uid, params.callerIdToken).catch(() => null);
+      if (restUser) syncInMemoryFirestoreDoc('users', uid, restUser, true);
+    }
+    const existingSnap = await dbAdmin.collection('users').doc(uid).get().catch(() => null);
+    const existing = existingSnap?.data() || {};
+    const updates: Record<string, any> = {
+      role: String(existing.role || '').toLowerCase() === 'admin' ? 'admin' : 'merchant_pos',
+      updatedAt: nowIso,
+    };
     if (typeof params.feeRate === 'number' && Number.isFinite(params.feeRate)) {
       updates.merchantFeeRate = Math.max(0, Math.min(15, Number(params.feeRate)));
     }
     if (typeof params.businessName === 'string' && params.businessName.trim()) {
       updates.businessName = params.businessName.trim().slice(0, 80);
+      updates.merchantStoreName = updates.businessName;
     }
     if (typeof params.location === 'string' && params.location.trim()) {
       updates.location = params.location.trim().slice(0, 120);
+    }
+    if (typeof params.phone === 'string' && params.phone.trim()) {
+      updates.phone = params.phone.trim().slice(0, 30);
+      updates.phoneNumber = updates.phone;
+    }
+    if (typeof params.stationId === 'string' && params.stationId.trim()) {
+      updates.merchantStationId = params.stationId.trim().slice(0, 40);
+      updates.posTerminalId = updates.merchantStationId;
+    }
+    if (typeof params.settlementAccount === 'string' && params.settlementAccount.trim()) {
+      updates.settlementAccount = params.settlementAccount.trim().slice(0, 80);
+    }
+    if (typeof params.merchantCategory === 'string' && params.merchantCategory.trim()) {
+      updates.merchantCategory = params.merchantCategory.trim().slice(0, 30);
+    }
+    if (typeof params.biometricTerminalBlocked === 'boolean') {
+      updates.biometricTerminalBlocked = params.biometricTerminalBlocked;
     }
     await dbAdmin.collection('users').doc(uid).set(updates, { merge: true });
     if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
@@ -1390,15 +1952,151 @@ export async function adminManageTerminalAndRequest(
     return { ok: true, message: 'Viwango na taarifa za Merchant POS zimesasishwa.' };
   }
 
+  if (params.action === 'credit_merchant' || params.action === 'debit_merchant') {
+    const uid = String(params.uid || '').trim();
+    if (!uid) return { ok: false, error: 'Chagua kituo cha Merchant POS kwanza.' };
+    const amt = Math.round(Number(params.amount || 0));
+    if (!Number.isFinite(amt) || amt <= 0 || amt > 500_000_000) {
+      return { ok: false, error: 'Weka kiasi sahihi kati ya TZS 1 na TZS 500,000,000.' };
+    }
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      const restUser = await firestoreRestGetDoc('users', uid, params.callerIdToken).catch(() => null);
+      if (restUser) syncInMemoryFirestoreDoc('users', uid, restUser, true);
+    }
+    const mRef = dbAdmin.collection('users').doc(uid);
+    let nextUnsettled = 0;
+    let nextWallet = 0;
+    let mPatch: Record<string, any> = {};
+    const isCredit = params.action === 'credit_merchant';
+    const outcome = await dbAdmin.runTransaction(async (tx: any) => {
+      const snap = await tx.get(mRef);
+      if (!snap?.exists) throw new Error('Merchant POS haijapatikana.');
+      const md = snap.data() || {};
+      const curUnsettled = Number(md.merchantUnsettledBalance ?? md.walletBalance ?? 0);
+      const curWallet = Number(md.walletBalance ?? curUnsettled ?? 0);
+      if (!isCredit && curUnsettled < amt) {
+        throw new Error(`Salio la mauzo halitoshi kukata (Ana TZS ${curUnsettled.toLocaleString()}).`);
+      }
+      nextUnsettled = isCredit ? curUnsettled + amt : Math.max(0, curUnsettled - amt);
+      nextWallet = isCredit ? curWallet + amt : Math.max(0, curWallet - amt);
+      mPatch = {
+        merchantUnsettledBalance: nextUnsettled,
+        walletBalance: nextWallet,
+        updatedAt: nowIso,
+      };
+      tx.set(mRef, mPatch, { merge: true });
+      return { businessName: md.businessName || uid };
+    }).catch((e: any) => ({ error: e?.message || 'Imeshindwa kusasisha salio la Merchant.' }));
+
+    if ('error' in outcome) return { ok: false, error: outcome.error };
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, mPatch, false);
+    }
+    const refCode = makeAdminRef('POS-ADJ');
+    await Promise.allSettled([
+      dbAdmin.collection('wallet_transactions').doc(refCode).set(
+        cleanUndefined({
+          id: refCode,
+          transactionId: refCode,
+          refCode,
+          ownerUid: uid,
+          type: isCredit ? 'WALLET_DEPOSIT' : 'MONEY_SENT',
+          typeLabel: isCredit ? 'Merchant Sales Credit (Admin)' : 'Merchant Sales Debit (Admin)',
+          direction: isCredit ? 'credit' : 'debit',
+          amount: amt,
+          fee: 0,
+          totalAmount: amt,
+          status: 'completed',
+          paymentMethod: 'Merchant POS',
+          title: isCredit ? 'Salio la Mauzo limeongezwa na Admin' : 'Makato ya Salio la Mauzo',
+          subtitle: cleanReason || 'Admin POS Adjustment',
+          createdAt: nowIso,
+          createdAtMs: nowMs,
+        })
+      ),
+      writeAuditLog(dbAdmin, {
+        action: isCredit ? 'ADMIN_MERCHANT_CREDIT' : 'ADMIN_MERCHANT_DEBIT',
+        actorUid: params.actorUid,
+        actorEmail: params.actorEmail,
+        targetUid: uid,
+        refCode,
+        amount: amt,
+        details: { nextUnsettled, reason: cleanReason },
+      }),
+    ]);
+    return {
+      ok: true,
+      message: `Salio la Merchant POS limesasishwa. Salio jipya: TZS ${nextUnsettled.toLocaleString()}.`,
+    };
+  }
+
+  if (params.action === 'reset_merchant_pin') {
+    const uid = String(params.uid || '').trim();
+    if (!uid) return { ok: false, error: 'Chagua kituo cha Merchant POS kwanza.' };
+    const patch = {
+      walletPinHash: null,
+      walletPinSalt: null,
+      walletPin: null,
+      pin: null,
+      hasPinSet: false,
+      pinResetAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await dbAdmin.collection('users').doc(uid).set(patch, { merge: true });
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
+    }
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_MERCHANT_PIN_RESET',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: { reason: cleanReason },
+    });
+    return { ok: true, message: 'PIN ya Merchant POS imewekwa upya.' };
+  }
+
+  if (params.action === 'demote_merchant') {
+    const uid = String(params.uid || '').trim();
+    if (!uid) return { ok: false, error: 'Chagua kituo cha Merchant POS kwanza.' };
+    const patch = {
+      role: 'customer',
+      approvalStatus: 'suspended',
+      posTerminalId: null,
+      merchantStationId: null,
+      merchantStoreName: null,
+      updatedAt: nowIso,
+    };
+    await dbAdmin.collection('users').doc(uid).set(patch, { merge: true });
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
+    }
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_MERCHANT_DEMOTED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: uid,
+      details: { reason: cleanReason },
+    });
+    return { ok: true, message: 'Hadhi ya Merchant POS imeondolewa kwenye akaunti hii.' };
+  }
+
   if (params.action === 'approve_float_request' || params.action === 'reject_float_request') {
     const reqId = String(params.requestId || '').trim();
     if (!reqId) return { ok: false, error: 'Taja ID ya ombi la Float.' };
     const reqRef = dbAdmin.collection('float_requests').doc(reqId);
     const approve = params.action === 'approve_float_request';
 
-    // Pre-hydrate Wakala user doc from Cloud Firestore when Admin SDK is absent so tx.get() has full state
+    // Pre-hydrate request & Wakala user doc from Cloud Firestore when Admin SDK is absent
     if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
-      const preReqSnap = await reqRef.get().catch(() => null);
+      let preReqSnap = await reqRef.get().catch(() => null);
+      if (!preReqSnap?.exists) {
+        const restReq = await firestoreRestGetDoc('float_requests', reqId, params.callerIdToken).catch(() => null);
+        if (restReq) {
+          syncInMemoryFirestoreDoc('float_requests', reqId, restReq, true);
+          preReqSnap = await reqRef.get().catch(() => null);
+        }
+      }
       const preWakalaUid = String(preReqSnap?.data()?.wakalaUid || '').trim();
       if (preWakalaUid) {
         const restUser = await firestoreRestGetDoc('users', preWakalaUid, params.callerIdToken).catch(() => null);
@@ -1426,6 +2124,7 @@ export async function adminManageTerminalAndRequest(
       }
     }
 
+    let reqPatch: Record<string, any> = {};
     const outcome = await dbAdmin.runTransaction(async (tx: any) => {
       const rSnap = await tx.get(reqRef);
       if (!rSnap?.exists) throw new Error('Ombi la Float halikupatikana.');
@@ -1451,29 +2150,39 @@ export async function adminManageTerminalAndRequest(
         });
         tx.set(wRef, wakalaPatch, { merge: true });
       }
-      tx.set(
-        reqRef,
-        {
-          status: approve ? 'approved' : 'rejected',
-          reviewedBy: params.actorEmail || params.actorUid,
-          reviewedAt: nowIso,
-          reviewNote: cleanReason || undefined,
-        },
-        { merge: true }
-      );
+      reqPatch = cleanUndefined({
+        status: approve ? 'approved' : 'rejected',
+        reviewedBy: params.actorEmail || params.actorUid,
+        reviewedAt: nowIso,
+        reviewNote: cleanReason || undefined,
+      });
+      tx.set(reqRef, reqPatch, { merge: true });
       return { wakalaUid, amt, nextFloat, wakalaPatch };
     }).catch((e: any) => ({ error: e?.message || 'Imeshindikana kushughulikia ombi la Float.' }));
 
     if ('error' in outcome) return { ok: false, error: outcome.error };
 
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await firestoreRestSetDoc('float_requests', reqId, reqPatch, params.callerIdToken, true).catch(() => false);
+    }
+
     if (approve && outcome.wakalaUid) {
       if (!isFirebaseAdminSdkReady() && params.callerIdToken && outcome.wakalaPatch) {
-        await adminPatchOrDeleteFirestoreUserRest(
-          outcome.wakalaUid,
-          params.callerIdToken,
-          outcome.wakalaPatch,
-          false
-        );
+        await Promise.allSettled([
+          adminPatchOrDeleteFirestoreUserRest(
+            outcome.wakalaUid,
+            params.callerIdToken,
+            outcome.wakalaPatch,
+            false
+          ),
+          firestoreRestSetDoc(
+            'wakalas',
+            outcome.wakalaUid,
+            { wakalaFloatBalance: outcome.nextFloat, approvalStatus: outcome.wakalaPatch.approvalStatus, updatedAt: nowIso },
+            params.callerIdToken,
+            true
+          ),
+        ]);
       }
       await dbAdmin.collection('wallet_transactions').doc(reqId).set(
         cleanUndefined({
@@ -1530,6 +2239,29 @@ export async function adminManageTerminalAndRequest(
     const reqRef = dbAdmin.collection('settlement_requests').doc(reqId);
     const approve = params.action === 'approve_settlement_request';
 
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      let preReqSnap = await reqRef.get().catch(() => null);
+      if (!preReqSnap?.exists) {
+        const restReq = await firestoreRestGetDoc('settlement_requests', reqId, params.callerIdToken).catch(() => null);
+        if (restReq) {
+          syncInMemoryFirestoreDoc('settlement_requests', reqId, restReq, true);
+          preReqSnap = await reqRef.get().catch(() => null);
+        }
+      }
+      const preMerchantUid = String(preReqSnap?.data()?.merchantUid || '').trim();
+      if (preMerchantUid) {
+        const restUser = await firestoreRestGetDoc('users', preMerchantUid, params.callerIdToken).catch(() => null);
+        if (restUser) {
+          const memSnap = await dbAdmin.collection('users').doc(preMerchantUid).get().catch(() => null);
+          const memUser = memSnap?.exists ? memSnap.data() || {} : {};
+          syncInMemoryFirestoreDoc('users', preMerchantUid, { ...restUser, ...memUser }, true);
+        }
+      }
+    }
+
+    let merchantPatch: Record<string, any> | null = null;
+    let settlementPatch: Record<string, any> = {};
+
     const outcome = await dbAdmin.runTransaction(async (tx: any) => {
       const rSnap = await tx.get(reqRef);
       if (!rSnap?.exists) throw new Error('Ombi la Settlement halikupatikana.');
@@ -1545,36 +2277,40 @@ export async function adminManageTerminalAndRequest(
         const curReserved = Number(md.reservedBalance || 0);
         const nextReserved = Math.max(0, curReserved - amt);
         if (approve) {
-          tx.set(mRef, { reservedBalance: nextReserved, updatedAt: nowIso }, { merge: true });
+          merchantPatch = { reservedBalance: nextReserved, updatedAt: nowIso };
+          tx.set(mRef, merchantPatch, { merge: true });
         } else {
-          tx.set(
-            mRef,
-            {
-              reservedBalance: nextReserved,
-              walletBalance: Number(md.walletBalance || 0) + amt,
-              merchantUnsettledBalance: Number(md.merchantUnsettledBalance || 0) + amt,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          );
+          merchantPatch = {
+            reservedBalance: nextReserved,
+            walletBalance: Number(md.walletBalance || 0) + amt,
+            merchantUnsettledBalance: Number(md.merchantUnsettledBalance || 0) + amt,
+            updatedAt: nowIso,
+          };
+          tx.set(mRef, merchantPatch, { merge: true });
         }
       }
 
-      tx.set(
-        reqRef,
-        {
-          status: approve ? 'completed' : 'rejected',
-          reviewedBy: params.actorEmail || params.actorUid,
-          reviewedAt: nowIso,
-          externalReference: params.externalReference || undefined,
-          reviewNote: cleanReason || undefined,
-        },
-        { merge: true }
-      );
+      settlementPatch = cleanUndefined({
+        status: approve ? 'completed' : 'rejected',
+        reviewedBy: params.actorEmail || params.actorUid,
+        reviewedAt: nowIso,
+        externalReference: params.externalReference || undefined,
+        reviewNote: cleanReason || undefined,
+      });
+      tx.set(reqRef, settlementPatch, { merge: true });
       return { merchantUid, amt, accountNumber: r.accountNumber, methodLabel: r.methodLabel };
     }).catch((e: any) => ({ error: e?.message || 'Imeshindikana kushughulikia settlement.' }));
 
     if ('error' in outcome) return { ok: false, error: outcome.error };
+
+    if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+      await Promise.allSettled([
+        firestoreRestSetDoc('settlement_requests', reqId, settlementPatch, params.callerIdToken, true),
+        outcome.merchantUid && merchantPatch
+          ? adminPatchOrDeleteFirestoreUserRest(outcome.merchantUid, params.callerIdToken, merchantPatch, false)
+          : Promise.resolve(false),
+      ]);
+    }
 
     await Promise.allSettled([
       dbAdmin.collection('disbursements').doc(reqId).set(

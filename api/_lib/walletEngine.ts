@@ -15,6 +15,7 @@ import {
 import {
   computeTransferFee,
   computeWithdrawalFee,
+  computeWithdrawalFeeDetails,
   dispatchModularMobileMoneyPayout,
   getMobileMoneyNetworkLabel,
   getPapoPayTreasurySettings,
@@ -893,6 +894,21 @@ export async function executeSecureP2PTransfer(
             subtitle: `PapoPay Wallet Transfer Fee`,
           })
         );
+        tx.set(
+          dbAdmin.collection('platform_revenue').doc(`${txRefCode}-REV`),
+          cleanUndefined({
+            id: `${txRefCode}-REV`,
+            refCode: txRefCode,
+            source: 'p2p_transfer',
+            amount: fee,
+            grossFee: fee,
+            principalAmount: amount,
+            uid: sender.uid,
+            createdAt: nowIso,
+            createdAtMs: nowMs,
+          }),
+          { merge: true }
+        );
       }
 
       // Synced legacy payments rows for existing real-time UI listeners
@@ -1145,8 +1161,9 @@ export async function executeSecureMobileWithdrawal(
     };
   }
 
-  const fee = computeWithdrawalFee(amount, settings);
-  const totalDebit = amount + fee;
+  const feeDetails = computeWithdrawalFeeDetails(amount, settings);
+  const fee = feeDetails.totalFee;
+  const totalDebit = feeDetails.totalDebit;
   const networkLabel = getMobileMoneyNetworkLabel(cleanNetwork);
   const formattedPhone = `+${cleanRecipientMsisdn}`;
   const noteText = String(params.note || `${networkLabel} Withdrawal`).trim().slice(0, 120);
@@ -1225,6 +1242,9 @@ export async function executeSecureMobileWithdrawal(
           payerWalletId: senderWalletId,
           amount,
           fee,
+          gatewayCost: feeDetails.gatewayCost,
+          platformProfit: feeDetails.platformProfit,
+          feeMode: feeDetails.mode,
           totalDebit,
           holdAmount: totalDebit,
           status: 'pending_admin_settlement',
@@ -1251,6 +1271,8 @@ export async function executeSecureMobileWithdrawal(
           direction: 'debit',
           amount,
           fee,
+          gatewayCost: feeDetails.gatewayCost,
+          platformProfit: feeDetails.platformProfit,
           totalAmount: totalDebit,
           status: 'pending',
           paymentMethod: networkLabel,
@@ -1853,6 +1875,29 @@ export async function finalizeCompletedPayout(
             createdAtMs: nowMs + 1,
           })
         );
+
+        const profitAmt =
+          typeof d.platformProfit === 'number'
+            ? Math.max(0, Number(d.platformProfit))
+            : Math.max(0, Number(d.fee || 0) - Number(d.gatewayCost || 0));
+        if (profitAmt > 0) {
+          tx.set(
+            dbAdmin.collection('platform_revenue').doc(`${params.refCode}-REV`),
+            cleanUndefined({
+              id: `${params.refCode}-REV`,
+              refCode: params.refCode,
+              source: 'mobile_withdrawal',
+              amount: profitAmt,
+              gatewayCost: Number(d.gatewayCost || 0),
+              grossFee: Number(d.fee || 0),
+              principalAmount: Number(d.amount || 0),
+              uid: payerUid,
+              createdAt: nowIso,
+              createdAtMs: nowMs,
+            }),
+            { merge: true }
+          );
+        }
       }
 
       tx.set(
@@ -1984,10 +2029,22 @@ export async function updatePapoPayTreasuryConfig(
     transferFeePercent?: number;
     transferFeeFlat?: number;
     transferFeeMin?: number;
+    withdrawalFeeMode?: 'clickpesa_markup' | 'percent';
+    withdrawalMarkupPercent?: number;
+    withdrawalMarkupMin?: number;
     withdrawalFeePercent?: number;
     withdrawalFeeMin?: number;
     withdrawalMinAmount?: number;
     withdrawalMaxAmount?: number;
+    wakalaDepositFeePercent?: number;
+    wakalaDepositFeeMin?: number;
+    wakalaDepositCommissionPercent?: number;
+    wakalaWithdrawFeePercent?: number;
+    wakalaWithdrawFeeMin?: number;
+    wakalaWithdrawCommissionPercent?: number;
+    defaultMerchantFeePercent?: number;
+    depositFeePercent?: number;
+    depositFeeMin?: number;
     facePayDefaultDailyLimit?: number;
     lipaNambaNumber?: string;
     lipaNambaName?: string;
@@ -2022,6 +2079,15 @@ export async function updatePapoPayTreasuryConfig(
     ...(typeof params.transferFeeMin === 'number' && Number.isFinite(params.transferFeeMin)
       ? { transferFeeMin: Math.max(0, Math.round(params.transferFeeMin)) }
       : {}),
+    ...(params.withdrawalFeeMode === 'clickpesa_markup' || params.withdrawalFeeMode === 'percent'
+      ? { withdrawalFeeMode: params.withdrawalFeeMode }
+      : {}),
+    ...(typeof params.withdrawalMarkupPercent === 'number' && Number.isFinite(params.withdrawalMarkupPercent)
+      ? { withdrawalMarkupPercent: Math.max(0, Math.min(20, Number(params.withdrawalMarkupPercent))) }
+      : {}),
+    ...(typeof params.withdrawalMarkupMin === 'number' && Number.isFinite(params.withdrawalMarkupMin)
+      ? { withdrawalMarkupMin: Math.max(0, Math.round(params.withdrawalMarkupMin)) }
+      : {}),
     ...(typeof params.withdrawalFeePercent === 'number' && Number.isFinite(params.withdrawalFeePercent)
       ? { withdrawalFeePercent: Math.max(0, Math.min(20, Number(params.withdrawalFeePercent))) }
       : {}),
@@ -2030,6 +2096,33 @@ export async function updatePapoPayTreasuryConfig(
       : {}),
     withdrawalMinAmount: nextMin,
     withdrawalMaxAmount: nextMax,
+    ...(typeof params.wakalaDepositFeePercent === 'number' && Number.isFinite(params.wakalaDepositFeePercent)
+      ? { wakalaDepositFeePercent: Math.max(0, Math.min(10, Number(params.wakalaDepositFeePercent))) }
+      : {}),
+    ...(typeof params.wakalaDepositFeeMin === 'number' && Number.isFinite(params.wakalaDepositFeeMin)
+      ? { wakalaDepositFeeMin: Math.max(0, Math.round(params.wakalaDepositFeeMin)) }
+      : {}),
+    ...(typeof params.wakalaDepositCommissionPercent === 'number' && Number.isFinite(params.wakalaDepositCommissionPercent)
+      ? { wakalaDepositCommissionPercent: Math.max(0, Math.min(10, Number(params.wakalaDepositCommissionPercent))) }
+      : {}),
+    ...(typeof params.wakalaWithdrawFeePercent === 'number' && Number.isFinite(params.wakalaWithdrawFeePercent)
+      ? { wakalaWithdrawFeePercent: Math.max(0, Math.min(15, Number(params.wakalaWithdrawFeePercent))) }
+      : {}),
+    ...(typeof params.wakalaWithdrawFeeMin === 'number' && Number.isFinite(params.wakalaWithdrawFeeMin)
+      ? { wakalaWithdrawFeeMin: Math.max(0, Math.round(params.wakalaWithdrawFeeMin)) }
+      : {}),
+    ...(typeof params.wakalaWithdrawCommissionPercent === 'number' && Number.isFinite(params.wakalaWithdrawCommissionPercent)
+      ? { wakalaWithdrawCommissionPercent: Math.max(0, Math.min(10, Number(params.wakalaWithdrawCommissionPercent))) }
+      : {}),
+    ...(typeof params.defaultMerchantFeePercent === 'number' && Number.isFinite(params.defaultMerchantFeePercent)
+      ? { defaultMerchantFeePercent: Math.max(0, Math.min(15, Number(params.defaultMerchantFeePercent))) }
+      : {}),
+    ...(typeof params.depositFeePercent === 'number' && Number.isFinite(params.depositFeePercent)
+      ? { depositFeePercent: Math.max(0, Math.min(15, Number(params.depositFeePercent))) }
+      : {}),
+    ...(typeof params.depositFeeMin === 'number' && Number.isFinite(params.depositFeeMin)
+      ? { depositFeeMin: Math.max(0, Math.round(params.depositFeeMin)) }
+      : {}),
     ...(typeof params.facePayDefaultDailyLimit === 'number' && Number.isFinite(params.facePayDefaultDailyLimit)
       ? { facePayDefaultDailyLimit: Math.max(1000, Math.min(50000000, Math.round(params.facePayDefaultDailyLimit))) }
       : {}),

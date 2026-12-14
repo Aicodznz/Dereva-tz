@@ -5,6 +5,11 @@ import {
   initiateDaliPayDisbursement,
   normalizePhoneForDaliPay,
 } from './dalipay.js';
+import { getClickPesaConfig, initiateClickPesaMobilePayout } from './clickpesa.js';
+import {
+  computeMobileWithdrawalBreakdown,
+  type MobileWithdrawalFeeBreakdown,
+} from '../../src/lib/papopayFees.js';
 
 export type MobileMoneyNetwork = 'MPESA' | 'TIGO' | 'AIRTEL' | 'HALOPESA';
 
@@ -35,16 +40,28 @@ export interface PapoPayTreasurySettings {
   transferFeePercent: number;
   transferFeeFlat: number;
   transferFeeMin: number;
+  withdrawalFeeMode: 'clickpesa_markup' | 'percent';
+  withdrawalMarkupPercent: number;
+  withdrawalMarkupMin: number;
   withdrawalFeePercent: number;
   withdrawalFeeMin: number;
   withdrawalMinAmount: number;
   withdrawalMaxAmount: number;
+  wakalaDepositFeePercent: number;
+  wakalaDepositFeeMin: number;
+  wakalaDepositCommissionPercent: number;
+  wakalaWithdrawFeePercent: number;
+  wakalaWithdrawFeeMin: number;
+  wakalaWithdrawCommissionPercent: number;
+  defaultMerchantFeePercent: number;
+  depositFeePercent: number;
+  depositFeeMin: number;
   facePayDefaultDailyLimit: number;
   lipaNambaNumber: string;
   lipaNambaName: string;
   enabledNetworks: Record<MobileMoneyNetwork, boolean>;
   features: PapoPayFeatureToggles;
-  b2cProvider: 'manual_settlement' | 'dalipay_api' | 'custom_b2c';
+  b2cProvider: 'manual_settlement' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
   daliPayDisbursementApiDisabled: boolean;
   daliPayDisabledMessage?: string;
   daliPayDisabledAt?: string;
@@ -53,15 +70,28 @@ export interface PapoPayTreasurySettings {
 }
 
 export function getDefaultPapoPayTreasurySettings(): PapoPayTreasurySettings {
+  const clickPesaCfg = getClickPesaConfig();
   const envEnabled = String(process.env.DALIPAY_DISBURSEMENTS_API_ENABLED || '').toLowerCase() === 'true';
   return {
-    transferFeePercent: 0,
+    transferFeePercent: 0.3,
     transferFeeFlat: 0,
-    transferFeeMin: 0,
-    withdrawalFeePercent: 0.2,
-    withdrawalFeeMin: 100,
-    withdrawalMinAmount: 1000,
+    transferFeeMin: 100,
+    withdrawalFeeMode: 'clickpesa_markup',
+    withdrawalMarkupPercent: 0.8,
+    withdrawalMarkupMin: 250,
+    withdrawalFeePercent: 2.5,
+    withdrawalFeeMin: 900,
+    withdrawalMinAmount: 2500,
     withdrawalMaxAmount: 5000000,
+    wakalaDepositFeePercent: 0.5,
+    wakalaDepositFeeMin: 100,
+    wakalaDepositCommissionPercent: 0.3,
+    wakalaWithdrawFeePercent: 1.8,
+    wakalaWithdrawFeeMin: 300,
+    wakalaWithdrawCommissionPercent: 1.2,
+    defaultMerchantFeePercent: 1.0,
+    depositFeePercent: 0,
+    depositFeeMin: 0,
     facePayDefaultDailyLimit: 500000,
     lipaNambaNumber: '5656565',
     lipaNambaName: 'PAPO HAPO TRANSPORT',
@@ -81,11 +111,11 @@ export function getDefaultPapoPayTreasurySettings(): PapoPayTreasurySettings {
       wakalaKioskEnabled: true,
       maintenanceMode: false,
     },
-    b2cProvider: envEnabled ? 'dalipay_api' : 'manual_settlement',
+    b2cProvider: clickPesaCfg.configured ? 'clickpesa_api' : envEnabled ? 'dalipay_api' : 'manual_settlement',
     daliPayDisbursementApiDisabled: !envEnabled,
     daliPayDisabledMessage: envEnabled
       ? undefined
-      : 'DaliPay API B2C disbursements require merchant dashboard permission. Using Admin Settlement Queue with atomic fund reservation.',
+      : 'DaliPay API B2C disbursements require merchant dashboard permission. Using ClickPesa / Admin Settlement Queue with atomic fund reservation.',
   };
 }
 
@@ -104,23 +134,47 @@ export async function getPapoPayTreasurySettings(dbAdmin: any): Promise<PapoPayT
         : defaults.daliPayDisbursementApiDisabled;
 
     let provider: PapoPayTreasurySettings['b2cProvider'] =
-      raw.b2cProvider === 'dalipay_api' || raw.b2cProvider === 'custom_b2c' || raw.b2cProvider === 'manual_settlement'
+      raw.b2cProvider === 'clickpesa_api' ||
+      raw.b2cProvider === 'dalipay_api' ||
+      raw.b2cProvider === 'custom_b2c' ||
+      raw.b2cProvider === 'manual_settlement'
         ? raw.b2cProvider
         : defaults.b2cProvider;
 
     // Never auto-route to dalipay_api if it has been flagged disabled by DaliPay
     if (provider === 'dalipay_api' && daliDisabledFlag) {
-      provider = 'manual_settlement';
+      provider = getClickPesaConfig().configured ? 'clickpesa_api' : 'manual_settlement';
     }
 
     return {
       transferFeePercent: Math.max(0, Number(raw.transferFeePercent ?? defaults.transferFeePercent)),
       transferFeeFlat: Math.max(0, Number(raw.transferFeeFlat ?? defaults.transferFeeFlat)),
       transferFeeMin: Math.max(0, Number(raw.transferFeeMin ?? defaults.transferFeeMin)),
+      withdrawalFeeMode: raw.withdrawalFeeMode === 'percent' ? 'percent' : 'clickpesa_markup',
+      withdrawalMarkupPercent: Math.max(0, Number(raw.withdrawalMarkupPercent ?? defaults.withdrawalMarkupPercent)),
+      withdrawalMarkupMin: Math.max(0, Number(raw.withdrawalMarkupMin ?? defaults.withdrawalMarkupMin)),
       withdrawalFeePercent: Math.max(0, Number(raw.withdrawalFeePercent ?? defaults.withdrawalFeePercent)),
       withdrawalFeeMin: Math.max(0, Number(raw.withdrawalFeeMin ?? defaults.withdrawalFeeMin)),
-      withdrawalMinAmount: Math.max(100, Number(raw.withdrawalMinAmount ?? defaults.withdrawalMinAmount)),
+      withdrawalMinAmount: Math.max(500, Number(raw.withdrawalMinAmount ?? defaults.withdrawalMinAmount)),
       withdrawalMaxAmount: Math.max(1000, Number(raw.withdrawalMaxAmount ?? defaults.withdrawalMaxAmount)),
+      wakalaDepositFeePercent: Math.max(0, Number(raw.wakalaDepositFeePercent ?? defaults.wakalaDepositFeePercent)),
+      wakalaDepositFeeMin: Math.max(0, Number(raw.wakalaDepositFeeMin ?? defaults.wakalaDepositFeeMin)),
+      wakalaDepositCommissionPercent: Math.max(
+        0,
+        Number(raw.wakalaDepositCommissionPercent ?? defaults.wakalaDepositCommissionPercent)
+      ),
+      wakalaWithdrawFeePercent: Math.max(0, Number(raw.wakalaWithdrawFeePercent ?? defaults.wakalaWithdrawFeePercent)),
+      wakalaWithdrawFeeMin: Math.max(0, Number(raw.wakalaWithdrawFeeMin ?? defaults.wakalaWithdrawFeeMin)),
+      wakalaWithdrawCommissionPercent: Math.max(
+        0,
+        Number(raw.wakalaWithdrawCommissionPercent ?? defaults.wakalaWithdrawCommissionPercent)
+      ),
+      defaultMerchantFeePercent: Math.max(
+        0,
+        Number(raw.defaultMerchantFeePercent ?? defaults.defaultMerchantFeePercent)
+      ),
+      depositFeePercent: Math.max(0, Number(raw.depositFeePercent ?? defaults.depositFeePercent)),
+      depositFeeMin: Math.max(0, Number(raw.depositFeeMin ?? defaults.depositFeeMin)),
       facePayDefaultDailyLimit: Math.max(
         1000,
         Number(raw.facePayDefaultDailyLimit ?? defaults.facePayDefaultDailyLimit)
@@ -187,13 +241,15 @@ export function computeTransferFee(amount: number, settings: PapoPayTreasurySett
   return Math.max(min, Math.round((cleanAmt * pct) / 100) + Math.round(flat));
 }
 
+export function computeWithdrawalFeeDetails(
+  amount: number,
+  settings: PapoPayTreasurySettings
+): MobileWithdrawalFeeBreakdown {
+  return computeMobileWithdrawalBreakdown(amount, settings);
+}
+
 export function computeWithdrawalFee(amount: number, settings: PapoPayTreasurySettings): number {
-  const cleanAmt = Math.max(0, Math.round(Number(amount || 0)));
-  if (cleanAmt <= 0) return 0;
-  const pct = Math.max(0, Number(settings.withdrawalFeePercent ?? 0.2));
-  const min = Math.max(0, Number(settings.withdrawalFeeMin ?? 100));
-  if (pct === 0 && min === 0) return 0;
-  return Math.max(min, Math.round((cleanAmt * pct) / 100));
+  return computeMobileWithdrawalBreakdown(amount, settings).totalFee;
 }
 
 export function isDaliPayDashboardOnlyError(errorMessage?: string): boolean {
@@ -227,7 +283,7 @@ export interface PayoutDispatchOutcome {
 }
 
 export interface PayoutProviderAdapter {
-  id: 'manual_settlement' | 'dalipay_api' | 'custom_b2c';
+  id: 'manual_settlement' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
   name: string;
   supportsAutomatedApi: boolean;
   dispatchPayout: (req: PayoutDispatchRequest, dbAdmin: any) => Promise<PayoutDispatchOutcome>;
@@ -377,8 +433,59 @@ const customWebhookB2CAdapter: PayoutProviderAdapter = {
   },
 };
 
+const clickPesaApiAdapter: PayoutProviderAdapter = {
+  id: 'clickpesa_api',
+  name: 'ClickPesa Automated B2C Disbursements',
+  supportsAutomatedApi: true,
+  async dispatchPayout(req) {
+    const cfg = getClickPesaConfig();
+    if (!cfg.configured) {
+      return {
+        outcome: 'pending_admin_settlement',
+        provider: 'manual_settlement',
+        message:
+          'ClickPesa API keys (CLICKPESA_CLIENT_ID / CLICKPESA_API_KEY) hazijawekwa bado. Ombi limehifadhiwa kwenye foleni salama ya Admin Escrow.',
+      };
+    }
+
+    const res = await initiateClickPesaMobilePayout({
+      reference: req.reference,
+      amount: req.amount,
+      recipientPhone: req.recipientPhone,
+      currency: 'TZS',
+    });
+
+    if (res.ok) {
+      return {
+        outcome: res.status === 'completed' ? 'completed' : 'pending_provider_webhook',
+        provider: 'clickpesa_api',
+        gatewayRef: res.gatewayRef,
+        message: res.message,
+        raw: res.raw,
+      };
+    }
+
+    if (!res.configured) {
+      return {
+        outcome: 'pending_admin_settlement',
+        provider: 'manual_settlement',
+        message: res.message,
+      };
+    }
+
+    return {
+      outcome: 'definitive_failure',
+      provider: 'clickpesa_api',
+      message: res.message || 'Malipo ya ClickPesa B2C yameshindikana.',
+      raw: res.raw,
+    };
+  },
+};
+
 export function getPayoutProviderAdapter(providerId: PapoPayTreasurySettings['b2cProvider']): PayoutProviderAdapter {
   switch (providerId) {
+    case 'clickpesa_api':
+      return clickPesaApiAdapter;
     case 'dalipay_api':
       return daliPayApiAdapter;
     case 'custom_b2c':

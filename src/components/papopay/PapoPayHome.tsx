@@ -40,6 +40,11 @@ import { PAPO_LIPA_NAMBA, PAPO_LIPA_NAMBA_NAME } from '../../constants/lipaNamba
 import { getAuthHeaders } from '../../lib/authHeaders';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { QrCameraScannerModal, ParsedPapoQrData } from '../common/QrCameraScannerModal';
+import {
+  computeMobileWithdrawalBreakdown,
+  computeWakalaCashOutBreakdown,
+  computeDepositFeeBreakdown,
+} from '../../lib/papopayFees';
 
 export type PapoPayNavSection = 
   | 'overview' 
@@ -117,10 +122,23 @@ interface WalletSettingsPayload {
   transferFeePercent: number;
   transferFeeFlat: number;
   transferFeeMin: number;
+  withdrawalFeeMode?: 'clickpesa_markup' | 'percent';
+  withdrawalMarkupPercent?: number;
+  withdrawalMarkupMin?: number;
   withdrawalFeePercent: number;
   withdrawalFeeMin: number;
   withdrawalMinAmount: number;
   withdrawalMaxAmount: number;
+  wakalaDepositFeePercent?: number;
+  wakalaDepositFeeMin?: number;
+  wakalaDepositCommissionPercent?: number;
+  wakalaWithdrawFeePercent?: number;
+  wakalaWithdrawFeeMin?: number;
+  wakalaWithdrawCommissionPercent?: number;
+  defaultMerchantFeePercent?: number;
+  depositFeePercent?: number;
+  depositFeeMin?: number;
+  clickpesaConfigured?: boolean;
   facePayDefaultDailyLimit?: number;
   lipaNambaNumber?: string;
   lipaNambaName?: string;
@@ -270,13 +288,25 @@ export default function PapoPayHome() {
   );
   const [hasPinSet, setHasPinSet] = useState<boolean>(() => Boolean(profile?.hasPinSet));
   const [walletSettings, setWalletSettings] = useState<WalletSettingsPayload>({
-    transferFeePercent: 0,
+    transferFeePercent: 0.3,
     transferFeeFlat: 0,
-    transferFeeMin: 0,
-    withdrawalFeePercent: 0.2,
-    withdrawalFeeMin: 100,
-    withdrawalMinAmount: 1000,
+    transferFeeMin: 100,
+    withdrawalFeeMode: 'clickpesa_markup',
+    withdrawalMarkupPercent: 0.8,
+    withdrawalMarkupMin: 250,
+    withdrawalFeePercent: 2.5,
+    withdrawalFeeMin: 900,
+    withdrawalMinAmount: 2500,
     withdrawalMaxAmount: 5000000,
+    wakalaDepositFeePercent: 0.5,
+    wakalaDepositFeeMin: 100,
+    wakalaDepositCommissionPercent: 0.3,
+    wakalaWithdrawFeePercent: 1.8,
+    wakalaWithdrawFeeMin: 300,
+    wakalaWithdrawCommissionPercent: 1.2,
+    defaultMerchantFeePercent: 1.0,
+    depositFeePercent: 0,
+    depositFeeMin: 0,
     enabledNetworks: { MPESA: true, TIGO: true, AIRTEL: true, HALOPESA: true },
   });
 
@@ -559,7 +589,7 @@ export default function PapoPayHome() {
 
   // Top Up form state
   const [topUpAmount, setTopUpAmount] = useState('25000');
-  const [topUpMethod, setTopUpMethod] = useState<'lipanamba' | 'mpesa' | 'tigopesa' | 'airtel' | 'halopesa' | 'card'>('lipanamba');
+  const [topUpMethod, setTopUpMethod] = useState<'lipanamba' | 'clickpesa' | 'mpesa' | 'tigopesa' | 'airtel' | 'halopesa' | 'card'>('lipanamba');
   const [topUpPhone, setTopUpPhone] = useState(
     profile?.phoneNumber || profile?.phone || linkedPhone || ''
   );
@@ -1339,7 +1369,7 @@ export default function PapoPayHome() {
     return `TZS ${amtTZS.toLocaleString()}`;
   };
 
-  // Top Up Handler via Lipa Namba 5656565 (Admin Confirm) or Mongike Mobile Money USSD Push
+  // Top Up Handler via ClickPesa USSD Push, Lipa Namba 5656565 (Admin Confirm), or Mongike USSD Push
   const handleExecuteTopUp = async () => {
     const val = Math.round(Number(topUpAmount));
     const cleanPhone = topUpPhone.trim();
@@ -1349,6 +1379,96 @@ export default function PapoPayHome() {
     }
     if (cleanPhone.replace(/\D/g, '').length < 9) {
       toast.error('Tafadhali weka namba sahihi ya simu ya Tanzania (mf. 0712345678).');
+      return;
+    }
+
+    if (topUpMethod === 'clickpesa') {
+      setIsProcessingTopUp(true);
+      setTopUpStatusNote('Inaanzisha ombi la ClickPesa USSD Push kwenye simu yako...');
+      try {
+        const headers = await getAuthHeaders();
+        const resp = await fetch('/api/wallet/deposit', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            phoneNumber: cleanPhone,
+            waToken: waToken || undefined,
+            amount: val,
+            method: 'clickpesa_ussd',
+          }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        if (!resp.ok || !json?.ok) {
+          setIsProcessingTopUp(false);
+          setTopUpStatusNote('');
+          toast.error(json?.error || 'Imeshindikana kuanzisha malipo ya ClickPesa.');
+          return;
+        }
+
+        const refCode = String(json.refCode || '');
+        const fellBackToLipa = json.method === 'lipanamba' || json.clickpesaConfigured === false;
+
+        if (fellBackToLipa) {
+          setTopUpStatusNote(
+            `ClickPesa haijaunganishwa bado — lipa TZS ${Number(json.totalPayable || val).toLocaleString()} kwa Lipa Namba ${PAPO_LIPA_NAMBA} (#${refCode}).`
+          );
+          toast.info(`Tumia Lipa Namba ${PAPO_LIPA_NAMBA} (#${refCode}) wakati Admin anasubiri uthibitisho.`);
+        } else {
+          setTopUpStatusNote(
+            json.message || 'USSD Push ya ClickPesa imetumwa! Ingiza PIN kwenye simu yako kukamilisha.'
+          );
+          toast.info('USSD Push ya ClickPesa imetumwa kwenye simu yako! Ingiza PIN.');
+        }
+
+        const targetDoc = fellBackToLipa
+          ? doc(db, 'orders', refCode)
+          : doc(db, 'wallet_deposits', refCode);
+
+        let unsubWatch: (() => void) | null = null;
+        const timeoutHandle = window.setTimeout(() => {
+          if (unsubWatch) unsubWatch();
+          setIsProcessingTopUp(false);
+          setTopUpStatusNote('');
+        }, 120000);
+
+        unsubWatch = onSnapshot(
+          targetDoc,
+          (snap) => {
+            if (!snap.exists()) return;
+            const d = snap.data() as any;
+            const isSettled = fellBackToLipa
+              ? String(d.paymentStatus || '').toLowerCase() === 'paid'
+              : String(d.status || '').toLowerCase() === 'completed';
+            if (isSettled) {
+              window.clearTimeout(timeoutHandle);
+              if (unsubWatch) unsubWatch();
+              if (!user?.uid && waToken) {
+                const cleanDigits = cleanPhone.replace(/\D/g, '');
+                if (cleanDigits.length >= 9) {
+                  syncWalletFromServer(`+255${cleanDigits.slice(-9)}`, undefined, waToken);
+                }
+              } else if (user?.uid) {
+                syncWalletFromServer(cleanPhone, user.uid);
+              }
+              setIsProcessingTopUp(false);
+              setTopUpStatusNote('');
+              setIsTopUpModalOpen(false);
+              toast.success(`🎉 TZS ${val.toLocaleString()} zimewekwa kwenye PapoWallet yako!`);
+            } else if (!fellBackToLipa && String(d.status || '').toLowerCase() === 'failed') {
+              window.clearTimeout(timeoutHandle);
+              if (unsubWatch) unsubWatch();
+              setIsProcessingTopUp(false);
+              setTopUpStatusNote('');
+              toast.error('Malipo ya ClickPesa hayakukamilika. Jaribu tena au tumia Wakala/Lipa Namba.');
+            }
+          },
+          () => {}
+        );
+      } catch (err: any) {
+        setIsProcessingTopUp(false);
+        setTopUpStatusNote('');
+        toast.error('Hitilafu ya mtandao: ' + (err?.message || 'Jaribu tena.'));
+      }
       return;
     }
 
@@ -1433,7 +1553,7 @@ export default function PapoPayHome() {
         if (!resp.ok || json.status === 'error') {
           setIsProcessingTopUp(false);
           setTopUpStatusNote('');
-          toast.error(json?.message || 'Mongike imekataa ombi la malipo. Tumia Lipa Namba 5656565.');
+          toast.error(json?.message || 'Mongike imekataa ombi la malipo. Tumia Lipa Namba 5656565 au Wakala.');
           return;
         }
 
@@ -1891,12 +2011,19 @@ export default function PapoPayHome() {
   }, [transferAmtNum, walletSettings]);
 
   const withdrawAmtNum = Math.max(0, Math.round(Number(withdrawAmount || 0)));
-  const computedWithdrawFee = React.useMemo(() => {
-    if (!withdrawAmtNum || withdrawAmtNum <= 0) return 0;
-    const pct = Number(walletSettings.withdrawalFeePercent ?? 0.2);
-    const minFee = Number(walletSettings.withdrawalFeeMin ?? 100);
-    return Math.max(minFee, Math.round((withdrawAmtNum * pct) / 100));
-  }, [withdrawAmtNum, walletSettings]);
+  const mobileWithdrawBreakdown = React.useMemo(
+    () => computeMobileWithdrawalBreakdown(withdrawAmtNum, walletSettings),
+    [withdrawAmtNum, walletSettings]
+  );
+  const computedWithdrawFee = mobileWithdrawBreakdown.totalFee;
+  const wakalaCashOutBreakdown = React.useMemo(
+    () => computeWakalaCashOutBreakdown(withdrawAmtNum, walletSettings),
+    [withdrawAmtNum, walletSettings]
+  );
+  const depositFeePreview = React.useMemo(
+    () => computeDepositFeeBreakdown(Math.max(0, Math.round(Number(topUpAmount || 0))), walletSettings),
+    [topUpAmount, walletSettings]
+  );
 
   // Station QR / Station Code + PIN Handler (Wakala Cash-Out or Merchant POS Pay)
   const handleNfcWithdrawCash = async (stationCodeArg: string, amount: number) => {
@@ -1913,8 +2040,16 @@ export default function PapoPayHome() {
       toast.error('Kiasi cha chini cha muamala wa kituo ni TZS 500.');
       return;
     }
-    if (balanceTZS < amount) {
-      toast.error(`Salio lako halitoshi (Una TZS ${balanceTZS.toLocaleString()}).`);
+    const requiredTotal =
+      stationOperationType === 'wakala_withdraw'
+        ? computeWakalaCashOutBreakdown(amount, walletSettings).totalCustomerDebit
+        : amount;
+    if (balanceTZS < requiredTotal) {
+      toast.error(
+        stationOperationType === 'wakala_withdraw'
+          ? `Salio lako halitoshi (Una TZS ${balanceTZS.toLocaleString()}, unahitaji TZS ${requiredTotal.toLocaleString()} pamoja na ada).`
+          : `Salio lako halitoshi (Una TZS ${balanceTZS.toLocaleString()}).`
+      );
       return;
     }
     if (!/^\d{4,6}$/.test(stationPinInput.trim())) {
@@ -4321,6 +4456,16 @@ export default function PapoPayHome() {
                 </div>
 
                 <div className="space-y-4">
+                  <div className="p-3.5 rounded-2xl bg-cyan-50 dark:bg-cyan-950/30 border border-cyan-200 dark:border-cyan-800/60 text-xs text-cyan-900 dark:text-cyan-200 flex items-start gap-2.5">
+                    <ScanFace className="w-4 h-4 text-cyan-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-black">Weka au Toa Cash Papo Hapo kwa Wakala (Uso / Kiganja)</p>
+                      <p className="opacity-85 mt-0.5">
+                        Kwa huduma ya pesa taslimu bila mtandao wa simu, fika kwa Wakala yeyote wa PapoPay ukiwa na <strong>Face ID, Palm Pay au Namba ya Simu</strong>.
+                      </p>
+                    </div>
+                  </div>
+
                   <div>
                     <label className="text-xs font-bold uppercase text-neutral-400 block mb-2">
                       Chagua Mtandao / Njia ya Malipo
@@ -4328,11 +4473,11 @@ export default function PapoPayHome() {
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {[
                         { id: 'lipanamba', name: `Lipa Namba ${PAPO_LIPA_NAMBA}`, color: 'border-emerald-500 text-emerald-700' },
+                        { id: 'clickpesa', name: 'ClickPesa USSD Push', color: 'border-amber-500 text-amber-700' },
                         { id: 'mpesa', name: 'M-Pesa', color: 'border-red-500 text-red-600' },
                         { id: 'tigopesa', name: 'Tigo Pesa', color: 'border-blue-500 text-blue-600' },
                         { id: 'airtel', name: 'Airtel Money', color: 'border-red-600 text-red-600' },
                         { id: 'halopesa', name: 'HaloPesa', color: 'border-orange-500 text-orange-600' },
-                        { id: 'card', name: 'Kadi ya Benki', color: 'border-indigo-500 text-indigo-600' }
                       ].map((m) => (
                         <button
                           key={m.id}
@@ -4349,6 +4494,17 @@ export default function PapoPayHome() {
                       ))}
                     </div>
                   </div>
+
+                  {topUpMethod === 'clickpesa' && (
+                    <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                      <p className="font-black">ClickPesa Mobile Money USSD Push (M-Pesa, Mixx/Tigo, Airtel, Halopesa)</p>
+                      <p className="opacity-85">
+                        {walletSettings.clickpesaConfigured
+                          ? 'Ingiza namba yako ya simu na kiasi — utapokea menu ya PIN papo hapo na pochi itaongezeka kiotomatiki.'
+                          : `ClickPesa bado haijaunganishwa na funguo za moja kwa moja — mfumo utatengeneza ombi la Lipa Namba ${PAPO_LIPA_NAMBA} papo hapo bila kukwama.`}
+                      </p>
+                    </div>
+                  )}
 
                   {topUpMethod === 'lipanamba' && (
                     <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
@@ -4414,6 +4570,23 @@ export default function PapoPayHome() {
                     />
                   </div>
 
+                  {depositFeePreview.platformFee > 0 && (
+                    <div className="p-3 rounded-2xl bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200 dark:border-neutral-700 text-xs space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-neutral-500">Itakayoingia Pochi:</span>
+                        <span className="font-mono font-bold">TZS {depositFeePreview.amount.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-neutral-500">Ada ya Mfumo:</span>
+                        <span className="font-mono font-bold text-amber-600">TZS {depositFeePreview.platformFee.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-neutral-200 dark:border-neutral-700 font-black">
+                        <span>Jumla ya Kulipa:</span>
+                        <span className="font-mono text-emerald-600">TZS {depositFeePreview.totalPayable.toLocaleString()}</span>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
                       Namba ya Simu ya Malipo
@@ -4446,6 +4619,8 @@ export default function PapoPayHome() {
                     <span>
                       {topUpMethod === 'lipanamba'
                         ? `Nimelipa TZS ${Number(topUpAmount || 0).toLocaleString()} (Lipa Namba ${PAPO_LIPA_NAMBA})`
+                        : topUpMethod === 'clickpesa'
+                        ? `Tuma ClickPesa Push (TZS ${depositFeePreview.totalPayable.toLocaleString()})`
                         : `Weka TZS ${Number(topUpAmount || 0).toLocaleString()} Kwenye PapoPay`}
                     </span>
                   </button>
@@ -4562,7 +4737,11 @@ export default function PapoPayHome() {
                         <span className="font-mono font-bold">TZS {withdrawAmtNum.toLocaleString()}</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-neutral-500">Ada ya Mtandao ({walletSettings.withdrawalFeePercent}%):</span>
+                        <span className="text-neutral-500">
+                          {mobileWithdrawBreakdown.mode === 'clickpesa_markup'
+                            ? 'Ada ya Kutoa (Mtandao + Huduma):'
+                            : `Ada ya Mtandao (${walletSettings.withdrawalFeePercent}%):`}
+                        </span>
                         <span className="font-mono font-bold text-amber-600">TZS {computedWithdrawFee.toLocaleString()}</span>
                       </div>
                       <div className="flex justify-between pt-1.5 border-t border-neutral-200 dark:border-neutral-700 font-black">
@@ -4729,6 +4908,23 @@ export default function PapoPayHome() {
                         className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-base font-mono font-bold tracking-widest focus:outline-none focus:border-rose-500"
                       />
                     </div>
+
+                    {stationOperationType === 'wakala_withdraw' && withdrawAmtNum > 0 && (
+                      <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200 dark:border-neutral-700 text-xs space-y-1.5">
+                        <div className="flex justify-between">
+                          <span className="text-neutral-500">Cash Utakayopokea kwa Wakala:</span>
+                          <span className="font-mono font-bold">TZS {wakalaCashOutBreakdown.cashToCustomer.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-neutral-500">Ada ya Kutoa kwa Wakala:</span>
+                          <span className="font-mono font-bold text-amber-600">TZS {wakalaCashOutBreakdown.customerFee.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between pt-1.5 border-t border-neutral-200 dark:border-neutral-700 font-black">
+                          <span>Jumla Itakayokatwa Pochi:</span>
+                          <span className="font-mono text-rose-600">TZS {wakalaCashOutBreakdown.totalCustomerDebit.toLocaleString()}</span>
+                        </div>
+                      </div>
+                    )}
 
                     <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
                       <Info className="w-4 h-4 shrink-0 mt-0.5" />
@@ -6437,11 +6633,12 @@ export default function PapoPayHome() {
 
               <div>
                 <label className="text-[10px] font-bold uppercase text-neutral-400 block mb-1.5">
-                  Chagua Njia (Lipa Namba {PAPO_LIPA_NAMBA} / Simu)
+                  Chagua Njia (Lipa Namba {PAPO_LIPA_NAMBA} / ClickPesa / Simu)
                 </label>
                 <div className="grid grid-cols-3 gap-1.5 mb-3">
                   {([
                     { id: 'lipanamba', label: `Lipa ${PAPO_LIPA_NAMBA}` },
+                    { id: 'clickpesa', label: 'ClickPesa USSD' },
                     { id: 'mpesa', label: 'M-Pesa' },
                     { id: 'tigopesa', label: 'Mixx / Tigo' },
                     { id: 'airtel', label: 'Airtel' },
@@ -6461,6 +6658,14 @@ export default function PapoPayHome() {
                     </button>
                   ))}
                 </div>
+
+                {topUpMethod === 'clickpesa' && (
+                  <div className="mb-3 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
+                    {walletSettings.clickpesaConfigured
+                      ? 'USSD Push ya ClickPesa itatumwa moja kwa moja kwenye namba yako ya simu (M-Pesa, Mixx, Airtel, Halopesa).'
+                      : `ClickPesa haijaunganishwa bado — utapewa ombi la Lipa Namba ${PAPO_LIPA_NAMBA} moja kwa moja.`}
+                  </div>
+                )}
 
                 {topUpMethod === 'lipanamba' && (
                   <div className="mb-3 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
@@ -6528,9 +6733,13 @@ export default function PapoPayHome() {
                   {isProcessingTopUp
                     ? topUpMethod === 'lipanamba'
                       ? 'Inasubiri Uthibitisho wa Admin...'
+                      : topUpMethod === 'clickpesa'
+                      ? 'Inasubiri PIN ya ClickPesa...'
                       : 'Inasubiri PIN ya Mongike...'
                     : topUpMethod === 'lipanamba'
                     ? `Nimelipa TZS ${Number(topUpAmount || 0).toLocaleString()} (${PAPO_LIPA_NAMBA})`
+                    : topUpMethod === 'clickpesa'
+                    ? `Tuma ClickPesa Push (TZS ${depositFeePreview.totalPayable.toLocaleString()})`
                     : `Tuma Push ya TZS ${Number(topUpAmount || 0).toLocaleString()}`}
                 </span>
               </button>

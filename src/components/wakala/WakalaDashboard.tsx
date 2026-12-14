@@ -66,6 +66,11 @@ import {
   setVideoTorchEnabled,
   stopMediaStream,
 } from '../../lib/mobileCamera';
+import {
+  computeWakalaCashInBreakdown,
+  computeWakalaCashOutBreakdown,
+  type PapoPayFeeConfigLike,
+} from '../../lib/papopayFees';
 
 export interface SimulatedCustomer {
   id: string;
@@ -231,6 +236,14 @@ export default function WakalaDashboard() {
   const [floatBalance, setFloatBalance] = useState<number>(Number(wakalaProfile.wakalaFloatBalance || 0));
   const [commissionEarned, setCommissionEarned] = useState<number>(Number(wakalaProfile.commissionEarned || 0));
   const [stationCommissionRate, setStationCommissionRate] = useState<number>(1.2);
+  const [treasuryFeeConfig, setTreasuryFeeConfig] = useState<PapoPayFeeConfigLike>({
+    wakalaDepositFeePercent: 0.5,
+    wakalaDepositFeeMin: 100,
+    wakalaDepositCommissionPercent: 0.3,
+    wakalaWithdrawFeePercent: 1.8,
+    wakalaWithdrawFeeMin: 300,
+    wakalaWithdrawCommissionPercent: 1.2,
+  });
   const [stationBlocked, setStationBlocked] = useState<boolean>(false);
   const [floatRequests, setFloatRequests] = useState<any[]>([]);
 
@@ -407,6 +420,21 @@ export default function WakalaDashboard() {
   // Inputs for services
   const [depositAmount, setDepositAmount] = useState<number>(50000);
   const [withdrawAmount, setWithdrawAmount] = useState<number>(30000);
+  const faceCashInBreakdown = computeWakalaCashInBreakdown(
+    depositAmount,
+    treasuryFeeConfig,
+    treasuryFeeConfig.wakalaDepositCommissionPercent ?? 0.3
+  );
+  const faceCashOutBreakdown = computeWakalaCashOutBreakdown(
+    withdrawAmount,
+    treasuryFeeConfig,
+    stationCommissionRate
+  );
+  const directDepositBreakdown = computeWakalaCashInBreakdown(
+    directPhoneAmount,
+    treasuryFeeConfig,
+    treasuryFeeConfig.wakalaDepositCommissionPercent ?? 0.3
+  );
   const [airtimeNetwork, setAirtimeNetwork] = useState<'Vodacom' | 'Tigo' | 'Airtel' | 'Halotel'>('Vodacom');
   const [airtimeAmount, setAirtimeAmount] = useState<number>(5000);
   const [billType, setBillType] = useState<'luku' | 'daway' | 'azam'>('luku');
@@ -594,6 +622,14 @@ export default function WakalaDashboard() {
   useEffect(() => {
     if (!user?.uid) return;
     loadWakalaServerProfile();
+    fetch('/api/wallet/settings')
+      .then((r) => r.json())
+      .then((json) => {
+        if (json?.ok && json?.settings) {
+          setTreasuryFeeConfig(json.settings);
+        }
+      })
+      .catch(() => {});
   }, [user?.uid]);
 
   useEffect(() => {
@@ -1687,12 +1723,15 @@ export default function WakalaDashboard() {
     setIsPinModalOpen(false);
     setIsProcessingAction(true);
 
-    const rateFrac = Math.max(0, Number(stationCommissionRate || 1.2)) / 100;
-
     if (mode === 'deposit') {
       speak(`Inathibitisha PIN na kuweka shilingi ${amt.toLocaleString()} kwenye akaunti ya ${matchedCustomer.name.split(' ')[0]}...`);
       try {
-        const estCommission = Math.round(amt * rateFrac);
+        const cashInCalc = computeWakalaCashInBreakdown(
+          amt,
+          treasuryFeeConfig,
+          treasuryFeeConfig.wakalaDepositCommissionPercent ?? 0.3
+        );
+        const estCommission = cashInCalc.wakalaCommission;
         const newTxId = getStableWakalaTxId(`dep:${matchedCustomer.uid || matchedCustomer.id}:${amt}`, 'WAK-DEP');
 
         const txRes = await recordWakalaFaceTransaction({
@@ -1720,6 +1759,7 @@ export default function WakalaDashboard() {
 
         pendingWakalaTxIdRef.current = null;
         const finalCommission = typeof txRes?.commission === 'number' ? txRes.commission : estCommission;
+        const netCustCredit = typeof txRes?.netCredited === 'number' ? txRes.netCredited : cashInCalc.netCreditedToCustomer;
         playPaymentChime();
         triggerHapticTap();
 
@@ -1760,9 +1800,9 @@ export default function WakalaDashboard() {
           businessName: wakalaProfile.businessName
         });
 
-        speak(`Pesa shilingi ${amt.toLocaleString()} zimewekwa kikamilifu kwa ${matchedCustomer.name.split(' ')[0]}. Risiti ya siri imetumwa WhatsApp ya mteja.`);
+        speak(`Pesa shilingi ${netCustCredit.toLocaleString()} zimewekwa kikamilifu kwa ${matchedCustomer.name.split(' ')[0]}. Risiti ya siri imetumwa WhatsApp ya mteja.`);
         toast.success(`TZS ${amt.toLocaleString()} Zimewekwa Kikamilifu!`, {
-          description: `Mteja: ${matchedCustomer.name} | Uthibitisho: ${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} + PIN ✓ | Kamisheni: +TZS ${finalCommission.toLocaleString()}`,
+          description: `Pochi +TZS ${netCustCredit.toLocaleString()} | Uthibitisho: ${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} + PIN ✓ | Kamisheni: +TZS ${finalCommission.toLocaleString()}`,
           icon: '💰'
         });
 
@@ -1791,7 +1831,8 @@ export default function WakalaDashboard() {
     speak(`Inathibitisha PIN na kukamilisha muamala wa shilingi ${amt.toLocaleString()}...`);
 
     try {
-      const estCommission = Math.round(amt * rateFrac);
+      const cashOutCalc = computeWakalaCashOutBreakdown(amt, treasuryFeeConfig, stationCommissionRate);
+      const estCommission = cashOutCalc.wakalaCommission;
       const newTxId = getStableWakalaTxId(`wth:${matchedCustomer.uid || matchedCustomer.id}:${amt}`, 'WAK-WTH');
 
       const txRes = await recordWakalaFaceTransaction({
@@ -1981,9 +2022,14 @@ export default function WakalaDashboard() {
       });
 
       if (initDeposit > 0) {
-        const comm = Math.round(initDeposit * 0.012);
+        const cashInCalc = computeWakalaCashInBreakdown(
+          initDeposit,
+          treasuryFeeConfig,
+          treasuryFeeConfig.wakalaDepositCommissionPercent ?? 0.3
+        );
+        const comm = cashInCalc.wakalaCommission;
         const txId = `WAK-DEP-${Math.floor(10000 + Math.random() * 89999)}`;
-        await recordWakalaFaceTransaction({
+        const depRes = await recordWakalaFaceTransaction({
           customer: saved,
           txId,
           type: 'deposit',
@@ -1997,14 +2043,23 @@ export default function WakalaDashboard() {
           terminalScope: 'wakala',
           securityMethod: 'AI Face Enrollment 128-D + PIN'
         });
-        setFloatBalance(prev => prev - initDeposit + comm);
-        setCommissionEarned(prev => prev + comm);
+        const finalComm = typeof depRes?.commission === 'number' ? depRes.commission : comm;
+        if (typeof depRes?.wakalaNewFloat === 'number') {
+          setFloatBalance(depRes.wakalaNewFloat);
+        } else {
+          setFloatBalance(prev => prev - initDeposit + finalComm);
+        }
+        if (typeof depRes?.wakalaNewCommission === 'number') {
+          setCommissionEarned(depRes.wakalaNewCommission);
+        } else {
+          setCommissionEarned(prev => prev + finalComm);
+        }
         setTransactions(prev => [{
           id: txId,
           customer: saved.name,
           type: 'Cash-In (Usajili + Kuweka)',
           amount: initDeposit,
-          commission: comm,
+          commission: finalComm,
           time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
           date: 'Leo',
           status: 'completed'
@@ -2126,7 +2181,12 @@ export default function WakalaDashboard() {
         }
       }
 
-      const estCommission = Math.round(directPhoneAmount * (Math.max(0, Number(stationCommissionRate || 1.2)) / 100));
+      const cashInCalc = computeWakalaCashInBreakdown(
+        directPhoneAmount,
+        treasuryFeeConfig,
+        treasuryFeeConfig.wakalaDepositCommissionPercent ?? 0.3
+      );
+      const estCommission = cashInCalc.wakalaCommission;
       const newTxId = getStableWakalaTxId(`dir:${normPhone}:${directPhoneAmount}`, 'WAK-DEP');
       const targetName = existingCust?.name || directCustomerName.trim() || 'Mteja wa PapoPay';
       const targetAvatar = existingCust?.avatar || '';
@@ -3910,15 +3970,27 @@ export default function WakalaDashboard() {
 
                       <div className="p-4 rounded-2xl bg-black/40 border border-white/5 space-y-2 text-xs">
                         <div className="flex justify-between text-neutral-400">
-                          <span>Kamisheni Yako ya Wakala (1.2%):</span>
+                          <span>Ada ya Kuweka (Mteja):</span>
+                          <span className="font-mono font-bold text-amber-400">
+                            TZS {faceCashInBreakdown.customerFee.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-neutral-400">
+                          <span>Itakayoingia Pochi ya Mteja:</span>
+                          <span className="font-mono font-bold text-white">
+                            TZS {faceCashInBreakdown.netCreditedToCustomer.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-neutral-400">
+                          <span>Kamisheni Yako ya Wakala:</span>
                           <span className="font-mono font-bold text-emerald-400">
-                            +TZS {Math.round(depositAmount * 0.012).toLocaleString()}
+                            +TZS {faceCashInBreakdown.wakalaCommission.toLocaleString()}
                           </span>
                         </div>
                         <div className="flex justify-between text-neutral-400 pt-2 border-t border-white/10">
                           <span>Float Yako Baada ya Kuweka:</span>
                           <span className="font-mono font-bold text-cyan-300">
-                            TZS {(floatBalance - depositAmount).toLocaleString()}
+                            TZS {(floatBalance - depositAmount + faceCashInBreakdown.wakalaCommission).toLocaleString()}
                           </span>
                         </div>
                       </div>
@@ -3975,9 +4047,21 @@ export default function WakalaDashboard() {
                           <span className="font-bold text-white">{matchedCustomer.name}</span>
                         </div>
                         <div className="flex justify-between text-neutral-400">
-                          <span>Kamisheni Yako ya Wakala (1.2%):</span>
+                          <span>Ada ya Kutoa (Mteja):</span>
+                          <span className="font-mono font-bold text-amber-400">
+                            TZS {faceCashOutBreakdown.customerFee.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-neutral-400">
+                          <span>Jumla Itakayokatwa Pochi:</span>
+                          <span className="font-mono font-bold text-rose-400">
+                            TZS {faceCashOutBreakdown.totalCustomerDebit.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-neutral-400 pt-2 border-t border-white/10">
+                          <span>Kamisheni Yako ya Wakala ({stationCommissionRate.toFixed(1)}%):</span>
                           <span className="font-mono font-bold text-emerald-400">
-                            +TZS {Math.round(withdrawAmount * 0.012).toLocaleString()}
+                            +TZS {faceCashOutBreakdown.wakalaCommission.toLocaleString()}
                           </span>
                         </div>
                       </div>
@@ -4571,15 +4655,27 @@ export default function WakalaDashboard() {
                         {/* Breakdown */}
                         <div className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-1.5 text-xs">
                           <div className="flex justify-between text-neutral-400">
-                            <span>Kamisheni Yako (1.2%):</span>
-                            <span className="font-mono font-bold text-emerald-400">
-                              +TZS {Math.round(directPhoneAmount * 0.012).toLocaleString()}
+                            <span>Ada ya Kuweka (Mteja):</span>
+                            <span className="font-mono font-bold text-amber-400">
+                              TZS {directDepositBreakdown.customerFee.toLocaleString()}
                             </span>
                           </div>
                           <div className="flex justify-between text-neutral-400">
+                            <span>Itakayoingia Pochi ya Mteja:</span>
+                            <span className="font-mono font-bold text-white">
+                              TZS {directDepositBreakdown.netCreditedToCustomer.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-neutral-400">
+                            <span>Kamisheni Yako ya Wakala:</span>
+                            <span className="font-mono font-bold text-emerald-400">
+                              +TZS {directDepositBreakdown.wakalaCommission.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-neutral-400 pt-1 border-t border-white/10">
                             <span>Float ya Wakala Itakayobaki:</span>
                             <span className="font-mono font-bold text-cyan-300">
-                              TZS {(floatBalance - directPhoneAmount).toLocaleString()}
+                              TZS {(floatBalance - directPhoneAmount + directDepositBreakdown.wakalaCommission).toLocaleString()}
                             </span>
                           </div>
                         </div>

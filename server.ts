@@ -8,7 +8,14 @@ import { handleMetaInputWithMedia, sendMetaOutboundMessage, sendWhatsAppReadAndT
 import { getFirestoreDb, subscribeCollectionChanges } from "./api/_lib/getFirestoreDb";
 import { getHistory, addMessageToHistory, clearHistory } from "./api/_lib/historyStore";
 import { initiateMongikePayment, isMongikeLiveConfigured, MONGIKE_TANZANIA_MOMO_ENDPOINT, PAPO_LIPA_NAMBA, processMongikeWebhook, confirmManualOrderPayment } from "./api/_lib/mongike";
-import { getDaliPayConfig, getPublicWebhookCallbackUrl, processDaliPayWebhook, verifyDaliPaySignature } from "./api/_lib/dalipay";
+import { getDaliPayConfig, getPublicWebhookCallbackUrl, normalizePhoneForDaliPay, processDaliPayWebhook, verifyDaliPaySignature } from "./api/_lib/dalipay";
+import {
+  getClickPesaConfig,
+  initiateClickPesaUssdDeposit,
+  processClickPesaWebhookEvent,
+  verifyClickPesaWebhookSignature,
+} from "./api/_lib/clickpesa";
+import { computeDepositFeeBreakdown } from "./src/lib/papopayFees";
 import { verifyAdminRequest } from "./api/_lib/adminAuth";
 import { processPapoPayWhatsAppCheckout } from "./api/_lib/papopayWhatsAppCheckout";
 import { processWhatsAppFaceCheckoutFromWeb } from "./api/_lib/whatsappFacePay";
@@ -112,6 +119,7 @@ import {
   saveMerchantProduct,
   submitMerchantSettlement,
   submitWakalaFloatTopUp,
+  syncMerchantRegistrationServer,
   syncWakalaRegistrationServer,
   topUpCustomerStudentCard,
   updateCustomerVirtualCard,
@@ -2077,6 +2085,11 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           const portalUrl = `${appBase}/papopay?phone=${encodeURIComponent(custDigits)}${wt ? `&wt=${encodeURIComponent(wt)}` : ""}`;
           const opName = String(body.typeLabel || result.type || "Muamala wa PapoPay").trim();
           const placeName = String(body.wakalaName || "Wakala / POS Kaunta").trim();
+          const feeLine = Number(result.fee || 0) > 0 ? `• Ada: *TZS ${Number(result.fee).toLocaleString()}/=*\n` : "";
+          const netLine =
+            result.type === "deposit" && typeof result.netCredited === "number" && result.netCredited !== result.amount
+              ? `• Iliyoingia Pochi: *+TZS ${Number(result.netCredited).toLocaleString()}/=*\n`
+              : "";
           sendMetaOutboundMessage({
             channel: "whatsapp",
             recipientId: custDigits,
@@ -2086,6 +2099,8 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
               `• Huduma: *${opName}*\n` +
               `• Kituo: *${placeName}*\n` +
               `• Kiasi: *TZS ${Number(result.amount || 0).toLocaleString()}/=*\n` +
+              feeLine +
+              netLine +
               `• Salio Lako Jipya: *TZS ${Number(notify.newBalance || 0).toLocaleString()}/=*\n\n` +
               `🔒 _Kwa usalama wako, wakala wala muuzaji hawezi kuona salio lako._\n` +
               `👉 Fungua akaunti yako: ${portalUrl}`,
@@ -2099,6 +2114,9 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         txId: result.txId,
         type: result.type,
         amount: result.amount,
+        fee: result.fee,
+        netCredited: result.netCredited,
+        totalCustomerDebit: result.totalCustomerDebit,
         commission: result.commission,
         merchantFee: result.merchantFee,
         merchantNetCredited: result.merchantNetCredited,
@@ -2191,6 +2209,36 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       return res.json({ ok: true, profile });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to load merchant profile" });
+    }
+  });
+
+  app.post("/api/merchant/register-sync", async (req, res) => {
+    try {
+      const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "admin",
+      ]);
+      if (!roleCheck.ok || !roleCheck.user) {
+        return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
+      }
+      const body = req.body || {};
+      const result = await syncMerchantRegistrationServer(dbAdmin, roleCheck.user.uid, {
+        posTerminalId: typeof body.posTerminalId === "string" ? body.posTerminalId : undefined,
+        businessName: typeof body.businessName === "string" ? body.businessName : undefined,
+        merchantStoreName: typeof body.merchantStoreName === "string" ? body.merchantStoreName : undefined,
+        merchantCategory: typeof body.merchantCategory === "string" ? body.merchantCategory : undefined,
+        ownerName: typeof body.ownerName === "string" ? body.ownerName : undefined,
+        fullName: typeof body.fullName === "string" ? body.fullName : undefined,
+        phone: typeof body.phone === "string" ? body.phone : undefined,
+        email: roleCheck.user.email || (typeof body.email === "string" ? body.email : undefined),
+        location: typeof body.location === "string" ? body.location : undefined,
+        settlementAccount: typeof body.settlementAccount === "string" ? body.settlementAccount : undefined,
+      });
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to sync merchant profile" });
     }
   });
 
@@ -2931,10 +2979,22 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           transferFeePercent: settings.transferFeePercent,
           transferFeeFlat: settings.transferFeeFlat,
           transferFeeMin: settings.transferFeeMin,
+          withdrawalFeeMode: settings.withdrawalFeeMode,
+          withdrawalMarkupPercent: settings.withdrawalMarkupPercent,
+          withdrawalMarkupMin: settings.withdrawalMarkupMin,
           withdrawalFeePercent: settings.withdrawalFeePercent,
           withdrawalFeeMin: settings.withdrawalFeeMin,
           withdrawalMinAmount: settings.withdrawalMinAmount,
           withdrawalMaxAmount: settings.withdrawalMaxAmount,
+          wakalaDepositFeePercent: settings.wakalaDepositFeePercent,
+          wakalaDepositFeeMin: settings.wakalaDepositFeeMin,
+          wakalaDepositCommissionPercent: settings.wakalaDepositCommissionPercent,
+          wakalaWithdrawFeePercent: settings.wakalaWithdrawFeePercent,
+          wakalaWithdrawFeeMin: settings.wakalaWithdrawFeeMin,
+          wakalaWithdrawCommissionPercent: settings.wakalaWithdrawCommissionPercent,
+          defaultMerchantFeePercent: settings.defaultMerchantFeePercent,
+          depositFeePercent: settings.depositFeePercent,
+          depositFeeMin: settings.depositFeeMin,
           facePayDefaultDailyLimit: settings.facePayDefaultDailyLimit,
           lipaNambaNumber: settings.lipaNambaNumber,
           lipaNambaName: settings.lipaNambaName,
@@ -2942,6 +3002,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           features: settings.features,
           b2cProvider: settings.b2cProvider,
           daliPayDisbursementApiDisabled: settings.daliPayDisbursementApiDisabled,
+          clickpesaConfigured: getClickPesaConfig().configured,
           networks: SUPPORTED_MOBILE_MONEY_NETWORKS.map((n) => ({
             ...n,
             enabled: settings.enabledNetworks[n.id] !== false,
@@ -3159,6 +3220,194 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       return res.status(200).json(result);
     } catch (err: any) {
       return res.status(500).json({ ok: false, reason: err?.message || "Withdrawal failed" });
+    }
+  });
+
+  // Wallet Deposit Initiation (ClickPesa USSD Push / Mongike / Lipa Namba)
+  app.post("/api/wallet/deposit", async (req, res) => {
+    try {
+      const body = req.body || {};
+      let boundUid: string | undefined;
+      if (req.headers.authorization) {
+        const authRes = await verifyUserBearerToken(req.headers.authorization);
+        if (!authRes.ok || !authRes.user) {
+          return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+        }
+        boundUid = authRes.user.uid;
+      }
+
+      const rawPhone = typeof body.phoneNumber === "string" ? body.phoneNumber.trim() : typeof body.phone === "string" ? body.phone.trim() : "";
+      const waToken = typeof body.waToken === "string" ? body.waToken.trim() : typeof body.wt === "string" ? body.wt.trim() : "";
+      const hasValidWaToken = Boolean(rawPhone && waToken && verifyWhatsAppWalletToken(waToken, rawPhone));
+
+      if (!boundUid && !hasValidWaToken) {
+        return res.status(401).json({ ok: false, error: "Tafadhali ingia kwenye akaunti yako ya PapoPay." });
+      }
+
+      const amount = Math.round(Number(body.amount || 0));
+      if (!Number.isFinite(amount) || amount < 500 || amount > 5_000_000) {
+        return res.status(400).json({ ok: false, error: "Kiasi cha kuweka lazima kiwe kati ya TZS 500 na TZS 5,000,000." });
+      }
+
+      const method =
+        body.method === "mongike" ? "mongike" : body.method === "lipanamba" ? "lipanamba" : "clickpesa_ussd";
+      const cleanMsisdn = normalizePhoneForDaliPay(rawPhone);
+      if (method !== "lipanamba" && cleanMsisdn.replace(/\D/g, "").length < 9) {
+        return res.status(400).json({ ok: false, error: "Weka namba sahihi ya simu ya Tanzania (mf. 0712345678)." });
+      }
+
+      const walletUser = await findOrEnsureWalletUser(dbAdmin, {
+        uid: boundUid,
+        phone: rawPhone || undefined,
+        createIfMissing: true,
+      });
+      if (!walletUser) {
+        return res.status(404).json({ ok: false, error: "Akaunti ya PapoPay haikupatikana." });
+      }
+
+      const settings = await getPapoPayTreasurySettings(dbAdmin);
+      const depFee = computeDepositFeeBreakdown(amount, settings);
+      const refCode = `CPDEP-${String(Date.now()).slice(-7)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const formattedPhone = cleanMsisdn ? `+${cleanMsisdn}` : String(walletUser.data?.phone || "");
+
+      await dbAdmin.collection("wallet_deposits").doc(refCode).set({
+        reference: refCode,
+        uid: walletUser.uid,
+        phone: formattedPhone,
+        method,
+        principalAmount: depFee.amount,
+        platformFee: depFee.platformFee,
+        totalPayable: depFee.totalPayable,
+        status: "pending",
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+        updatedAt: nowIso,
+      });
+
+      if (method === "clickpesa_ussd") {
+        const cpRes = await initiateClickPesaUssdDeposit({
+          reference: refCode,
+          amount: depFee.totalPayable,
+          phoneNumber: cleanMsisdn,
+          currency: "TZS",
+        });
+
+        if (cpRes.ok) {
+          await dbAdmin.collection("wallet_deposits").doc(refCode).set(
+            {
+              status: "pending_ussd",
+              gatewayRef: cpRes.gatewayRef || refCode,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+          return res.json({
+            ok: true,
+            status: "pending_ussd",
+            method: "clickpesa_ussd",
+            clickpesaConfigured: true,
+            refCode,
+            gatewayRef: cpRes.gatewayRef || refCode,
+            principalAmount: depFee.amount,
+            fee: depFee.platformFee,
+            totalPayable: depFee.totalPayable,
+            message: cpRes.message,
+          });
+        }
+
+        if (!cpRes.configured) {
+          // Graceful fallback to Lipa Namba order so customer can deposit seamlessly even before ClickPesa keys are pasted
+          await dbAdmin.collection("orders").doc(refCode).set({
+            id: refCode,
+            orderType: "wallet_topup",
+            uid: walletUser.uid,
+            buyerPhone: formattedPhone,
+            paymentMethod: "lipanamba",
+            lipaNambaRef: refCode,
+            amount: depFee.amount,
+            totalAmount: depFee.totalPayable,
+            platformFee: depFee.platformFee,
+            paymentStatus: "pending",
+            status: "awaiting_payment",
+            createdAt: nowIso,
+            createdAtMs: nowMs,
+          });
+          return res.json({
+            ok: true,
+            status: "awaiting_payment",
+            method: "lipanamba",
+            clickpesaConfigured: false,
+            refCode,
+            lipaNambaNumber: settings.lipaNambaNumber,
+            lipaNambaName: settings.lipaNambaName,
+            principalAmount: depFee.amount,
+            fee: depFee.platformFee,
+            totalPayable: depFee.totalPayable,
+            message: `ClickPesa USSD bado haijawekewa API keys. Lipa TZS ${depFee.totalPayable.toLocaleString()} kwenda Lipa Namba ${settings.lipaNambaNumber} (${settings.lipaNambaName}) au weka pesa kwa Wakala wa PapoPay.`,
+          });
+        }
+
+        await dbAdmin.collection("wallet_deposits").doc(refCode).set(
+          { status: "failed", failureReason: cpRes.message, updatedAt: new Date().toISOString() },
+          { merge: true }
+        );
+        return res.status(400).json({ ok: false, error: cpRes.message });
+      }
+
+      // Mongike or Lipa Namba order creation
+      await dbAdmin.collection("orders").doc(refCode).set({
+        id: refCode,
+        orderType: "wallet_topup",
+        uid: walletUser.uid,
+        buyerPhone: formattedPhone,
+        paymentMethod: method,
+        lipaNambaRef: refCode,
+        amount: depFee.amount,
+        totalAmount: depFee.totalPayable,
+        platformFee: depFee.platformFee,
+        paymentStatus: "pending",
+        status: "awaiting_payment",
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+      });
+
+      if (method === "mongike") {
+        const mkRes = await initiateMongikePayment({
+          orderId: refCode,
+          amount: depFee.totalPayable,
+          buyerPhone: cleanMsisdn,
+          feePayer: "CUSTOMER",
+          collection: "orders",
+        });
+        return res.json({
+          ok: true,
+          status: "pending_ussd",
+          method: "mongike",
+          refCode,
+          principalAmount: depFee.amount,
+          fee: depFee.platformFee,
+          totalPayable: depFee.totalPayable,
+          message: mkRes?.message || "Ombi la malipo limetumwa kwenye simu yako. Ingiza PIN kuthibitisha.",
+          raw: mkRes,
+        });
+      }
+
+      return res.json({
+        ok: true,
+        status: "awaiting_payment",
+        method: "lipanamba",
+        refCode,
+        lipaNambaNumber: settings.lipaNambaNumber,
+        lipaNambaName: settings.lipaNambaName,
+        principalAmount: depFee.amount,
+        fee: depFee.platformFee,
+        totalPayable: depFee.totalPayable,
+        message: `Lipa TZS ${depFee.totalPayable.toLocaleString()} kwenda Lipa Namba ${settings.lipaNambaNumber} (${settings.lipaNambaName}) kisha bofya Thibitisha Malipo.`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuanzisha muamala wa kuweka pesa." });
     }
   });
 
@@ -3649,10 +3898,25 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         transferFeePercent: body.transferFeePercent !== undefined ? Number(body.transferFeePercent) : undefined,
         transferFeeFlat: body.transferFeeFlat !== undefined ? Number(body.transferFeeFlat) : undefined,
         transferFeeMin: body.transferFeeMin !== undefined ? Number(body.transferFeeMin) : undefined,
+        withdrawalFeeMode: body.withdrawalFeeMode,
+        withdrawalMarkupPercent: body.withdrawalMarkupPercent !== undefined ? Number(body.withdrawalMarkupPercent) : undefined,
+        withdrawalMarkupMin: body.withdrawalMarkupMin !== undefined ? Number(body.withdrawalMarkupMin) : undefined,
         withdrawalFeePercent: body.withdrawalFeePercent !== undefined ? Number(body.withdrawalFeePercent) : undefined,
         withdrawalFeeMin: body.withdrawalFeeMin !== undefined ? Number(body.withdrawalFeeMin) : undefined,
         withdrawalMinAmount: body.withdrawalMinAmount !== undefined ? Number(body.withdrawalMinAmount) : undefined,
         withdrawalMaxAmount: body.withdrawalMaxAmount !== undefined ? Number(body.withdrawalMaxAmount) : undefined,
+        wakalaDepositFeePercent: body.wakalaDepositFeePercent !== undefined ? Number(body.wakalaDepositFeePercent) : undefined,
+        wakalaDepositFeeMin: body.wakalaDepositFeeMin !== undefined ? Number(body.wakalaDepositFeeMin) : undefined,
+        wakalaDepositCommissionPercent:
+          body.wakalaDepositCommissionPercent !== undefined ? Number(body.wakalaDepositCommissionPercent) : undefined,
+        wakalaWithdrawFeePercent: body.wakalaWithdrawFeePercent !== undefined ? Number(body.wakalaWithdrawFeePercent) : undefined,
+        wakalaWithdrawFeeMin: body.wakalaWithdrawFeeMin !== undefined ? Number(body.wakalaWithdrawFeeMin) : undefined,
+        wakalaWithdrawCommissionPercent:
+          body.wakalaWithdrawCommissionPercent !== undefined ? Number(body.wakalaWithdrawCommissionPercent) : undefined,
+        defaultMerchantFeePercent:
+          body.defaultMerchantFeePercent !== undefined ? Number(body.defaultMerchantFeePercent) : undefined,
+        depositFeePercent: body.depositFeePercent !== undefined ? Number(body.depositFeePercent) : undefined,
+        depositFeeMin: body.depositFeeMin !== undefined ? Number(body.depositFeeMin) : undefined,
         facePayDefaultDailyLimit: body.facePayDefaultDailyLimit !== undefined ? Number(body.facePayDefaultDailyLimit) : undefined,
         lipaNambaNumber: typeof body.lipaNambaNumber === "string" ? body.lipaNambaNumber : undefined,
         lipaNambaName: typeof body.lipaNambaName === "string" ? body.lipaNambaName : undefined,
@@ -3755,7 +4019,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // PapoPay Admin Wakala Action (Approve, Suspend, Top-up/Deduct Float, Edit Commission)
+  // PapoPay Admin Wakala Action (Approve, Suspend, Top-up/Deduct Float, Edit Details, Reset PIN, Create/Promote, Demote)
   app.post("/api/admin/papopay/wakala-action", async (req, res) => {
     try {
       const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
@@ -3771,6 +4035,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         commissionRate: body.commissionRate !== undefined ? Number(body.commissionRate) : undefined,
         businessName: body.businessName,
         location: body.location,
+        phone: body.phone,
+        email: body.email,
+        displayName: body.displayName,
+        stationId: body.stationId,
+        biometricTerminalBlocked:
+          typeof body.biometricTerminalBlocked === "boolean" ? body.biometricTerminalBlocked : undefined,
         reason: body.reason,
         actorUid: authRes.admin.uid,
         actorEmail: authRes.admin.email,
@@ -3799,8 +4069,17 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         uid: body.uid,
         requestId: body.requestId,
         feeRate: body.feeRate !== undefined ? Number(body.feeRate) : undefined,
+        amount: body.amount !== undefined ? Number(body.amount) : undefined,
         businessName: body.businessName,
         location: body.location,
+        phone: body.phone,
+        email: body.email,
+        displayName: body.displayName,
+        stationId: body.stationId,
+        settlementAccount: body.settlementAccount,
+        merchantCategory: body.merchantCategory,
+        biometricTerminalBlocked:
+          typeof body.biometricTerminalBlocked === "boolean" ? body.biometricTerminalBlocked : undefined,
         reason: body.reason,
         externalReference: body.externalReference,
         actorUid: authRes.admin.uid,
@@ -3887,10 +4166,25 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         transferFeePercent: body.transferFeePercent !== undefined ? Number(body.transferFeePercent) : undefined,
         transferFeeFlat: body.transferFeeFlat !== undefined ? Number(body.transferFeeFlat) : undefined,
         transferFeeMin: body.transferFeeMin !== undefined ? Number(body.transferFeeMin) : undefined,
+        withdrawalFeeMode: body.withdrawalFeeMode,
+        withdrawalMarkupPercent: body.withdrawalMarkupPercent !== undefined ? Number(body.withdrawalMarkupPercent) : undefined,
+        withdrawalMarkupMin: body.withdrawalMarkupMin !== undefined ? Number(body.withdrawalMarkupMin) : undefined,
         withdrawalFeePercent: body.withdrawalFeePercent !== undefined ? Number(body.withdrawalFeePercent) : undefined,
         withdrawalFeeMin: body.withdrawalFeeMin !== undefined ? Number(body.withdrawalFeeMin) : undefined,
         withdrawalMinAmount: body.withdrawalMinAmount !== undefined ? Number(body.withdrawalMinAmount) : undefined,
         withdrawalMaxAmount: body.withdrawalMaxAmount !== undefined ? Number(body.withdrawalMaxAmount) : undefined,
+        wakalaDepositFeePercent: body.wakalaDepositFeePercent !== undefined ? Number(body.wakalaDepositFeePercent) : undefined,
+        wakalaDepositFeeMin: body.wakalaDepositFeeMin !== undefined ? Number(body.wakalaDepositFeeMin) : undefined,
+        wakalaDepositCommissionPercent:
+          body.wakalaDepositCommissionPercent !== undefined ? Number(body.wakalaDepositCommissionPercent) : undefined,
+        wakalaWithdrawFeePercent: body.wakalaWithdrawFeePercent !== undefined ? Number(body.wakalaWithdrawFeePercent) : undefined,
+        wakalaWithdrawFeeMin: body.wakalaWithdrawFeeMin !== undefined ? Number(body.wakalaWithdrawFeeMin) : undefined,
+        wakalaWithdrawCommissionPercent:
+          body.wakalaWithdrawCommissionPercent !== undefined ? Number(body.wakalaWithdrawCommissionPercent) : undefined,
+        defaultMerchantFeePercent:
+          body.defaultMerchantFeePercent !== undefined ? Number(body.defaultMerchantFeePercent) : undefined,
+        depositFeePercent: body.depositFeePercent !== undefined ? Number(body.depositFeePercent) : undefined,
+        depositFeeMin: body.depositFeeMin !== undefined ? Number(body.depositFeeMin) : undefined,
         facePayDefaultDailyLimit: body.facePayDefaultDailyLimit !== undefined ? Number(body.facePayDefaultDailyLimit) : undefined,
         lipaNambaNumber: typeof body.lipaNambaNumber === "string" ? body.lipaNambaNumber : undefined,
         lipaNambaName: typeof body.lipaNambaName === "string" ? body.lipaNambaName : undefined,
@@ -3973,6 +4267,45 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
   // DaliPay Webhook Endpoints (matches https://<domain>/webhooks/gateway & /api/webhooks/gateway)
   app.post("/webhooks/gateway", handleDaliPayWebhookRequest);
   app.post("/api/webhooks/gateway", handleDaliPayWebhookRequest);
+
+  // ClickPesa Collections & Payouts Webhook
+  const handleClickPesaWebhookRequest = async (req: any, res: any) => {
+    try {
+      const rawBody =
+        req.rawBody || (typeof req.body === "string" ? req.body : JSON.stringify(req.body || {}));
+      const sigHeader = String(
+        req.headers["x-checksum"] || req.headers["x-signature"] || req.headers["checksum"] || ""
+      );
+      if (!verifyClickPesaWebhookSignature(rawBody, sigHeader)) {
+        return res.status(401).json({ ok: false, error: "Invalid ClickPesa webhook checksum" });
+      }
+      const payload = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+      const outcome = await processClickPesaWebhookEvent(dbAdmin, payload);
+
+      if (outcome.ok && outcome.kind === "collection" && outcome.status === "completed" && outcome.creditedUid && dbAdmin) {
+        const uSnap = await dbAdmin.collection("users").doc(outcome.creditedUid).get().catch(() => null);
+        const uPhone = String(uSnap?.data()?.phone || uSnap?.data()?.phoneNumber || "").replace(/\D/g, "");
+        if (uPhone.length >= 9) {
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: uPhone,
+            text:
+              `✅ *UMEWEKA PESA PAPOPAY!*\n` +
+              `🔖 Rejea: *#${outcome.reference}*\n` +
+              `💰 Kiasi Kilichoingia: *+TZS ${Number(outcome.amount || 0).toLocaleString()}/=*\n\n` +
+              `Asante kwa kutumia PapoPay!`,
+          }).catch(() => {});
+        }
+      }
+
+      return res.status(200).json({ ok: true, provider: "clickpesa", ...outcome });
+    } catch (err: any) {
+      console.error("[ClickPesa Webhook] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "ClickPesa webhook error" });
+    }
+  };
+  app.post("/webhooks/clickpesa", handleClickPesaWebhookRequest);
+  app.post("/api/webhooks/clickpesa", handleClickPesaWebhookRequest);
 
   // Operations Daily Briefing & Nod/n8n Automation Bridge
   app.get("/api/ops/briefing", async (req, res) => {

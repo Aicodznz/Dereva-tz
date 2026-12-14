@@ -131,7 +131,7 @@ interface ProductWithVendor extends Product {
   hidden?: boolean;
 }
 
-type AdminTab = 'overview' | 'papopay' | 'vendors' | 'drivers' | 'products' | 'users' | 'orders' | 'banners' | 'notifications' | 'coupons' | 'settings' | 'live_map' | 'payouts' | 'analytics' | 'twilio_responder' | 'meta_mcp' | 'page_canvas' | 'app_modules' | 'text_animations' | 'paposhare_stendi';
+type AdminTab = 'overview' | 'papopay' | 'wakalas' | 'merchants' | 'vendors' | 'drivers' | 'products' | 'users' | 'orders' | 'banners' | 'notifications' | 'coupons' | 'settings' | 'live_map' | 'payouts' | 'analytics' | 'twilio_responder' | 'meta_mcp' | 'page_canvas' | 'app_modules' | 'text_animations' | 'paposhare_stendi';
 
 interface Coupon {
   id?: string;
@@ -1271,6 +1271,8 @@ export default function AdminDashboard() {
     { id: 'twilio_responder', label: 'Meta Bot Studio', icon: MessageSquare },
     { id: 'live_map', label: 'Monitor & Ramani', icon: Globe },
     { id: 'papopay', label: 'PapoPay Manager', icon: Wallet },
+    { id: 'wakalas', label: 'Mawakala & Float', icon: Store },
+    { id: 'merchants', label: 'Merchant POS', icon: CreditCard },
     { id: 'payouts', label: 'Payouts', icon: Wallet },
     { id: 'analytics', label: 'Insights', icon: BarChart3 },
     { id: 'settings', label: t('admin_settings'), icon: Settings },
@@ -1282,6 +1284,8 @@ export default function AdminDashboard() {
       items: [
         { id: 'overview', label: t('admin_overview') || 'Overview', icon: BarChart3 },
         { id: 'papopay', label: 'PapoPay Manager', icon: Wallet },
+        { id: 'wakalas', label: 'Mawakala & Float', icon: Store },
+        { id: 'merchants', label: 'Merchant POS', icon: CreditCard },
         { id: 'live_map', label: 'Monitor & Ramani', icon: Globe },
         { id: 'analytics', label: 'Insights', icon: BarChart3 },
       ]
@@ -1297,6 +1301,8 @@ export default function AdminDashboard() {
     {
       title: "Usimamizi (Management)",
       items: [
+        { id: 'wakalas', label: 'Mawakala (Wakala)', icon: Store },
+        { id: 'merchants', label: 'Merchant POS', icon: CreditCard },
         { id: 'vendors', label: t('admin_businesses') || 'Businesses', icon: Store },
         { id: 'drivers', label: 'Drivers', icon: Bike },
         { id: 'paposhare_stendi', label: 'PapoShare Stendi', icon: Car },
@@ -1422,7 +1428,15 @@ export default function AdminDashboard() {
             </div>
             <div>
               <h1 className="text-base font-black text-neutral-900 dark:text-white uppercase italic tracking-tight">Admin</h1>
-              <p className="text-[9px] font-bold text-neutral-400 capitalize -mt-0.5">{activeTab.replace('_', ' ')}</p>
+              <p className="text-[9px] font-bold text-neutral-400 capitalize -mt-0.5">
+                {activeTab === 'wakalas'
+                  ? 'Mawakala & Float'
+                  : activeTab === 'merchants'
+                  ? 'Merchant POS'
+                  : activeTab === 'papopay'
+                  ? 'PapoPay Manager'
+                  : activeTab.replace('_', ' ')}
+              </p>
             </div>
           </div>
           
@@ -1444,7 +1458,15 @@ export default function AdminDashboard() {
           <div>
             <p className="text-[10px] font-black uppercase text-neutral-400 tracking-wider">Jopo la Uongozi</p>
             <h2 className="text-xl font-extrabold text-neutral-900 dark:text-white tracking-tight capitalize">
-              {activeTab === 'overview' ? 'Overview & Analytics' : activeTab.replace('_', ' ')}
+              {activeTab === 'overview'
+                ? 'Overview & Analytics'
+                : activeTab === 'wakalas'
+                ? 'Usimamizi wa Mawakala & Float'
+                : activeTab === 'merchants'
+                ? 'Usimamizi wa Merchant POS'
+                : activeTab === 'papopay'
+                ? 'PapoPay Manager'
+                : activeTab.replace('_', ' ')}
             </h2>
           </div>
 
@@ -1576,6 +1598,20 @@ export default function AdminDashboard() {
                     </CardDescription>
                   </div>
                   <div className="flex flex-wrap gap-2 shrink-0">
+                    <Button
+                      variant="outline"
+                      onClick={() => setActiveTab('wakalas')}
+                      className="rounded-xl border-emerald-300 text-emerald-800 dark:text-emerald-200 font-bold text-xs shrink-0 cursor-pointer"
+                    >
+                      Mawakala &amp; Float
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => setActiveTab('merchants')}
+                      className="rounded-xl border-emerald-300 text-emerald-800 dark:text-emerald-200 font-bold text-xs shrink-0 cursor-pointer"
+                    >
+                      Merchant POS
+                    </Button>
                     <Button
                       variant="outline"
                       onClick={() => setActiveTab('papopay')}
@@ -1886,6 +1922,13 @@ export default function AdminDashboard() {
                           <Badge className="bg-neutral-100 text-neutral-600 border-none font-bold uppercase text-[10px] tracking-tighter">
                             {(() => {
                               const roleLower = (user.role || '').toLowerCase();
+                              const anyUser = user as any;
+                              if (roleLower === 'wakala' || roleLower === 'agent' || anyUser.wakalaStationId) {
+                                return 'Wakala wa PapoPay';
+                              }
+                              if (roleLower === 'merchant_pos' || roleLower === 'merchant' || anyUser.posTerminalId || anyUser.merchantStationId) {
+                                return 'Merchant POS';
+                              }
                               if (roleLower === 'vendor') {
                                 const vProf = vendors.find(v => v.ownerUid === user.id);
                                 if (vProf) {
@@ -1960,9 +2003,9 @@ export default function AdminDashboard() {
                              <Badge className={`${user.status === 'blocked' ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'} border-none font-black uppercase text-[10px] w-fit`}>
                                {user.status || 'Active'}
                              </Badge>
-                             {user.role === 'driver' && (
-                               <Badge className={`${user.approvalStatus === 'approved' ? 'bg-blue-100 text-blue-600' : 'bg-amber-100 text-amber-600'} border-none font-black uppercase text-[8px] w-fit`}>
-                                 {user.approvalStatus || 'Pending'}
+                             {(user.role === 'driver' || user.role === 'wakala' || user.role === 'agent' || user.role === 'merchant_pos' || user.role === 'merchant') && (
+                               <Badge className={`${user.approvalStatus === 'approved' ? 'bg-blue-100 text-blue-600' : user.approvalStatus === 'suspended' ? 'bg-red-100 text-red-600' : 'bg-amber-100 text-amber-600'} border-none font-black uppercase text-[8px] w-fit`}>
+                                 {user.approvalStatus === 'approved' ? 'Imeidhinishwa' : user.approvalStatus === 'suspended' ? 'Imesimamishwa' : 'Inasubiri'}
                                </Badge>
                              )}
                            </div>
@@ -1985,6 +2028,74 @@ export default function AdminDashboard() {
                                >
                                  Approve
                                </Button>
+                             )}
+                             {(user.role === 'wakala' || user.role === 'agent' || !!(user as any).wakalaStationId) && (
+                               <>
+                                 {(user.approvalStatus !== 'approved' || user.status === 'blocked') && (
+                                   <Button
+                                     onClick={async () => {
+                                       try {
+                                         const res = await fetch('/api/admin/papopay/wakala-action', {
+                                           method: 'POST',
+                                           headers: await getAuthHeaders(),
+                                           body: JSON.stringify({ uid: user.id, action: 'approve' }),
+                                         });
+                                         const data = await res.json();
+                                         if (!res.ok) throw new Error(data.error || 'Imeshindikana');
+                                         toast.success(`Wakala ${user.displayName || user.id} ameidhinishwa!`);
+                                       } catch (err: any) {
+                                         toast.error(err?.message || 'Hitilafu ya kuidhinisha Wakala');
+                                       }
+                                     }}
+                                     size="sm"
+                                     className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase text-[10px] cursor-pointer"
+                                   >
+                                     Idhinisha
+                                   </Button>
+                                 )}
+                                 <Button
+                                   onClick={() => setActiveTab('wakalas')}
+                                   size="sm"
+                                   variant="outline"
+                                   className="rounded-xl font-black uppercase text-[10px] cursor-pointer"
+                                 >
+                                   Simamia
+                                 </Button>
+                               </>
+                             )}
+                             {(user.role === 'merchant_pos' || user.role === 'merchant' || !!(user as any).posTerminalId || !!(user as any).merchantStationId) && (
+                               <>
+                                 {(user.approvalStatus !== 'approved' || user.status === 'blocked') && (
+                                   <Button
+                                     onClick={async () => {
+                                       try {
+                                         const res = await fetch('/api/admin/papopay/terminal-action', {
+                                           method: 'POST',
+                                           headers: await getAuthHeaders(),
+                                           body: JSON.stringify({ uid: user.id, action: 'approve_merchant' }),
+                                         });
+                                         const data = await res.json();
+                                         if (!res.ok) throw new Error(data.error || 'Imeshindikana');
+                                         toast.success(`Merchant POS ${user.displayName || user.id} imeidhinishwa!`);
+                                       } catch (err: any) {
+                                         toast.error(err?.message || 'Hitilafu ya kuidhinisha Merchant POS');
+                                       }
+                                     }}
+                                     size="sm"
+                                     className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase text-[10px] cursor-pointer"
+                                   >
+                                     Idhinisha
+                                   </Button>
+                                 )}
+                                 <Button
+                                   onClick={() => setActiveTab('merchants')}
+                                   size="sm"
+                                   variant="outline"
+                                   className="rounded-xl font-black uppercase text-[10px] cursor-pointer"
+                                 >
+                                   Simamia
+                                 </Button>
+                               </>
                              )}
                               {user.phone && (
                                 <a href={`https://wa.me/${user.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Habari ${user.displayName || 'Mteja'}, akaunti yako ya Papo Hapo iko tayari! Ingia hapa: ${window.location.origin}/login`)}`} target="_blank" rel="noreferrer">
@@ -2105,9 +2216,16 @@ export default function AdminDashboard() {
           </motion.div>
         )}
 
-        {activeTab === 'papopay' && (
+        {(activeTab === 'papopay' || activeTab === 'wakalas' || activeTab === 'merchants') && (
           <motion.div key="papopay">
             <PapoPayAdminCenter
+              initialSubTab={
+                activeTab === 'wakalas'
+                  ? 'wakala'
+                  : activeTab === 'merchants'
+                  ? 'merchants'
+                  : 'wallets'
+              }
               onConfirmLipaNambaOrder={confirmOrderPaymentViaServer}
               confirmingOrderId={confirmingOrderId}
             />

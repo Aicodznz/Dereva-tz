@@ -34,6 +34,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { formatLocationText } from '../../utils/locationFormat';
+import {
+  computeClickPesaPayoutCost,
+  computeMobileWithdrawalBreakdown,
+  computeWakalaCashInBreakdown,
+  computeWakalaCashOutBreakdown,
+} from '../../lib/papopayFees';
 
 type SubTabId = 'wallets' | 'withdrawals' | 'wakala' | 'merchants' | 'facepay' | 'links' | 'ledger' | 'config';
 
@@ -56,6 +62,9 @@ interface PapoPayOverviewPayload {
     pendingDisbursementsCount: number;
     pendingWithdrawalAmount: number;
     collectedFees: number;
+    totalPlatformProfit?: number;
+    profitBySource?: Record<string, number>;
+    clickpesaConfigured?: boolean;
     activePaymentLinksCount: number;
     paidPaymentLinksCount: number;
     paidPaymentLinksVolume: number;
@@ -65,10 +74,22 @@ interface PapoPayOverviewPayload {
     transferFeePercent: number;
     transferFeeFlat: number;
     transferFeeMin: number;
+    withdrawalFeeMode: 'clickpesa_markup' | 'percent';
+    withdrawalMarkupPercent: number;
+    withdrawalMarkupMin: number;
     withdrawalFeePercent: number;
     withdrawalFeeMin: number;
     withdrawalMinAmount: number;
     withdrawalMaxAmount: number;
+    wakalaDepositFeePercent: number;
+    wakalaDepositFeeMin: number;
+    wakalaDepositCommissionPercent: number;
+    wakalaWithdrawFeePercent: number;
+    wakalaWithdrawFeeMin: number;
+    wakalaWithdrawCommissionPercent: number;
+    defaultMerchantFeePercent: number;
+    depositFeePercent: number;
+    depositFeeMin: number;
     facePayDefaultDailyLimit: number;
     lipaNambaNumber: string;
     lipaNambaName: string;
@@ -83,7 +104,7 @@ interface PapoPayOverviewPayload {
       wakalaKioskEnabled: boolean;
       maintenanceMode: boolean;
     };
-    b2cProvider: 'manual_settlement' | 'dalipay_api' | 'custom_b2c';
+    b2cProvider: 'manual_settlement' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
     daliPayDisbursementApiDisabled: boolean;
   };
   wallets: any[];
@@ -97,19 +118,28 @@ interface PapoPayOverviewPayload {
   transactions: any[];
   payments: any[];
   papopayOrders: any[];
+  platformRevenue?: any[];
   auditLogs: any[];
 }
 
 interface PapoPayAdminCenterProps {
   onConfirmLipaNambaOrder?: (order: any) => Promise<void>;
   confirmingOrderId?: string | null;
+  initialSubTab?: SubTabId;
 }
 
 export function PapoPayAdminCenter({
   onConfirmLipaNambaOrder,
   confirmingOrderId,
+  initialSubTab,
 }: PapoPayAdminCenterProps) {
-  const [subTab, setSubTab] = useState<SubTabId>('wallets');
+  const [subTab, setSubTab] = useState<SubTabId>(initialSubTab || 'wallets');
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
+
   const [data, setData] = useState<PapoPayOverviewPayload | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -119,7 +149,9 @@ export function PapoPayAdminCenter({
   const [walletFilter, setWalletFilter] = useState<'all' | 'has_balance' | 'has_escrow' | 'frozen' | 'face_enrolled'>('all');
   const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'processing' | 'completed' | 'failed'>('pending');
   const [wakalaSearch, setWakalaSearch] = useState('');
+  const [wakalaStatusFilter, setWakalaStatusFilter] = useState<'all' | 'pending' | 'active' | 'suspended'>('all');
   const [merchantSearch, setMerchantSearch] = useState('');
+  const [merchantStatusFilter, setMerchantStatusFilter] = useState<'all' | 'pending' | 'active' | 'suspended'>('all');
   const [faceSearch, setFaceSearch] = useState('');
   const [linkSearch, setLinkSearch] = useState('');
   const [ledgerView, setLedgerView] = useState<'transactions' | 'payments' | 'audit'>('transactions');
@@ -152,14 +184,45 @@ export function PapoPayAdminCenter({
   const [wakalaFloatInput, setWakalaFloatInput] = useState('');
   const [wakalaBusinessInput, setWakalaBusinessInput] = useState('');
   const [wakalaLocationInput, setWakalaLocationInput] = useState('');
+  const [wakalaPhoneInput, setWakalaPhoneInput] = useState('');
+  const [wakalaStationIdInput, setWakalaStationIdInput] = useState('');
   const [wakalaCommissionInput, setWakalaCommissionInput] = useState('1.2');
   const [wakalaReasonInput, setWakalaReasonInput] = useState('');
+  const [confirmDemoteWakala, setConfirmDemoteWakala] = useState(false);
+
+  // Provision / Promote Wakala Modal
+  const [isProvisionWakalaOpen, setIsProvisionWakalaOpen] = useState(false);
+  const [provWakalaIdentifier, setProvWakalaIdentifier] = useState('');
+  const [provWakalaName, setProvWakalaName] = useState('');
+  const [provWakalaLocation, setProvWakalaLocation] = useState('Dar es Salaam');
+  const [provWakalaStationId, setProvWakalaStationId] = useState('');
+  const [provWakalaCommission, setProvWakalaCommission] = useState('1.2');
+  const [provWakalaFloat, setProvWakalaFloat] = useState('0');
 
   // Merchant Manage Modal
   const [selectedMerchant, setSelectedMerchant] = useState<any | null>(null);
+  const [merchantModalAction, setMerchantModalAction] = useState<'update_merchant_rates' | 'credit_merchant' | 'debit_merchant'>('update_merchant_rates');
   const [merchantFeeInput, setMerchantFeeInput] = useState('0');
   const [merchantBusinessInput, setMerchantBusinessInput] = useState('');
   const [merchantLocationInput, setMerchantLocationInput] = useState('');
+  const [merchantPhoneInput, setMerchantPhoneInput] = useState('');
+  const [merchantStationIdInput, setMerchantStationIdInput] = useState('');
+  const [merchantSettlementAccInput, setMerchantSettlementAccInput] = useState('');
+  const [merchantCategoryInput, setMerchantCategoryInput] = useState('duka');
+  const [merchantAmountInput, setMerchantAmountInput] = useState('');
+  const [merchantReasonInput, setMerchantReasonInput] = useState('');
+  const [confirmDemoteMerchant, setConfirmDemoteMerchant] = useState(false);
+
+  // Provision / Promote Merchant POS Modal
+  const [isProvisionMerchantOpen, setIsProvisionMerchantOpen] = useState(false);
+  const [provMerchantIdentifier, setProvMerchantIdentifier] = useState('');
+  const [provMerchantName, setProvMerchantName] = useState('');
+  const [provMerchantCategory, setProvMerchantCategory] = useState('duka');
+  const [provMerchantLocation, setProvMerchantLocation] = useState('Dar es Salaam');
+  const [provMerchantStationId, setProvMerchantStationId] = useState('');
+  const [provMerchantSettlementAcc, setProvMerchantSettlementAcc] = useState('');
+  const [provMerchantFeeRate, setProvMerchantFeeRate] = useState('0');
+  const [provMerchantInitialBal, setProvMerchantInitialBal] = useState('0');
 
   // FacePay Limit / Block / Delete State
   const [faceLimitDrafts, setFaceLimitDrafts] = useState<Record<string, string>>({});
@@ -351,6 +414,8 @@ export function PapoPayAdminCenter({
     } else {
       payload.businessName = wakalaBusinessInput.trim();
       payload.location = wakalaLocationInput.trim();
+      payload.phone = wakalaPhoneInput.trim() || undefined;
+      payload.stationId = wakalaStationIdInput.trim() || undefined;
       payload.commissionRate = Number(wakalaCommissionInput || 1.2);
     }
     const ok = await handleWakalaAction(payload, `wakala-${selectedWakala.uid}`);
@@ -358,6 +423,37 @@ export function PapoPayAdminCenter({
       setSelectedWakala(null);
       setWakalaFloatInput('');
       setWakalaReasonInput('');
+      setConfirmDemoteWakala(false);
+    }
+  };
+
+  const handleProvisionWakala = async () => {
+    const raw = provWakalaIdentifier.trim();
+    if (!raw || !provWakalaName.trim()) {
+      toast.error('Weka namba ya simu/barua pepe na jina la kituo cha Wakala.');
+      return;
+    }
+    const isEmail = raw.includes('@');
+    const ok = await handleWakalaAction(
+      {
+        action: 'create_or_promote',
+        phone: isEmail ? undefined : raw,
+        email: isEmail ? raw : undefined,
+        businessName: provWakalaName.trim(),
+        displayName: provWakalaName.trim(),
+        location: provWakalaLocation.trim() || 'Tanzania',
+        stationId: provWakalaStationId.trim() || undefined,
+        commissionRate: Number(provWakalaCommission || 1.2),
+        amount: Math.max(0, Math.round(Number(provWakalaFloat || 0))),
+      },
+      'provision-wakala'
+    );
+    if (ok) {
+      setIsProvisionWakalaOpen(false);
+      setProvWakalaIdentifier('');
+      setProvWakalaName('');
+      setProvWakalaStationId('');
+      setProvWakalaFloat('0');
     }
   };
 
@@ -388,18 +484,61 @@ export function PapoPayAdminCenter({
 
   const handleSubmitMerchantModal = async () => {
     if (!selectedMerchant) return;
-    const ok = await handleTerminalAction(
-      {
-        action: 'update_merchant_rates',
-        uid: selectedMerchant.uid,
-        feeRate: Number(merchantFeeInput || 0),
-        businessName: merchantBusinessInput.trim(),
-        location: merchantLocationInput.trim(),
-      },
-      `merchant-${selectedMerchant.uid}`
-    );
+    const payload: Record<string, any> = {
+      action: merchantModalAction,
+      uid: selectedMerchant.uid,
+      reason: merchantReasonInput.trim() || undefined,
+    };
+    if (merchantModalAction === 'update_merchant_rates') {
+      payload.feeRate = Number(merchantFeeInput || 0);
+      payload.businessName = merchantBusinessInput.trim();
+      payload.location = merchantLocationInput.trim();
+      payload.phone = merchantPhoneInput.trim() || undefined;
+      payload.stationId = merchantStationIdInput.trim() || undefined;
+      payload.settlementAccount = merchantSettlementAccInput.trim() || undefined;
+      payload.merchantCategory = merchantCategoryInput.trim() || undefined;
+    } else {
+      payload.amount = Math.round(Number(merchantAmountInput || 0));
+    }
+    const ok = await handleTerminalAction(payload, `merchant-${selectedMerchant.uid}`);
     if (ok) {
       setSelectedMerchant(null);
+      setMerchantAmountInput('');
+      setMerchantReasonInput('');
+      setConfirmDemoteMerchant(false);
+    }
+  };
+
+  const handleProvisionMerchant = async () => {
+    const raw = provMerchantIdentifier.trim();
+    if (!raw || !provMerchantName.trim()) {
+      toast.error('Weka namba ya simu/barua pepe na jina la biashara/duka.');
+      return;
+    }
+    const isEmail = raw.includes('@');
+    const ok = await handleTerminalAction(
+      {
+        action: 'create_or_promote_merchant',
+        phone: isEmail ? undefined : raw,
+        email: isEmail ? raw : undefined,
+        businessName: provMerchantName.trim(),
+        displayName: provMerchantName.trim(),
+        merchantCategory: provMerchantCategory,
+        location: provMerchantLocation.trim() || 'Tanzania',
+        stationId: provMerchantStationId.trim() || undefined,
+        settlementAccount: provMerchantSettlementAcc.trim() || undefined,
+        feeRate: Number(provMerchantFeeRate || 0),
+        amount: Math.max(0, Math.round(Number(provMerchantInitialBal || 0))),
+      },
+      'provision-merchant'
+    );
+    if (ok) {
+      setIsProvisionMerchantOpen(false);
+      setProvMerchantIdentifier('');
+      setProvMerchantName('');
+      setProvMerchantStationId('');
+      setProvMerchantSettlementAcc('');
+      setProvMerchantInitialBal('0');
     }
   };
 
@@ -540,29 +679,44 @@ export function PapoPayAdminCenter({
   const filteredWakalas = useMemo(() => {
     const list = data?.wakalas || [];
     const q = wakalaSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (w) =>
+    return list.filter((w) => {
+      const isSusp = w.status === 'blocked' || w.approvalStatus === 'suspended';
+      const isPend = !isSusp && w.approvalStatus === 'pending';
+      if (wakalaStatusFilter === 'pending' && !isPend) return false;
+      if (wakalaStatusFilter === 'suspended' && !isSusp) return false;
+      if (wakalaStatusFilter === 'active' && (isSusp || isPend)) return false;
+      if (!q) return true;
+      return (
         String(w.businessName || '').toLowerCase().includes(q) ||
         String(w.displayName || '').toLowerCase().includes(q) ||
         String(w.phone || '').toLowerCase().includes(q) ||
+        String(w.stationId || '').toLowerCase().includes(q) ||
+        String(w.email || '').toLowerCase().includes(q) ||
         formatLocationText(w.location).toLowerCase().includes(q)
-    );
-  }, [data?.wakalas, wakalaSearch]);
+      );
+    });
+  }, [data?.wakalas, wakalaSearch, wakalaStatusFilter]);
 
   const filteredMerchants = useMemo(() => {
     const list = data?.merchants || [];
     const q = merchantSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (m) =>
+    return list.filter((m) => {
+      const isSusp = m.status === 'blocked' || m.approvalStatus === 'suspended';
+      const isPend = !isSusp && m.approvalStatus === 'pending';
+      if (merchantStatusFilter === 'pending' && !isPend) return false;
+      if (merchantStatusFilter === 'suspended' && !isSusp) return false;
+      if (merchantStatusFilter === 'active' && (isSusp || isPend)) return false;
+      if (!q) return true;
+      return (
         String(m.businessName || '').toLowerCase().includes(q) ||
         String(m.displayName || '').toLowerCase().includes(q) ||
         String(m.phone || '').toLowerCase().includes(q) ||
         String(m.stationId || '').toLowerCase().includes(q) ||
+        String(m.email || '').toLowerCase().includes(q) ||
         formatLocationText(m.location).toLowerCase().includes(q)
-    );
-  }, [data?.merchants, merchantSearch]);
+      );
+    });
+  }, [data?.merchants, merchantSearch, merchantStatusFilter]);
 
   const filteredFaces = useMemo(() => {
     const list = data?.faceProfiles || [];
@@ -706,14 +860,14 @@ export function PapoPayAdminCenter({
 
         <div className="border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 rounded-2xl p-5">
           <div className="flex items-center justify-between text-xs text-neutral-500 font-medium">
-            <span>Foleni ya Kutoa Pesa &amp; Ada</span>
-            <ArrowUpRight className="w-4 h-4 text-neutral-400" />
+            <span>Faida Safi ya Papo Hapo &amp; Foleni</span>
+            <ArrowUpRight className="w-4 h-4 text-emerald-500" />
           </div>
-          <p className="text-2xl font-bold font-mono tabular-nums text-neutral-900 dark:text-white mt-2">
-            TZS {Number(summary?.pendingWithdrawalAmount || 0).toLocaleString()}
+          <p className="text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-2">
+            TZS {Number(summary?.totalPlatformProfit ?? summary?.collectedFees ?? 0).toLocaleString()}
           </p>
           <p className="text-xs text-neutral-500 font-mono tabular-nums mt-1.5">
-            Maombi {summary?.pendingDisbursementsCount || 0} yanasubiri · Ada: TZS {Number(summary?.collectedFees || 0).toLocaleString()}
+            Foleni: {summary?.pendingDisbursementsCount || 0} (TZS {Number(summary?.pendingWithdrawalAmount || 0).toLocaleString()}) · {summary?.clickpesaConfigured ? 'ClickPesa Active' : 'ClickPesa Keys Hazijawekwa'}
           </p>
         </div>
 
@@ -1132,23 +1286,57 @@ export function PapoPayAdminCenter({
       {subTab === 'wakala' && (
         <div className="space-y-4">
           <div className="border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 rounded-2xl overflow-hidden">
-            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
-                  Wakala wa Mtaani, Ripoti ya Siku/Wiki &amp; Float
-                </h4>
-                <p className="text-xs text-neutral-500 mt-0.5">
-                  Idhinisha au simamisha Wakala, angalia miamala ya leo (24h) na wiki (7d), na panga kamisheni.
-                </p>
+            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex flex-col gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                    Wakala wa Mtaani, Ripoti ya Siku/Wiki &amp; Float
+                  </h4>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    Sajili Wakala mpya, idhinisha au simamisha kituo, weka/kata Float, hariri kamisheni au reset PIN.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Input
+                      value={wakalaSearch}
+                      onChange={(e) => setWakalaSearch(e.target.value)}
+                      placeholder="Tafuta Wakala, ID, eneo au simu..."
+                      className="pl-9 h-9 rounded-xl text-xs"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setIsProvisionWakalaOpen(true)}
+                    className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Sajili / Pandisha Wakala</span>
+                  </Button>
+                </div>
               </div>
-              <div className="relative w-full sm:w-72">
-                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <Input
-                  value={wakalaSearch}
-                  onChange={(e) => setWakalaSearch(e.target.value)}
-                  placeholder="Tafuta Wakala, eneo au simu..."
-                  className="pl-9 h-9 rounded-xl text-xs"
-                />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all' as const, label: 'Wote' },
+                  { id: 'pending' as const, label: 'Wanaosubiri Idhini' },
+                  { id: 'active' as const, label: 'Active' },
+                  { id: 'suspended' as const, label: 'Waliosimamishwa' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setWakalaStatusFilter(f.id)}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      wakalaStatusFilter === f.id
+                        ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
+                        : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -1168,6 +1356,8 @@ export function PapoPayAdminCenter({
                 <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
                   {filteredWakalas.map((wk) => {
                     const isSuspended = wk.status === 'blocked' || wk.approvalStatus === 'suspended';
+                    const isPending = !isSuspended && wk.approvalStatus === 'pending';
+                    const needsApproval = isSuspended || isPending;
                     return (
                       <tr key={wk.uid} className="hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30">
                         <td className="py-3 px-4">
@@ -1178,7 +1368,7 @@ export function PapoPayAdminCenter({
                         </td>
                         <td className="py-3 px-4 text-neutral-600 dark:text-neutral-300">
                           <div>{formatLocationText(wk.location, '-')}</div>
-                          <div className="text-[11px] font-mono text-neutral-400">{wk.phone || '-'}</div>
+                          <div className="text-[11px] font-mono text-neutral-400">{wk.phone || wk.email || '-'}</div>
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums">
                           <div className="text-neutral-900 dark:text-white font-semibold">
@@ -1199,16 +1389,16 @@ export function PapoPayAdminCenter({
                             className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
                               isSuspended
                                 ? 'bg-red-100 text-red-700'
-                                : wk.approvalStatus === 'pending'
+                                : isPending
                                 ? 'bg-amber-100 text-amber-800'
                                 : 'bg-emerald-100 text-emerald-700'
                             }`}
                           >
-                            {isSuspended ? 'Imesimamishwa' : wk.approvalStatus === 'pending' ? 'Inasubiri' : 'Active'}
+                            {isSuspended ? 'Imesimamishwa' : isPending ? 'Inasubiri' : 'Active'}
                           </span>
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                             <Button
                               size="sm"
                               variant="outline"
@@ -1218,29 +1408,41 @@ export function PapoPayAdminCenter({
                                 setWakalaFloatInput('');
                                 setWakalaBusinessInput(wk.businessName || '');
                                 setWakalaLocationInput(formatLocationText(wk.location, ''));
+                                setWakalaPhoneInput(wk.phone || '');
+                                setWakalaStationIdInput(wk.stationId || '');
                                 setWakalaCommissionInput(String(wk.commissionRate ?? 1.2));
                                 setWakalaReasonInput('');
+                                setConfirmDemoteWakala(false);
                               }}
                               className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
                             >
-                              Simamia Float
+                              Simamia Kituo
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={busyKey === `wk-st-${wk.uid}`}
-                              onClick={() =>
-                                handleWakalaAction(
-                                  { uid: wk.uid, action: isSuspended ? 'approve' : 'suspend' },
-                                  `wk-st-${wk.uid}`
-                                )
-                              }
-                              className={`h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                                isSuspended ? 'text-emerald-600' : 'text-red-600'
-                              }`}
-                            >
-                              {isSuspended ? 'Idhinisha' : 'Simamisha'}
-                            </Button>
+                            {needsApproval && (
+                              <Button
+                                size="sm"
+                                disabled={busyKey === `wk-app-${wk.uid}`}
+                                onClick={() =>
+                                  handleWakalaAction({ uid: wk.uid, action: 'approve' }, `wk-app-${wk.uid}`)
+                                }
+                                className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                Idhinisha
+                              </Button>
+                            )}
+                            {!isSuspended && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={busyKey === `wk-st-${wk.uid}`}
+                                onClick={() =>
+                                  handleWakalaAction({ uid: wk.uid, action: 'suspend' }, `wk-st-${wk.uid}`)
+                                }
+                                className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer text-red-600"
+                              >
+                                Simamisha
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1340,23 +1542,57 @@ export function PapoPayAdminCenter({
       {subTab === 'merchants' && (
         <div className="space-y-4">
           <div className="border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 rounded-2xl overflow-hidden">
-            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
-                  Vituo vya Merchant POS, Ripoti ya Siku/Wiki &amp; Ada
-                </h4>
-                <p className="text-xs text-neutral-500 mt-0.5">
-                  Idhinisha au simamisha Merchant POS, panga kiwango cha ada (%), na kagua mauzo ya kila duka.
-                </p>
+            <div className="p-5 border-b border-neutral-200 dark:border-neutral-800 flex flex-col gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                    Vituo vya Merchant POS, Ripoti ya Siku/Wiki &amp; Ada
+                  </h4>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    Sajili Merchant POS mpya, idhinisha au simamisha kituo, hariri ada (%) au rekebisha salio la mauzo.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Input
+                      value={merchantSearch}
+                      onChange={(e) => setMerchantSearch(e.target.value)}
+                      placeholder="Tafuta Duka, POS ID au simu..."
+                      className="pl-9 h-9 rounded-xl text-xs"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setIsProvisionMerchantOpen(true)}
+                    className="h-9 px-3.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-semibold gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Sajili / Pandisha POS</span>
+                  </Button>
+                </div>
               </div>
-              <div className="relative w-full sm:w-72">
-                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <Input
-                  value={merchantSearch}
-                  onChange={(e) => setMerchantSearch(e.target.value)}
-                  placeholder="Tafuta Duka, POS ID au simu..."
-                  className="pl-9 h-9 rounded-xl text-xs"
-                />
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all' as const, label: 'Zote' },
+                  { id: 'pending' as const, label: 'Zinasubiri Idhini' },
+                  { id: 'active' as const, label: 'Active' },
+                  { id: 'suspended' as const, label: 'Zilizosimamishwa' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setMerchantStatusFilter(f.id)}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      merchantStatusFilter === f.id
+                        ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
+                        : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -1376,6 +1612,8 @@ export function PapoPayAdminCenter({
                 <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
                   {filteredMerchants.map((mc) => {
                     const isSuspended = mc.status === 'blocked' || mc.approvalStatus === 'suspended';
+                    const isPending = !isSuspended && mc.approvalStatus === 'pending';
+                    const needsApproval = isSuspended || isPending;
                     return (
                       <tr key={mc.uid} className="hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30">
                         <td className="py-3 px-4">
@@ -1386,7 +1624,7 @@ export function PapoPayAdminCenter({
                         </td>
                         <td className="py-3 px-4 text-neutral-600 dark:text-neutral-300">
                           <div>{formatLocationText(mc.location, '-')}</div>
-                          <div className="text-[11px] font-mono text-neutral-400">{mc.phone || '-'}</div>
+                          <div className="text-[11px] font-mono text-neutral-400">{mc.phone || mc.email || '-'}</div>
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums">
                           <div className="text-neutral-900 dark:text-white font-semibold">
@@ -1407,45 +1645,68 @@ export function PapoPayAdminCenter({
                             className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
                               isSuspended
                                 ? 'bg-red-100 text-red-700'
-                                : mc.approvalStatus === 'pending'
+                                : isPending
                                 ? 'bg-amber-100 text-amber-800'
                                 : 'bg-emerald-100 text-emerald-700'
                             }`}
                           >
-                            {isSuspended ? 'Imesimamishwa' : mc.approvalStatus === 'pending' ? 'Inasubiri' : 'Active'}
+                            {isSuspended ? 'Imesimamishwa' : isPending ? 'Inasubiri' : 'Active'}
                           </span>
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                             <Button
                               size="sm"
                               variant="outline"
                               onClick={() => {
                                 setSelectedMerchant(mc);
+                                setMerchantModalAction('update_merchant_rates');
                                 setMerchantFeeInput(String(mc.feeRate ?? 0));
                                 setMerchantBusinessInput(mc.businessName || '');
                                 setMerchantLocationInput(formatLocationText(mc.location, ''));
+                                setMerchantPhoneInput(mc.phone || '');
+                                setMerchantStationIdInput(mc.stationId || '');
+                                setMerchantSettlementAccInput(mc.settlementAccount || '');
+                                setMerchantCategoryInput(mc.merchantCategory || 'duka');
+                                setMerchantAmountInput('');
+                                setMerchantReasonInput('');
+                                setConfirmDemoteMerchant(false);
                               }}
                               className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer"
                             >
-                              Hariri Ada
+                              Simamia POS
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={busyKey === `mc-st-${mc.uid}`}
-                              onClick={() =>
-                                handleTerminalAction(
-                                  { uid: mc.uid, action: isSuspended ? 'approve_merchant' : 'suspend_merchant' },
-                                  `mc-st-${mc.uid}`
-                                )
-                              }
-                              className={`h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                                isSuspended ? 'text-emerald-600' : 'text-red-600'
-                              }`}
-                            >
-                              {isSuspended ? 'Idhinisha' : 'Simamisha'}
-                            </Button>
+                            {needsApproval && (
+                              <Button
+                                size="sm"
+                                disabled={busyKey === `mc-app-${mc.uid}`}
+                                onClick={() =>
+                                  handleTerminalAction(
+                                    { uid: mc.uid, action: 'approve_merchant' },
+                                    `mc-app-${mc.uid}`
+                                  )
+                                }
+                                className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                Idhinisha
+                              </Button>
+                            )}
+                            {!isSuspended && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={busyKey === `mc-st-${mc.uid}`}
+                                onClick={() =>
+                                  handleTerminalAction(
+                                    { uid: mc.uid, action: 'suspend_merchant' },
+                                    `mc-st-${mc.uid}`
+                                  )
+                                }
+                                className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer text-red-600"
+                              >
+                                Simamisha
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1983,9 +2244,26 @@ export function PapoPayAdminCenter({
               </p>
             </div>
 
+            <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-bold text-neutral-900 dark:text-white">
+                  Hali ya ClickPesa Gateway:{' '}
+                  <span className={summary?.clickpesaConfigured ? 'text-emerald-600' : 'text-amber-600'}>
+                    {summary?.clickpesaConfigured ? 'IMEUNGANISHWA (Live)' : 'INASUBIRI FUNGUO (CLICKPESA_CLIENT_ID & CLICKPESA_API_KEY)'}
+                  </span>
+                </span>
+                <p className="text-neutral-500 mt-0.5">
+                  Modi ya Zero-Loss huweka faida ya Papo Hapo juu ya gharama halisi ya ClickPesa kwa kila kiwango.
+                </p>
+              </div>
+              <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                Faida Zilizokusanywa: TZS {Number(summary?.totalPlatformProfit || 0).toLocaleString()}
+              </span>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
-                <Label className="text-xs text-neutral-500">Transfer Fee (%)</Label>
+                <Label className="text-xs text-neutral-500">P2P Transfer Fee (%)</Label>
                 <Input
                   type="number"
                   step="0.1"
@@ -1995,16 +2273,70 @@ export function PapoPayAdminCenter({
                 />
               </div>
               <div>
-                <Label className="text-xs text-neutral-500">Transfer Flat Fee (TZS)</Label>
+                <Label className="text-xs text-neutral-500">P2P Min Fee (TZS)</Label>
                 <Input
                   type="number"
-                  value={configDraft.transferFeeFlat}
-                  onChange={(e) => setConfigDraft({ ...configDraft, transferFeeFlat: Number(e.target.value) })}
+                  value={configDraft.transferFeeMin}
+                  onChange={(e) => setConfigDraft({ ...configDraft, transferFeeMin: Number(e.target.value) })}
                   className="mt-1 h-9 rounded-xl font-mono"
                 />
               </div>
               <div>
-                <Label className="text-xs text-neutral-500">Withdrawal Fee (%)</Label>
+                <Label className="text-xs text-neutral-500">Mtindo wa Ada ya Kutoa Simu</Label>
+                <select
+                  value={configDraft.withdrawalFeeMode || 'clickpesa_markup'}
+                  onChange={(e) =>
+                    setConfigDraft({
+                      ...configDraft,
+                      withdrawalFeeMode: e.target.value === 'percent' ? 'percent' : 'clickpesa_markup',
+                    })
+                  }
+                  className="mt-1 h-9 w-full rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-3 text-xs font-medium"
+                >
+                  <option value="clickpesa_markup">Zero-Loss (Gharama ClickPesa + Faida Yetu)</option>
+                  <option value="percent">Asilimia (% + Floor Kinga ya Hasara)</option>
+                </select>
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">B2C Payout Provider</Label>
+                <select
+                  value={configDraft.b2cProvider}
+                  onChange={(e) =>
+                    setConfigDraft({
+                      ...configDraft,
+                      b2cProvider: e.target.value as any,
+                    })
+                  }
+                  className="mt-1 h-9 w-full rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-3 text-xs font-medium"
+                >
+                  <option value="clickpesa_api">ClickPesa Automated B2C API</option>
+                  <option value="manual_settlement">Admin Settlement Queue (Manual Escrow)</option>
+                  <option value="dalipay_api">DaliPay Automated B2C API</option>
+                  <option value="custom_b2c">External B2C Webhook Adapter</option>
+                </select>
+              </div>
+
+              <div>
+                <Label className="text-xs text-neutral-500">Faida Yetu Kutoa Simu (%)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={configDraft.withdrawalMarkupPercent ?? 0.8}
+                  onChange={(e) => setConfigDraft({ ...configDraft, withdrawalMarkupPercent: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Faida ya Chini Kutoa Simu (TZS)</Label>
+                <Input
+                  type="number"
+                  value={configDraft.withdrawalMarkupMin ?? 250}
+                  onChange={(e) => setConfigDraft({ ...configDraft, withdrawalMarkupMin: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Fallback Withdrawal Fee (%)</Label>
                 <Input
                   type="number"
                   step="0.1"
@@ -2014,7 +2346,7 @@ export function PapoPayAdminCenter({
                 />
               </div>
               <div>
-                <Label className="text-xs text-neutral-500">Withdrawal Min Fee (TZS)</Label>
+                <Label className="text-xs text-neutral-500">Fallback Withdrawal Min (TZS)</Label>
                 <Input
                   type="number"
                   value={configDraft.withdrawalFeeMin}
@@ -2022,6 +2354,87 @@ export function PapoPayAdminCenter({
                   className="mt-1 h-9 rounded-xl font-mono"
                 />
               </div>
+
+              <div>
+                <Label className="text-xs text-neutral-500">Wakala Kuweka Pesa Fee (%)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={configDraft.wakalaDepositFeePercent ?? 0.5}
+                  onChange={(e) => setConfigDraft({ ...configDraft, wakalaDepositFeePercent: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Wakala Kuweka Min (TZS)</Label>
+                <Input
+                  type="number"
+                  value={configDraft.wakalaDepositFeeMin ?? 100}
+                  onChange={(e) => setConfigDraft({ ...configDraft, wakalaDepositFeeMin: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Kamisheni Wakala Kuweka (%)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={configDraft.wakalaDepositCommissionPercent ?? 0.3}
+                  onChange={(e) => setConfigDraft({ ...configDraft, wakalaDepositCommissionPercent: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Merchant POS Default Fee (%)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={configDraft.defaultMerchantFeePercent ?? 1.0}
+                  onChange={(e) => setConfigDraft({ ...configDraft, defaultMerchantFeePercent: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+
+              <div>
+                <Label className="text-xs text-neutral-500">Wakala Kutoa Cash Fee (%)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={configDraft.wakalaWithdrawFeePercent ?? 1.8}
+                  onChange={(e) => setConfigDraft({ ...configDraft, wakalaWithdrawFeePercent: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Wakala Kutoa Cash Min (TZS)</Label>
+                <Input
+                  type="number"
+                  value={configDraft.wakalaWithdrawFeeMin ?? 300}
+                  onChange={(e) => setConfigDraft({ ...configDraft, wakalaWithdrawFeeMin: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Kamisheni Wakala Kutoa (%)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={configDraft.wakalaWithdrawCommissionPercent ?? 1.2}
+                  onChange={(e) => setConfigDraft({ ...configDraft, wakalaWithdrawCommissionPercent: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Customer Deposit Fee (%)</Label>
+                <Input
+                  type="number"
+                  step="0.1"
+                  value={configDraft.depositFeePercent ?? 0}
+                  onChange={(e) => setConfigDraft({ ...configDraft, depositFeePercent: Number(e.target.value) })}
+                  className="mt-1 h-9 rounded-xl font-mono"
+                />
+              </div>
+
               <div>
                 <Label className="text-xs text-neutral-500">Kiwango cha Chini Kutoa (TZS)</Label>
                 <Input
@@ -2052,23 +2465,6 @@ export function PapoPayAdminCenter({
                 />
               </div>
               <div>
-                <Label className="text-xs text-neutral-500">B2C Payout Provider</Label>
-                <select
-                  value={configDraft.b2cProvider}
-                  onChange={(e) =>
-                    setConfigDraft({
-                      ...configDraft,
-                      b2cProvider: e.target.value as any,
-                    })
-                  }
-                  className="mt-1 h-9 w-full rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-3 text-xs font-medium"
-                >
-                  <option value="manual_settlement">Admin Settlement Queue (Manual Escrow)</option>
-                  <option value="dalipay_api">DaliPay Automated B2C API</option>
-                  <option value="custom_b2c">External B2C Webhook Adapter</option>
-                </select>
-              </div>
-              <div>
                 <Label className="text-xs text-neutral-500">Lipa Namba Rasmi</Label>
                 <Input
                   value={configDraft.lipaNambaNumber}
@@ -2083,6 +2479,52 @@ export function PapoPayAdminCenter({
                   onChange={(e) => setConfigDraft({ ...configDraft, lipaNambaName: e.target.value })}
                   className="mt-1 h-9 rounded-xl"
                 />
+              </div>
+            </div>
+
+            {/* Live Zero-Loss Profit Simulator */}
+            <div className="p-4 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                  Muhtasari wa Faida ya Papo Hapo (Zero-Loss Simulator)
+                </p>
+                <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                  Kila muamala una faida safi bila hasara kwa ClickPesa au Wakala
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {[10000, 50000, 100000].map((sampleAmt) => {
+                  const cpCost = computeClickPesaPayoutCost(sampleAmt);
+                  const mobBreak = computeMobileWithdrawalBreakdown(sampleAmt, configDraft);
+                  const wklIn = computeWakalaCashInBreakdown(sampleAmt, configDraft);
+                  const wklOut = computeWakalaCashOutBreakdown(sampleAmt, configDraft);
+                  return (
+                    <div
+                      key={sampleAmt}
+                      className="p-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-[11px] space-y-1.5 font-mono"
+                    >
+                      <div className="font-bold text-neutral-900 dark:text-white text-xs">
+                        Mfano: TZS {sampleAmt.toLocaleString()}
+                      </div>
+                      <div className="flex justify-between text-neutral-500">
+                        <span>Simu (ClickPesa {cpCost.toLocaleString()}):</span>
+                        <span className="text-neutral-800 dark:text-neutral-200">Ada {mobBreak.totalFee.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between text-emerald-600 font-semibold">
+                        <span>Faida Simu:</span>
+                        <span>+TZS {mobBreak.platformProfit.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between text-neutral-500 pt-1 border-t border-neutral-100 dark:border-neutral-800">
+                        <span>Wakala Weka (Ada {wklIn.customerFee.toLocaleString()}):</span>
+                        <span className="text-emerald-600">+TZS {wklIn.platformProfit.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between text-neutral-500">
+                        <span>Wakala Toa (Ada {wklOut.customerFee.toLocaleString()}):</span>
+                        <span className="text-emerald-600">+TZS {wklOut.platformProfit.toLocaleString()}</span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -2363,7 +2805,7 @@ export function PapoPayAdminCenter({
               <Button
                 disabled={busyKey === 'create-wallet'}
                 onClick={handleCreateWallet}
-                className="h-9 px-5 rounded-xl bg-neutral-900 text-white text-xs font-semibold cursor-pointer"
+                className="h-9 px-5 rounded-xl bg-neutral-900 dark:bg-white dark:text-neutral-900 text-white text-xs font-semibold cursor-pointer"
               >
                 Fungua Pochi
               </Button>
@@ -2373,50 +2815,215 @@ export function PapoPayAdminCenter({
       )}
 
       {/* ============================================================ */}
-      {/* MODAL: MANAGE MERCHANT POS FEE & DETAILS                     */}
+      {/* MODAL: MANAGE MERCHANT POS FEE, BALANCE & SECURITY           */}
       {/* ============================================================ */}
       {selectedMerchant && (
         <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-lg rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between">
               <div>
-                <h4 className="text-base font-bold">Hariri Merchant POS: {selectedMerchant.businessName}</h4>
+                <h4 className="text-base font-bold">Simamia Merchant POS: {selectedMerchant.businessName}</h4>
                 <p className="text-xs font-mono text-neutral-500 mt-0.5">
-                  Salio la Mauzo: TZS {Number(selectedMerchant.unsettledSalesBalance || 0).toLocaleString()}
+                  {selectedMerchant.stationId} · Salio la Mauzo: TZS {Number(selectedMerchant.unsettledSalesBalance || 0).toLocaleString()}
                 </p>
               </div>
               <button type="button" onClick={() => setSelectedMerchant(null)} className="p-1 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-3">
-              <div>
-                <Label className="text-xs text-neutral-500">Jina la Duka / Merchant</Label>
-                <Input
-                  value={merchantBusinessInput}
-                  onChange={(e) => setMerchantBusinessInput(e.target.value)}
-                  className="mt-1 h-9 rounded-xl"
-                />
-              </div>
-              <div>
-                <Label className="text-xs text-neutral-500">Eneo</Label>
-                <Input
-                  value={merchantLocationInput}
-                  onChange={(e) => setMerchantLocationInput(e.target.value)}
-                  className="mt-1 h-9 rounded-xl"
-                />
-              </div>
-              <div>
-                <Label className="text-xs text-neutral-500">Ada ya POS (%) kwa Muamala</Label>
-                <Input
-                  type="number"
-                  step="0.1"
-                  value={merchantFeeInput}
-                  onChange={(e) => setMerchantFeeInput(e.target.value)}
-                  className="mt-1 h-9 rounded-xl font-mono"
-                />
-              </div>
+
+            {/* Quick Security Actions */}
+            <div className="flex flex-wrap gap-1.5 pb-2 border-b border-neutral-100 dark:border-neutral-800">
+              {(selectedMerchant.status === 'blocked' || selectedMerchant.approvalStatus !== 'approved') ? (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    handleTerminalAction(
+                      { uid: selectedMerchant.uid, action: 'approve_merchant' },
+                      `mc-mod-app-${selectedMerchant.uid}`
+                    ).then((ok) => ok && setSelectedMerchant(null))
+                  }
+                  className="h-8 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white gap-1 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Idhinisha POS</span>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    handleTerminalAction(
+                      { uid: selectedMerchant.uid, action: 'suspend_merchant' },
+                      `mc-mod-susp-${selectedMerchant.uid}`
+                    ).then((ok) => ok && setSelectedMerchant(null))
+                  }
+                  className="h-8 text-xs rounded-lg text-red-600 gap-1 cursor-pointer"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>Simamisha</span>
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  handleTerminalAction(
+                    { uid: selectedMerchant.uid, action: 'unblock_merchant_terminal' },
+                    `mc-mod-unblk-${selectedMerchant.uid}`
+                  ).then((ok) => ok && setSelectedMerchant(null))
+                }
+                className="h-8 text-xs rounded-lg gap-1 cursor-pointer"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                <span>Fungua Terminal</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  handleTerminalAction(
+                    { uid: selectedMerchant.uid, action: 'reset_merchant_pin' },
+                    `mc-mod-pin-${selectedMerchant.uid}`
+                  ).then((ok) => ok && setSelectedMerchant(null))
+                }
+                className="h-8 text-xs rounded-lg gap-1 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Reset PIN</span>
+              </Button>
+              {!confirmDemoteMerchant ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setConfirmDemoteMerchant(true)}
+                  className="h-8 text-xs rounded-lg text-red-600 gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Ondoa POS</span>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    handleTerminalAction(
+                      { uid: selectedMerchant.uid, action: 'demote_merchant' },
+                      `mc-mod-dem-${selectedMerchant.uid}`
+                    ).then((ok) => ok && setSelectedMerchant(null))
+                  }
+                  className="h-8 text-xs rounded-lg bg-red-600 hover:bg-red-700 text-white gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Thibitisha Kuondoa</span>
+                </Button>
+              )}
             </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { id: 'update_merchant_rates' as const, label: 'Hariri POS & Ada' },
+                { id: 'credit_merchant' as const, label: '+ Ongeza Salio' },
+                { id: 'debit_merchant' as const, label: '- Kata Salio' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setMerchantModalAction(m.id)}
+                  className={`py-2 px-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                    merchantModalAction === m.id
+                      ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
+                      : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {merchantModalAction === 'update_merchant_rates' ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-neutral-500">Jina la Duka / Merchant</Label>
+                    <Input
+                      value={merchantBusinessInput}
+                      onChange={(e) => setMerchantBusinessInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-neutral-500">POS Terminal ID</Label>
+                    <Input
+                      value={merchantStationIdInput}
+                      onChange={(e) => setMerchantStationIdInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl font-mono text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-neutral-500">Eneo</Label>
+                    <Input
+                      value={merchantLocationInput}
+                      onChange={(e) => setMerchantLocationInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-neutral-500">Namba ya Simu</Label>
+                    <Input
+                      value={merchantPhoneInput}
+                      onChange={(e) => setMerchantPhoneInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-neutral-500">Akaunti ya Settlement</Label>
+                    <Input
+                      value={merchantSettlementAccInput}
+                      onChange={(e) => setMerchantSettlementAccInput(e.target.value)}
+                      placeholder="M-Pesa / CRDB"
+                      className="mt-1 h-9 rounded-xl text-xs"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-neutral-500">Ada ya POS (%) kwa Muamala</Label>
+                    <Input
+                      type="number"
+                      step="0.1"
+                      value={merchantFeeInput}
+                      onChange={(e) => setMerchantFeeInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <Label className="text-xs text-neutral-500">Kiasi (TZS)</Label>
+                  <Input
+                    type="number"
+                    value={merchantAmountInput}
+                    onChange={(e) => setMerchantAmountInput(e.target.value)}
+                    placeholder="Mfano: 50000"
+                    className="mt-1 h-9 rounded-xl font-mono"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs text-neutral-500">Sababu / Maelezo</Label>
+                  <Input
+                    value={merchantReasonInput}
+                    onChange={(e) => setMerchantReasonInput(e.target.value)}
+                    placeholder="Mfano: Marekebisho ya mauzo ya POS"
+                    className="mt-1 h-9 rounded-xl text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setSelectedMerchant(null)} className="h-9 rounded-xl text-xs">
                 Ghairi
@@ -2424,9 +3031,9 @@ export function PapoPayAdminCenter({
               <Button
                 disabled={busyKey === `merchant-${selectedMerchant.uid}`}
                 onClick={handleSubmitMerchantModal}
-                className="h-9 px-5 rounded-xl bg-neutral-900 text-white text-xs font-semibold cursor-pointer"
+                className="h-9 px-5 rounded-xl bg-neutral-900 dark:bg-white dark:text-neutral-900 text-white text-xs font-semibold cursor-pointer"
               >
-                Hifadhi Mipangilio
+                {merchantModalAction === 'update_merchant_rates' ? 'Hifadhi Mipangilio' : 'Tekeleza Sasa'}
               </Button>
             </div>
           </div>
@@ -2434,16 +3041,16 @@ export function PapoPayAdminCenter({
       )}
 
       {/* ============================================================ */}
-      {/* MODAL: MANAGE WAKALA & FLOAT                                 */}
+      {/* MODAL: MANAGE WAKALA, FLOAT & SECURITY                       */}
       {/* ============================================================ */}
       {selectedWakala && (
         <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-lg rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between">
               <div>
                 <h4 className="text-base font-bold">Simamia Wakala: {selectedWakala.businessName}</h4>
                 <p className="text-xs font-mono text-neutral-500 mt-0.5">
-                  Float Sasa: TZS {Number(selectedWakala.wakalaFloatBalance || 0).toLocaleString()}
+                  {selectedWakala.stationId} · Float Sasa: TZS {Number(selectedWakala.wakalaFloatBalance || 0).toLocaleString()}
                 </p>
               </div>
               <button type="button" onClick={() => setSelectedWakala(null)} className="p-1 cursor-pointer">
@@ -2451,11 +3058,98 @@ export function PapoPayAdminCenter({
               </button>
             </div>
 
+            {/* Quick Security Actions */}
+            <div className="flex flex-wrap gap-1.5 pb-2 border-b border-neutral-100 dark:border-neutral-800">
+              {(selectedWakala.status === 'blocked' || selectedWakala.approvalStatus !== 'approved') ? (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    handleWakalaAction(
+                      { uid: selectedWakala.uid, action: 'approve' },
+                      `wk-mod-app-${selectedWakala.uid}`
+                    ).then((ok) => ok && setSelectedWakala(null))
+                  }
+                  className="h-8 text-xs rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white gap-1 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Idhinisha Wakala</span>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    handleWakalaAction(
+                      { uid: selectedWakala.uid, action: 'suspend' },
+                      `wk-mod-susp-${selectedWakala.uid}`
+                    ).then((ok) => ok && setSelectedWakala(null))
+                  }
+                  className="h-8 text-xs rounded-lg text-red-600 gap-1 cursor-pointer"
+                >
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>Simamisha</span>
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  handleWakalaAction(
+                    { uid: selectedWakala.uid, action: 'unblock_terminal' },
+                    `wk-mod-unblk-${selectedWakala.uid}`
+                  ).then((ok) => ok && setSelectedWakala(null))
+                }
+                className="h-8 text-xs rounded-lg gap-1 cursor-pointer"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                <span>Fungua Kituo</span>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  handleWakalaAction(
+                    { uid: selectedWakala.uid, action: 'reset_pin' },
+                    `wk-mod-pin-${selectedWakala.uid}`
+                  ).then((ok) => ok && setSelectedWakala(null))
+                }
+                className="h-8 text-xs rounded-lg gap-1 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Reset PIN</span>
+              </Button>
+              {!confirmDemoteWakala ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setConfirmDemoteWakala(true)}
+                  className="h-8 text-xs rounded-lg text-red-600 gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Ondoa Wakala</span>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    handleWakalaAction(
+                      { uid: selectedWakala.uid, action: 'demote' },
+                      `wk-mod-dem-${selectedWakala.uid}`
+                    ).then((ok) => ok && setSelectedWakala(null))
+                  }
+                  className="h-8 text-xs rounded-lg bg-red-600 hover:bg-red-700 text-white gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Thibitisha Kuondoa</span>
+                </Button>
+              )}
+            </div>
+
             <div className="grid grid-cols-3 gap-1.5">
               {[
                 { id: 'topup_float' as const, label: '+ Ongeza Float' },
                 { id: 'deduct_float' as const, label: '- Kata Float' },
-                { id: 'update_details' as const, label: 'Hariri Maelezo' },
+                { id: 'update_details' as const, label: 'Hariri Kituo' },
               ].map((m) => (
                 <button
                   key={m.id}
@@ -2496,21 +3190,41 @@ export function PapoPayAdminCenter({
               </div>
             ) : (
               <div className="space-y-3">
-                <div>
-                  <Label className="text-xs text-neutral-500">Jina la Kiosk / Biashara</Label>
-                  <Input
-                    value={wakalaBusinessInput}
-                    onChange={(e) => setWakalaBusinessInput(e.target.value)}
-                    className="mt-1 h-9 rounded-xl"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-neutral-500">Jina la Kiosk / Biashara</Label>
+                    <Input
+                      value={wakalaBusinessInput}
+                      onChange={(e) => setWakalaBusinessInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-neutral-500">Wakala Station ID</Label>
+                    <Input
+                      value={wakalaStationIdInput}
+                      onChange={(e) => setWakalaStationIdInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl font-mono text-xs"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <Label className="text-xs text-neutral-500">Eneo</Label>
-                  <Input
-                    value={wakalaLocationInput}
-                    onChange={(e) => setWakalaLocationInput(e.target.value)}
-                    className="mt-1 h-9 rounded-xl"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-neutral-500">Eneo</Label>
+                    <Input
+                      value={wakalaLocationInput}
+                      onChange={(e) => setWakalaLocationInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-neutral-500">Namba ya Simu</Label>
+                    <Input
+                      value={wakalaPhoneInput}
+                      onChange={(e) => setWakalaPhoneInput(e.target.value)}
+                      className="mt-1 h-9 rounded-xl font-mono"
+                    />
+                  </div>
                 </div>
                 <div>
                   <Label className="text-xs text-neutral-500">Kamisheni (%)</Label>
@@ -2532,9 +3246,216 @@ export function PapoPayAdminCenter({
               <Button
                 disabled={busyKey === `wakala-${selectedWakala.uid}`}
                 onClick={handleSubmitWakalaModal}
-                className="h-9 px-5 rounded-xl bg-neutral-900 text-white text-xs font-semibold cursor-pointer"
+                className="h-9 px-5 rounded-xl bg-neutral-900 dark:bg-white dark:text-neutral-900 text-white text-xs font-semibold cursor-pointer"
               >
                 Hifadhi
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL: PROVISION / PROMOTE WAKALA                            */}
+      {/* ============================================================ */}
+      {isProvisionWakalaOpen && (
+        <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h4 className="text-base font-bold">Sajili / Pandisha Wakala Mpya</h4>
+              <button type="button" onClick={() => setIsProvisionWakalaOpen(false)} className="p-1 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-neutral-500">
+              Weka namba ya simu au barua pepe ya mtumiaji (aliyesajiliwa au mpya) kumpa hadhi ya Wakala wa PapoPay papo hapo.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <Label className="text-xs text-neutral-500">Simu au Barua Pepe</Label>
+                <Input
+                  value={provWakalaIdentifier}
+                  onChange={(e) => setProvWakalaIdentifier(e.target.value)}
+                  placeholder="0712345678 au wakala@papo.tz"
+                  className="mt-1 h-9 rounded-xl font-mono text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Jina la Kituo / Wakala</Label>
+                <Input
+                  value={provWakalaName}
+                  onChange={(e) => setProvWakalaName(e.target.value)}
+                  placeholder="Mf. Kariakoo Express Wakala"
+                  className="mt-1 h-9 rounded-xl"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs text-neutral-500">Eneo</Label>
+                  <Input
+                    value={provWakalaLocation}
+                    onChange={(e) => setProvWakalaLocation(e.target.value)}
+                    placeholder="Dar es Salaam"
+                    className="mt-1 h-9 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs text-neutral-500">Station ID (Hiari)</Label>
+                  <Input
+                    value={provWakalaStationId}
+                    onChange={(e) => setProvWakalaStationId(e.target.value)}
+                    placeholder="Otomatiki"
+                    className="mt-1 h-9 rounded-xl font-mono text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs text-neutral-500">Kamisheni (%)</Label>
+                  <Input
+                    type="number"
+                    step="0.1"
+                    value={provWakalaCommission}
+                    onChange={(e) => setProvWakalaCommission(e.target.value)}
+                    className="mt-1 h-9 rounded-xl font-mono"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs text-neutral-500">Float ya Kuanzia (TZS)</Label>
+                  <Input
+                    type="number"
+                    value={provWakalaFloat}
+                    onChange={(e) => setProvWakalaFloat(e.target.value)}
+                    className="mt-1 h-9 rounded-xl font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setIsProvisionWakalaOpen(false)} className="h-9 rounded-xl text-xs">
+                Ghairi
+              </Button>
+              <Button
+                disabled={busyKey === 'provision-wakala'}
+                onClick={handleProvisionWakala}
+                className="h-9 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Sajili &amp; Idhinisha
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL: PROVISION / PROMOTE MERCHANT POS                      */}
+      {/* ============================================================ */}
+      {isProvisionMerchantOpen && (
+        <div className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h4 className="text-base font-bold">Sajili / Pandisha Merchant POS</h4>
+              <button type="button" onClick={() => setIsProvisionMerchantOpen(false)} className="p-1 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-neutral-500">
+              Weka namba ya simu au barua pepe ya mmiliki ili kumfungulia Terminal ya Merchant POS na kumuidhinisha mara moja.
+            </p>
+            <div className="space-y-3">
+              <div>
+                <Label className="text-xs text-neutral-500">Simu au Barua Pepe</Label>
+                <Input
+                  value={provMerchantIdentifier}
+                  onChange={(e) => setProvMerchantIdentifier(e.target.value)}
+                  placeholder="0713000222 au pos@duka.co.tz"
+                  className="mt-1 h-9 rounded-xl font-mono text-xs"
+                />
+              </div>
+              <div>
+                <Label className="text-xs text-neutral-500">Jina la Duka / Biashara</Label>
+                <Input
+                  value={provMerchantName}
+                  onChange={(e) => setProvMerchantName(e.target.value)}
+                  placeholder="Mf. Shoppers Mikocheni"
+                  className="mt-1 h-9 rounded-xl"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs text-neutral-500">Aina ya Biashara</Label>
+                  <select
+                    value={provMerchantCategory}
+                    onChange={(e) => setProvMerchantCategory(e.target.value)}
+                    className="mt-1 w-full h-9 px-3 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-transparent text-xs"
+                  >
+                    <option value="duka">Duka &amp; Market</option>
+                    <option value="mgahawa">Mgahawa / Bar</option>
+                    <option value="hotel">Hotel &amp; Lodging</option>
+                  </select>
+                </div>
+                <div>
+                  <Label className="text-xs text-neutral-500">Eneo</Label>
+                  <Input
+                    value={provMerchantLocation}
+                    onChange={(e) => setProvMerchantLocation(e.target.value)}
+                    placeholder="Dar es Salaam"
+                    className="mt-1 h-9 rounded-xl"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs text-neutral-500">POS Terminal ID (Hiari)</Label>
+                  <Input
+                    value={provMerchantStationId}
+                    onChange={(e) => setProvMerchantStationId(e.target.value)}
+                    placeholder="Otomatiki"
+                    className="mt-1 h-9 rounded-xl font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs text-neutral-500">Ada ya POS (%)</Label>
+                  <Input
+                    type="number"
+                    step="0.1"
+                    value={provMerchantFeeRate}
+                    onChange={(e) => setProvMerchantFeeRate(e.target.value)}
+                    className="mt-1 h-9 rounded-xl font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs text-neutral-500">Akaunti ya Settlement (Hiari)</Label>
+                  <Input
+                    value={provMerchantSettlementAcc}
+                    onChange={(e) => setProvMerchantSettlementAcc(e.target.value)}
+                    placeholder="M-Pesa / Benki"
+                    className="mt-1 h-9 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs text-neutral-500">Salio la Kuanzia (TZS)</Label>
+                  <Input
+                    type="number"
+                    value={provMerchantInitialBal}
+                    onChange={(e) => setProvMerchantInitialBal(e.target.value)}
+                    className="mt-1 h-9 rounded-xl font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setIsProvisionMerchantOpen(false)} className="h-9 rounded-xl text-xs">
+                Ghairi
+              </Button>
+              <Button
+                disabled={busyKey === 'provision-merchant'}
+                onClick={handleProvisionMerchant}
+                className="h-9 px-5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Sajili &amp; Idhinisha
               </Button>
             </div>
           </div>

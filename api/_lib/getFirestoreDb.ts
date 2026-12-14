@@ -528,6 +528,46 @@ export async function firestoreRestRunQuery(
   }
 }
 
+export async function firestoreRestListCollection(
+  collectionName: string,
+  idToken?: string,
+  pageSize = 150
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  const token = String(idToken || '').trim();
+  const target = getFirebaseRestTargetConfig();
+  if (!token || !collectionName || !target) return [];
+  const cleanCol = String(collectionName || '').replace(/^\/+|\/+$/g, '');
+  const limit = Math.min(300, Math.max(1, pageSize));
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(target.projectId)}/databases/${encodeURIComponent(target.databaseId)}/documents/${encodeURIComponent(cleanCol)}?pageSize=${limit}`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+    if (!res.ok) return [];
+    const json = (await res.json().catch(() => null)) as any;
+    const docs = Array.isArray(json?.documents) ? json.documents : [];
+    const out: Array<{ id: string; data: Record<string, any> }> = [];
+    for (const docObj of docs) {
+      if (!docObj?.name || !docObj?.fields) continue;
+      const docId = String(docObj.name).split('/').pop() || '';
+      if (!docId) continue;
+      const data: Record<string, any> = {};
+      for (const [k, v] of Object.entries(docObj.fields)) {
+        const dec = decodeFirestoreRestValue(v);
+        if (dec !== undefined) data[k] = dec;
+      }
+      out.push({ id: docId, data });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 function createDbClient(
   store: Map<string, Map<string, any>>,
   activeRealDb: any,

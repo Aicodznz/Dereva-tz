@@ -84,11 +84,39 @@ export default function RegisterMerchantPOS() {
         ? formData.email.trim()
         : `${formData.phone.replace(/\D/g, '') || 'pos'}@merchant.papo.tz`;
 
-      await signUp(emailToUse, formData.pin.padEnd(6, '0'), 'merchant_pos', merchantProfile);
+      const cred = await signUp(emailToUse, formData.pin.padEnd(6, '0'), 'merchant_pos', {
+        ...merchantProfile,
+        merchantStationId: generatedTerminalId,
+      });
+      const registeredUid = cred?.user?.uid || '';
       try {
-        localStorage.setItem('papopay_current_merchant', JSON.stringify(merchantProfile));
+        localStorage.setItem(
+          'papopay_current_merchant',
+          JSON.stringify({
+            ...merchantProfile,
+            ownerUid: registeredUid,
+          })
+        );
         localStorage.setItem('papopay_active_role', 'merchant_pos');
       } catch {}
+
+      if (cred?.user) {
+        try {
+          const idToken = await cred.user.getIdToken();
+          await fetch('/api/merchant/register-sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              ...merchantProfile,
+              email: emailToUse,
+            }),
+          });
+        } catch {}
+      }
+
       toast.success(`Hongera! Terminal ya ${formData.businessName} imesajiliwa kikamilifu.`);
       navigate('/merchant/dashboard', { replace: true });
     } catch (err: any) {

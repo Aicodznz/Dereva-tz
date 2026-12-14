@@ -12,6 +12,11 @@ import {
 } from './userAuth.js';
 import { verifyAndConsumePinAttempt } from './walletEngine.js';
 import { emitInAppNotification } from './portalFinance.js';
+import { getPapoPayTreasurySettings } from './payoutProviders.js';
+import {
+  computeWakalaCashInBreakdown,
+  computeWakalaCashOutBreakdown,
+} from '../../src/lib/papopayFees.js';
 
 export interface WakalaFaceCustomerDTO {
   id: string;
@@ -1836,6 +1841,10 @@ export async function recordWakalaFaceTxServer(
   txId?: string;
   type?: string;
   amount?: number;
+  fee?: number;
+  netCredited?: number;
+  totalCustomerDebit?: number;
+  platformProfit?: number;
   commission?: number;
   merchantFee?: number;
   merchantNetCredited?: number;
@@ -1986,11 +1995,16 @@ export async function recordWakalaFaceTxServer(
   let resolvedNotifyName = String(customerName || 'Mteja wa PapoPay').trim();
   let computedNextBalance = 0;
   let finalCommAmt = Math.max(0, Math.round(Number(commission || 0)));
+  let finalCustomerFee = 0;
+  let finalNetCredited = amt;
+  let finalTotalDebit = amt;
+  let finalPlatformProfit = 0;
   let finalMerchantFee = 0;
   let finalMerchantNetCredited = 0;
   let finalWakalaNewFloat: number | undefined;
   let finalWakalaNewCommission: number | undefined;
   const todayKey = new Date().toISOString().slice(0, 10);
+  const treasurySettings = await getPapoPayTreasurySettings(dbAdmin);
 
   const normalizedCartItems = Array.isArray(cartItems)
     ? cartItems
@@ -2078,11 +2092,97 @@ export async function recordWakalaFaceTxServer(
         }
       }
 
+      // Compute zero-loss terminal commission / fee / PapoPay platform profit
+      let computedComm = 0;
+      let customerFee = 0;
+      let netCredited = amt;
+      let totalCustomerDebit = amt;
+      let platformProfit = 0;
+      let merchantFeeAmt = 0;
+      let merchantNet = amt;
+      let nextWakalaFloat: number | undefined;
+      let nextWakalaComm: number | undefined;
+
+      if (resolvedScope === 'wakala') {
+        if (type === 'deposit') {
+          const cashIn = computeWakalaCashInBreakdown(
+            amt,
+            treasurySettings,
+            terminalData?.wakalaDepositCommissionRate ?? treasurySettings.wakalaDepositCommissionPercent
+          );
+          customerFee = cashIn.customerFee;
+          netCredited = cashIn.netCreditedToCustomer;
+          computedComm = cashIn.wakalaCommission;
+          platformProfit = cashIn.platformProfit;
+
+          if (terminalData && typeof terminalData.wakalaFloatBalance === 'number') {
+            const curFloat = Number(terminalData.wakalaFloatBalance);
+            if (curFloat < cashIn.wakalaFloatDebit) {
+              return {
+                ok: false as const,
+                statusCode: 400,
+                error: `Float ya Wakala haitoshi (Una TZS ${curFloat.toLocaleString()}). Tafadhali ongeza Float kwanza.`,
+              };
+            }
+            nextWakalaFloat = Math.max(0, curFloat - cashIn.wakalaFloatDebit);
+          }
+        } else if (type === 'withdraw') {
+          const cashOut = computeWakalaCashOutBreakdown(
+            amt,
+            treasurySettings,
+            terminalData?.commissionRate
+          );
+          customerFee = cashOut.customerFee;
+          totalCustomerDebit = cashOut.totalCustomerDebit;
+          computedComm = cashOut.wakalaCommission;
+          platformProfit = cashOut.platformProfit;
+
+          if (terminalData && typeof terminalData.wakalaFloatBalance === 'number') {
+            const curFloat = Number(terminalData.wakalaFloatBalance);
+            nextWakalaFloat = curFloat + cashOut.wakalaFloatCredit;
+          }
+        } else {
+          const ratePct = Number(terminalData?.commissionRate ?? treasurySettings.wakalaWithdrawCommissionPercent ?? 1.2);
+          computedComm = Math.max(50, Math.round((amt * ratePct) / 100));
+          totalCustomerDebit = amt;
+          if (terminalData && typeof terminalData.wakalaFloatBalance === 'number') {
+            const curFloat = Number(terminalData.wakalaFloatBalance);
+            if (curFloat < amt) {
+              return {
+                ok: false as const,
+                statusCode: 400,
+                error: `Float ya Wakala haitoshi (Una TZS ${curFloat.toLocaleString()}). Tafadhali ongeza Float kwanza.`,
+              };
+            }
+            nextWakalaFloat = Math.max(0, curFloat - amt);
+          }
+        }
+        const curCommBal = Number(terminalData?.wakalaCommissionBalance ?? terminalData?.commissionEarned ?? 0);
+        nextWakalaComm = curCommBal + computedComm;
+      } else if (resolvedScope === 'merchant') {
+        const rawMerchantRate = terminalData?.merchantFeeRate;
+        const feePct = Math.max(
+          0,
+          Math.min(
+            15,
+            rawMerchantRate !== undefined && rawMerchantRate !== null && Number(rawMerchantRate) > 0
+              ? Number(rawMerchantRate)
+              : Number(treasurySettings.defaultMerchantFeePercent ?? 1.0)
+          )
+        );
+        merchantFeeAmt = Math.round((amt * feePct) / 100);
+        merchantNet = Math.max(0, amt - merchantFeeAmt);
+        computedComm = merchantFeeAmt;
+        platformProfit = merchantFeeAmt;
+        customerFee = 0;
+        totalCustomerDebit = amt;
+      }
+
       // Enforce daily Face/Palm spend limit on debits
-      const dailyLimit = Number(userData.faceDailyLimit || 500000);
+      const dailyLimit = Number(userData.faceDailyLimit || treasurySettings.facePayDefaultDailyLimit || 500000);
       const prevSpentToday =
         userData.bioDailySpentDate === todayKey ? Number(userData.bioDailySpentTzs || 0) : 0;
-      if (isDebit && prevSpentToday + amt > dailyLimit) {
+      if (isDebit && prevSpentToday + totalCustomerDebit > dailyLimit) {
         return {
           ok: false as const,
           statusCode: 403,
@@ -2091,50 +2191,19 @@ export async function recordWakalaFaceTxServer(
       }
 
       const currentBalance = Number(userData.walletBalance || 0);
-      if (isDebit && currentBalance < amt) {
+      if (isDebit && currentBalance < totalCustomerDebit) {
         return {
           ok: false as const,
           statusCode: 402,
           insufficientBalance: true,
           error:
-            'Salio la mteja halitoshi kukamilisha muamala huu. Mteja anaweza kuangalia salio lake kwenye PapoPay App au WhatsApp.',
+            customerFee > 0
+              ? `Salio la mteja halitoshi kukamilisha TZS ${amt.toLocaleString()} + Ada TZS ${customerFee.toLocaleString()} (Jumla TZS ${totalCustomerDebit.toLocaleString()}). Salio lililopo: TZS ${currentBalance.toLocaleString()}.`
+              : 'Salio la mteja halitoshi kukamilisha muamala huu. Mteja anaweza kuangalia salio lake kwenye PapoPay App au WhatsApp.',
         };
       }
 
-      // Compute terminal commission / fee from Admin-configured rate
-      let computedComm = 0;
-      let merchantFeeAmt = 0;
-      let merchantNet = amt;
-      let nextWakalaFloat: number | undefined;
-      let nextWakalaComm: number | undefined;
-
-      if (resolvedScope === 'wakala') {
-        const ratePct = Number(terminalData?.commissionRate ?? 1.2);
-        computedComm = type === 'airtime' || type === 'bill'
-          ? Math.max(50, Math.round((amt * ratePct) / 100))
-          : Math.max(100, Math.round((amt * ratePct) / 100));
-
-        if (terminalData && typeof terminalData.wakalaFloatBalance === 'number') {
-          const curFloat = Number(terminalData.wakalaFloatBalance);
-          if ((type === 'deposit' || type === 'airtime' || type === 'bill') && curFloat < amt) {
-            return {
-              ok: false as const,
-              statusCode: 400,
-              error: `Float ya Wakala haitoshi (Una TZS ${curFloat.toLocaleString()}). Tafadhali ongeza Float kwanza.`,
-            };
-          }
-          nextWakalaFloat = type === 'withdraw' ? curFloat + amt : Math.max(0, curFloat - amt);
-        }
-        const curCommBal = Number(terminalData?.wakalaCommissionBalance ?? terminalData?.commissionEarned ?? 0);
-        nextWakalaComm = curCommBal + computedComm;
-      } else if (resolvedScope === 'merchant') {
-        const feePct = Math.max(0, Math.min(15, Number(terminalData?.merchantFeeRate ?? 0)));
-        merchantFeeAmt = Math.round((amt * feePct) / 100);
-        merchantNet = Math.max(0, amt - merchantFeeAmt);
-        computedComm = merchantFeeAmt;
-      }
-
-      const nextBalance = type === 'deposit' ? currentBalance + amt : currentBalance - amt;
+      const nextBalance = type === 'deposit' ? currentBalance + netCredited : currentBalance - totalCustomerDebit;
       const now = new Date();
       const nowMs = Date.now();
       const walletTxType =
@@ -2159,7 +2228,7 @@ export async function recordWakalaFaceTxServer(
           ...(isDebit
             ? {
                 bioDailySpentDate: todayKey,
-                bioDailySpentTzs: prevSpentToday + amt,
+                bioDailySpentTzs: prevSpentToday + totalCustomerDebit,
               }
             : {}),
           updatedAt: now,
@@ -2222,8 +2291,11 @@ export async function recordWakalaFaceTxServer(
           operation: type,
           typeLabel,
           amount: amt,
+          fee: resolvedScope === 'merchant' ? merchantFeeAmt : customerFee,
+          netCredited: type === 'deposit' ? netCredited : undefined,
+          totalDebit: isDebit ? totalCustomerDebit : undefined,
           commission: computedComm,
-          fee: merchantFeeAmt,
+          platformProfit,
           merchantNetCredited: resolvedScope === 'merchant' ? merchantNet : undefined,
           items: normalizedCartItems.length > 0 ? normalizedCartItems : undefined,
           wakalaId,
@@ -2254,16 +2326,24 @@ export async function recordWakalaFaceTxServer(
           type: walletTxType,
           typeLabel,
           title: typeLabel,
-          subtitle: `${wakalaName} • ${securityMethod}`,
+          subtitle:
+            customerFee > 0
+              ? `${wakalaName} • ${securityMethod} • Ada TZS ${customerFee.toLocaleString()}`
+              : `${wakalaName} • ${securityMethod}`,
           direction,
-          amount: amt,
-          fee: 0,
+          amount: type === 'deposit' ? netCredited : amt,
+          grossAmount: amt,
+          fee: resolvedScope === 'merchant' ? merchantFeeAmt : customerFee,
+          totalAmount: type === 'deposit' ? netCredited : totalCustomerDebit,
+          platformProfit,
           balanceAfter: nextBalance,
           status: 'completed',
           paymentMethod:
             String(securityMethod || '').toLowerCase().includes('palm') ||
             String(securityMethod || '').toLowerCase().includes('kiganja')
               ? 'PapoPay PalmPay'
+              : securityMethod === 'Direct Phone Deposit'
+              ? 'Wakala Direct Deposit'
               : 'PapoPay FacePay',
           createdAt: now,
           createdAtMs: nowMs,
@@ -2271,12 +2351,43 @@ export async function recordWakalaFaceTxServer(
         { merge: true }
       );
 
+      if (platformProfit > 0) {
+        const revSource =
+          resolvedScope === 'merchant'
+            ? 'merchant_pos'
+            : type === 'deposit'
+            ? 'wakala_deposit'
+            : 'wakala_withdraw';
+        tx.set(
+          dbAdmin.collection('platform_revenue').doc(`${txId}-REV`),
+          cleanUndefined({
+            id: `${txId}-REV`,
+            refCode: txId,
+            source: revSource,
+            amount: platformProfit,
+            grossFee: resolvedScope === 'merchant' ? merchantFeeAmt : customerFee,
+            wakalaCommission: resolvedScope === 'wakala' ? computedComm : 0,
+            principalAmount: amt,
+            uid: resolvedDocId,
+            wakalaUid: resolvedWakalaUid,
+            wakalaName,
+            createdAt: now.toISOString(),
+            createdAtMs: nowMs,
+          }),
+          { merge: true }
+        );
+      }
+
       return {
         ok: true as const,
         nextBalance,
         phone: String(userData.phone || userData.phoneNumber || customerPhone || cleanNorm || '').trim(),
         name: String(userData.fullName || userData.displayName || customerName || 'Mteja wa PapoPay').trim(),
         computedComm,
+        customerFee,
+        netCredited,
+        totalCustomerDebit,
+        platformProfit,
         merchantFeeAmt,
         merchantNet,
         nextWakalaFloat,
@@ -2297,6 +2408,10 @@ export async function recordWakalaFaceTxServer(
     resolvedNotifyPhone = txOutcome.phone;
     resolvedNotifyName = txOutcome.name;
     finalCommAmt = txOutcome.computedComm;
+    finalCustomerFee = txOutcome.customerFee;
+    finalNetCredited = txOutcome.netCredited;
+    finalTotalDebit = txOutcome.totalCustomerDebit;
+    finalPlatformProfit = txOutcome.platformProfit;
     finalMerchantFee = txOutcome.merchantFeeAmt;
     finalMerchantNetCredited = resolvedScope === 'merchant' ? txOutcome.merchantNet : 0;
     finalWakalaNewFloat = txOutcome.nextWakalaFloat;
@@ -2309,8 +2424,12 @@ export async function recordWakalaFaceTxServer(
         title: type === 'deposit' ? 'Pesa Imewekwa PapoWallet' : `Malipo ya ${typeLabel}`,
         body:
           type === 'deposit'
-            ? `Umeweka +TZS ${amt.toLocaleString()} kwa ${wakalaName}. Salio: TZS ${computedNextBalance.toLocaleString()}.`
-            : `Umelipa TZS ${amt.toLocaleString()} kwa ${wakalaName} (${securityMethod}). Salio: TZS ${computedNextBalance.toLocaleString()}.`,
+            ? `Umeweka TZS ${amt.toLocaleString()} kwa ${wakalaName}${
+                finalCustomerFee > 0 ? ` (Ada TZS ${finalCustomerFee.toLocaleString()}, Imeingia +TZS ${finalNetCredited.toLocaleString()})` : ''
+              }. Salio: TZS ${computedNextBalance.toLocaleString()}.`
+            : `Umelipa TZS ${amt.toLocaleString()}${
+                finalCustomerFee > 0 ? ` + Ada TZS ${finalCustomerFee.toLocaleString()}` : ''
+              } kwa ${wakalaName} (${securityMethod}). Salio: TZS ${computedNextBalance.toLocaleString()}.`,
         type: resolvedScope === 'merchant' ? 'merchant_pos' : 'wakala',
         importance: 'important',
         actionUrl: `/verify-receipt/${txId}`,
@@ -2346,6 +2465,10 @@ export async function recordWakalaFaceTxServer(
     txId,
     type,
     amount: amt,
+    fee: resolvedScope === 'merchant' ? finalMerchantFee : finalCustomerFee,
+    netCredited: type === 'deposit' ? finalNetCredited : undefined,
+    totalCustomerDebit: isDebit ? finalTotalDebit : undefined,
+    platformProfit: finalPlatformProfit,
     commission: finalCommAmt,
     merchantFee: finalMerchantFee,
     merchantNetCredited: finalMerchantNetCredited,
