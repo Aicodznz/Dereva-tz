@@ -225,6 +225,12 @@ export default function PapoPayHome() {
     walletId?: string;
     displayName?: string | null;
     phone?: string | null;
+    nidaNumber?: string | null;
+    hasFaceEnrolled?: boolean;
+    hasPalmEnrolled?: boolean;
+    hasNidaSet?: boolean;
+    walletActivated?: boolean;
+    activationDepositedTotalTzs?: number;
   } | null>(null);
 
   useEffect(() => {
@@ -287,6 +293,14 @@ export default function PapoPayHome() {
     profile?.username ? `@${String(profile.username).replace(/^@+/, '')}` : null
   );
   const [hasPinSet, setHasPinSet] = useState<boolean>(() => Boolean(profile?.hasPinSet));
+  const [snapshotWalletActivated, setSnapshotWalletActivated] = useState<boolean>(() =>
+    Boolean((profile as any)?.walletActivated)
+  );
+  const [snapshotNidaNumber, setSnapshotNidaNumber] = useState<string>(() =>
+    String((profile as any)?.nidaNumber || '')
+  );
+  const [isEditingTopUpPhone, setIsEditingTopUpPhone] = useState(false);
+  const [securityNidaInput, setSecurityNidaInput] = useState('');
   const [walletSettings, setWalletSettings] = useState<WalletSettingsPayload>({
     transferFeePercent: 0.3,
     transferFeeFlat: 0,
@@ -413,7 +427,17 @@ export default function PapoPayHome() {
           walletId: json.walletId || (digits.length >= 9 ? `PP${digits.slice(-7)}` : ''),
           displayName: json.displayName || null,
           phone: json.phone || (digits.length >= 9 ? `+255${digits.slice(-9)}` : null),
+          nidaNumber: json.nidaNumber || null,
+          hasFaceEnrolled: Boolean(json.hasFaceEnrolled),
+          hasPalmEnrolled: Boolean(json.hasPalmEnrolled),
+          hasNidaSet: Boolean(json.hasNidaSet),
+          walletActivated: Boolean(json.walletActivated),
+          activationDepositedTotalTzs: Number(json.activationDepositedTotalTzs || 0),
         });
+        if (json.hasFaceEnrolled) setIsFaceRegistered(true);
+        if (json.hasPalmEnrolled) setIsPalmRegistered(true);
+        if (json.walletActivated) setSnapshotWalletActivated(true);
+        if (json.nidaNumber) setSnapshotNidaNumber(String(json.nidaNumber));
 
         if (typeof json.reservedBalance === 'number') {
           setReservedBalanceTZS(Number(json.reservedBalance || 0));
@@ -568,6 +592,17 @@ export default function PapoPayHome() {
           setUsernameHandle(`@${String(d.username).replace(/^@+/, '')}`);
         }
         setHasPinSet(Boolean(d.walletPinHash || d.walletPin || d.pin));
+        if (d.hasFaceEnrolled) setIsFaceRegistered(true);
+        if (d.hasPalmEnrolled) setIsPalmRegistered(true);
+        if (d.nidaNumber) setSnapshotNidaNumber(String(d.nidaNumber));
+        if (
+          d.walletActivated === true ||
+          Number(d.activationDepositedTotalTzs || 0) >= 10500 ||
+          bal >= 10500 ||
+          Number(d.reservedBalance || 0) > 0
+        ) {
+          setSnapshotWalletActivated(true);
+        }
         if (typeof d.points === 'number') {
           if (d.points > 0 || !synced || synced.uid !== user.uid || synced.coins === 0) {
             setCoinsBalance(d.points);
@@ -667,6 +702,104 @@ export default function PapoPayHome() {
     }
   }, [user?.uid, waToken, profile?.hasFaceEnrolled, (profile as any)?.hasPalmEnrolled]);
 
+  const ACTIVATION_MIN_TZS = 10500;
+  const isAuthenticatedSession = Boolean(user?.uid || (waToken && linkedWalletInfo?.found));
+  const hasEnrolledBiometric = Boolean(
+    isFaceRegistered ||
+      isPalmRegistered ||
+      profile?.hasFaceEnrolled ||
+      (profile as any)?.hasPalmEnrolled ||
+      linkedWalletInfo?.hasFaceEnrolled ||
+      linkedWalletInfo?.hasPalmEnrolled
+  );
+  const activationDepositedTotal = Math.max(
+    Number(linkedWalletInfo?.activationDepositedTotalTzs || 0),
+    Number((profile as any)?.activationDepositedTotalTzs || 0)
+  );
+  const isWalletActivated = Boolean(
+    linkedWalletInfo?.walletActivated ||
+      snapshotWalletActivated ||
+      (profile as any)?.walletActivated ||
+      activationDepositedTotal >= ACTIVATION_MIN_TZS ||
+      balanceTZS >= ACTIVATION_MIN_TZS ||
+      reservedBalanceTZS > 0
+  );
+  const isWalletStateReady = !user?.uid || Boolean(profile) || Boolean(linkedWalletInfo?.found);
+  const isLockedForOnboarding = isAuthenticatedSession && isWalletStateReady && (!hasEnrolledBiometric || !isWalletActivated);
+  const nearbyWakalas = useMemo(
+    () => verifiedStations.filter((st) => st.role === 'wakala'),
+    [verifiedStations]
+  );
+
+  const prevLockedOnboardingRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!isWalletStateReady || !isAuthenticatedSession) {
+      prevLockedOnboardingRef.current = null;
+      return;
+    }
+    if (prevLockedOnboardingRef.current === true && !isLockedForOnboarding) {
+      toast.success('Hongera! Pochi yako ya PapoPay imewashwa na huduma zote sasa zimefunguliwa!');
+      setIsTopUpModalOpen(false);
+    }
+    prevLockedOnboardingRef.current = isLockedForOnboarding;
+  }, [isWalletStateReady, isAuthenticatedSession, isLockedForOnboarding]);
+
+  useEffect(() => {
+    if (isWalletStateReady && isAuthenticatedSession && !isWalletActivated) {
+      if (Number(topUpAmount || 0) < ACTIVATION_MIN_TZS) {
+        setTopUpAmount(String(ACTIVATION_MIN_TZS));
+      }
+    }
+  }, [isWalletStateReady, isAuthenticatedSession, isWalletActivated]);
+
+  const activatePromptHandledRef = useRef(false);
+  useEffect(() => {
+    const activateParam = searchParams.get('activate') === '1';
+    const registerFaceParam = searchParams.get('registerFace') === '1';
+    const modeParam = (searchParams.get('mode') || '').trim();
+    const facePayParam = searchParams.get('facePay') === '1' || modeParam === 'face';
+
+    if (!activateParam || registerFaceParam || facePayParam) {
+      activatePromptHandledRef.current = false;
+      return;
+    }
+    if (!isAuthenticatedSession || !isWalletStateReady || activatePromptHandledRef.current) {
+      return;
+    }
+
+    activatePromptHandledRef.current = true;
+    setTopUpAmount(String(ACTIVATION_MIN_TZS));
+    setTopUpMethod('clickpesa');
+    if (!hasEnrolledBiometric) {
+      setIsFaceRegisterModalOpen(true);
+    } else if (!isWalletActivated) {
+      setIsTopUpModalOpen(true);
+    }
+  }, [searchParams, isAuthenticatedSession, isWalletStateReady, hasEnrolledBiometric, isWalletActivated]);
+
+  const requireUnlockedWallet = (actionLabel?: string): boolean => {
+    if (!isAuthenticatedSession) return true;
+    if (!hasEnrolledBiometric) {
+      toast.error(
+        `Sajili Uso (Face ID) au Kiganja (Palm Pay) kwanza kabla ya ${actionLabel || 'kutumia huduma hii'}.`
+      );
+      setIsFaceRegisterModalOpen(true);
+      return false;
+    }
+    if (!isWalletActivated) {
+      toast.error(
+        `Pochi imefungwa. Weka kuanzia TZS ${ACTIVATION_MIN_TZS.toLocaleString()}+ kwa USSD Push, Wakala au Lipa Namba ${PAPO_LIPA_NAMBA} kufungua ${actionLabel || 'huduma zote'}.`
+      );
+      setTopUpAmount((prev) =>
+        Number(prev || 0) >= ACTIVATION_MIN_TZS ? prev : String(ACTIVATION_MIN_TZS)
+      );
+      setTopUpMethod('clickpesa');
+      setIsTopUpModalOpen(true);
+      return false;
+    }
+    return true;
+  };
+
   // WhatsApp Assistant & Express /pay Deep-Link Checkout State
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
   const [expressCheckoutOpen, setExpressCheckoutOpen] = useState(false);
@@ -731,6 +864,7 @@ export default function PapoPayHome() {
     const modeParam = (searchParams.get('mode') || '').trim();
     const facePayParam = searchParams.get('facePay') === '1' || modeParam === 'face';
     const registerFaceParam = searchParams.get('registerFace') === '1';
+    const activateParam = searchParams.get('activate') === '1';
     const waPhoneParam = (searchParams.get('whatsappPhone') || searchParams.get('phone') || '').trim();
 
     let cancelled = false;
@@ -842,6 +976,7 @@ export default function PapoPayHome() {
   }, [searchParams]);
 
   const handleCreateEnhancedPaymentLink = async (sendToWhatsApp: boolean) => {
+    if (!requireUnlockedWallet('kuunda link ya malipo')) return;
     const cleanAmt = Math.max(0, Math.round(Number(String(payLinkAmount || '0').replace(/\D/g, '')) || 0));
     if (cleanAmt < 100) {
       toast.error('Weka kiasi kuanzia TZS 100.');
@@ -1062,6 +1197,7 @@ export default function PapoPayHome() {
   };
 
   const handleTriggerFacePayment = (target: { amount: number; recipient: string; service: string; stationCode?: string }) => {
+    if (!requireUnlockedWallet('kulipa kwa Uso (Face Pay)')) return;
     setWhatsappFaceMeta({
       active: false,
       recipientPhone: '',
@@ -1372,9 +1508,21 @@ export default function PapoPayHome() {
   // Top Up Handler via ClickPesa USSD Push, Lipa Namba 5656565 (Admin Confirm), or Mongike USSD Push
   const handleExecuteTopUp = async () => {
     const val = Math.round(Number(topUpAmount));
-    const cleanPhone = topUpPhone.trim();
-    if (!val || val < 500) {
-      toast.error('Tafadhali ingiza kiasi sahihi kuanzia TZS 500.');
+    const cleanPhone = (
+      topUpPhone.trim() ||
+      linkedWalletInfo?.phone ||
+      profile?.phoneNumber ||
+      profile?.phone ||
+      linkedPhone ||
+      ''
+    ).trim();
+    const minAllowed = isAuthenticatedSession && !isWalletActivated ? ACTIVATION_MIN_TZS : 500;
+    if (!val || val < minAllowed) {
+      toast.error(
+        minAllowed >= ACTIVATION_MIN_TZS
+          ? `Kiwango cha chini cha kuwasha pochi mpya ni TZS ${ACTIVATION_MIN_TZS.toLocaleString()}.`
+          : 'Tafadhali ingiza kiasi sahihi kuanzia TZS 500.'
+      );
       return;
     }
     if (cleanPhone.replace(/\D/g, '').length < 9) {
@@ -1586,6 +1734,11 @@ export default function PapoPayHome() {
                 const canonical = `+255${cleanDigits.slice(-9)}`;
                 syncWalletFromServer(canonical, undefined, waToken);
               }
+            } else if (user?.uid) {
+              syncWalletFromServer(cleanPhone, user.uid);
+            }
+            if (val >= ACTIVATION_MIN_TZS) {
+              setSnapshotWalletActivated(true);
             }
             setIsProcessingTopUp(false);
             setTopUpStatusNote('');
@@ -1638,6 +1791,7 @@ export default function PapoPayHome() {
     nfcCategory: 'restaurant' | 'transport' | 'retail' = 'restaurant',
     pinOverride?: string
   ) => {
+    if (!requireUnlockedWallet('kulipa kwa NFC')) return;
     if (!user?.uid && !waToken) {
       toast.error('Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza.');
       return;
@@ -1779,6 +1933,7 @@ export default function PapoPayHome() {
   };
 
   const handleWriteCustomerNfcTag = async () => {
+    if (!requireUnlockedWallet('kuandika kadi ya NFC')) return;
     const wId = String(linkedWalletInfo?.walletId || profile?.walletId || user?.uid || '').trim();
     if (!wId) {
       toast.error('Wallet ID haijapatikana bado. Tafadhali subiri sekunde chache.');
@@ -1804,6 +1959,7 @@ export default function PapoPayHome() {
   };
 
   const handleSubmitLiveNfcOrStationPayment = async (pinOverride?: string) => {
+    if (!requireUnlockedWallet('kulipa duka au kituo')) return;
     const amt = Math.round(Number(nfcAmountInput || 0));
     const cleanStation = nfcSelectedStationCode.trim().toUpperCase();
     const cleanMerchant = nfcMerchantNameInput.trim();
@@ -1964,6 +2120,7 @@ export default function PapoPayHome() {
           phone: phoneForReq || undefined,
           waToken: waToken || undefined,
           username: securityUsernameInput.trim() || undefined,
+          nidaNumber: securityNidaInput.trim() || undefined,
           newPin: securityNewPin.trim() || undefined,
           currentPin: securityCurrentPin.trim() || undefined,
         }),
@@ -1975,14 +2132,17 @@ export default function PapoPayHome() {
       }
       if (json.username) setUsernameHandle(json.username);
       if (typeof json.hasPinSet === 'boolean') setHasPinSet(json.hasPinSet);
+      if (json.nidaNumber) setSnapshotNidaNumber(String(json.nidaNumber));
       const savedPhone = json.phone || phoneForReq;
       if (savedPhone) {
         setLinkedWalletInfo((prev) => ({
+          ...(prev || { found: true }),
           found: prev?.found ?? true,
           uid: prev?.uid ?? user?.uid ?? null,
           walletId: prev?.walletId || `PP${String(savedPhone).replace(/\D/g, '').slice(-7)}`,
           displayName: prev?.displayName || null,
           phone: savedPhone,
+          nidaNumber: json.nidaNumber || prev?.nidaNumber || null,
         }));
       }
       setSecurityNewPin('');
@@ -2027,6 +2187,7 @@ export default function PapoPayHome() {
 
   // Station QR / Station Code + PIN Handler (Wakala Cash-Out or Merchant POS Pay)
   const handleNfcWithdrawCash = async (stationCodeArg: string, amount: number) => {
+    if (!requireUnlockedWallet('kutoa pesa kwa Wakala au kulipa Duka')) return;
     if (!user?.uid && !waToken) {
       toast.error('Tafadhali ingia kwenye akaunti yako ya PapoPay kwanza.');
       return;
@@ -2110,6 +2271,7 @@ export default function PapoPayHome() {
   // Real Backend Mobile Money Withdrawal Handler (M-Pesa / Tigo Pesa / Airtel Money / HaloPesa)
   const handleExecuteMobileWithdrawal = async () => {
     setWithdrawError(null);
+    if (!requireUnlockedWallet('kutoa pesa kwenda simu')) return;
     if (walletSettings.features?.maintenanceMode || walletSettings.features?.papopayEnabled === false) {
       const msg = 'Huduma za PapoPay ziko katika matengenezo ya muda mfupi. Tafadhali jaribu baadaye.';
       setWithdrawError(msg);
@@ -2234,6 +2396,7 @@ export default function PapoPayHome() {
   // Real Backend PapoPay-to-PapoPay Transfer Handler (@username, Wallet ID, or Phone + PIN)
   const handleExecuteTransfer = async () => {
     setTransferError(null);
+    if (!requireUnlockedWallet('kutuma pesa P2P')) return;
     const amt = Math.round(Number(transferAmount || 0));
     if (!amt || amt < 100) {
       const msg = 'Kiasi cha chini cha kutuma ni TZS 100.';
@@ -2390,6 +2553,7 @@ export default function PapoPayHome() {
 
   // LUKU Purchase Handler (Server-Backed)
   const handleBuyLuku = async (pinOverride?: string) => {
+    if (!requireUnlockedWallet('kununua LUKU')) return;
     const amt = Math.round(Number(lukuAmount));
     if (!lukuMeter.trim() || lukuMeter.trim().length < 6) {
       toast.error('Weka namba sahihi ya mita ya LUKU.');
@@ -2439,6 +2603,7 @@ export default function PapoPayHome() {
 
   // DAWASA & King'amuzi (AzamTV / DStv / StarTimes) Handler (Server-Backed)
   const handlePayUtilityBill = async (pinOverride?: string) => {
+    if (!requireUnlockedWallet(`kulipa ${utilityProvider}`)) return;
     const amt = Math.round(Number(utilityAmount));
     if (!utilityAccount.trim() || utilityAccount.trim().length < 4) {
       toast.error(`Weka namba sahihi ya akaunti ya ${utilityProvider}.`);
@@ -2490,6 +2655,7 @@ export default function PapoPayHome() {
 
   // Vocha & Vifurushi Handler (Server-Backed with 5% Cashback)
   const handleBuyVochaBundle = async (pinOverride?: string) => {
+    if (!requireUnlockedWallet('kununua vocha')) return;
     const amt = Math.round(Number(vochaAmount));
     const digits = vochaPhone.replace(/\D/g, '');
     if (digits.length < 9) {
@@ -2541,6 +2707,7 @@ export default function PapoPayHome() {
 
   // Register Student Smart Card on Server
   const handleCreateStudentCard = async () => {
+    if (!requireUnlockedWallet('kusajili kadi ya mwanafunzi')) return;
     if (!user?.uid) {
       toast.error('Ingia kwenye akaunti yako kusajili kadi ya mwanafunzi.');
       return;
@@ -2581,6 +2748,7 @@ export default function PapoPayHome() {
 
   // Student Card Balance Top up (Server-Backed)
   const handleStudentCardTopUp = async (cardId: string, amount: number, pinOverride?: string) => {
+    if (!requireUnlockedWallet('kujaza kadi ya mwanafunzi')) return;
     if (!user?.uid) {
       toast.error('Tafadhali ingia kwenye akaunti yako kwanza.');
       return;
@@ -2633,6 +2801,7 @@ export default function PapoPayHome() {
 
   // Virtual Mastercard Controls (Freeze / Regenerate CVV)
   const handleUpdateVirtualCard = async (patch: { isFrozen?: boolean; regenerateCvv?: boolean }) => {
+    if (!requireUnlockedWallet('kudhibiti Virtual Mastercard')) return;
     if (!user?.uid) {
       toast.error('Tafadhali ingia kwenye akaunti yako kudhibiti kadi.');
       return;
@@ -2993,11 +3162,11 @@ export default function PapoPayHome() {
                     Menyu Kuu
                   </p>
                   {[
-                    { id: 'overview' as PapoPayNavSection, label: 'Muhtasari (Overview)', icon: LayoutGrid },
-                    { id: 'add_withdraw' as PapoPayNavSection, label: 'Weka & Toa Pesa', icon: Banknote },
-                    { id: 'make_payment' as PapoPayNavSection, label: 'NFC Tap & Uso', icon: Radio, badge: 'TAP' },
-                    { id: 'transfer_exchange' as PapoPayNavSection, label: 'Tuma & Gawana Nauli', icon: Send },
-                    { id: 'mobile_recharge' as PapoPayNavSection, label: 'LUKU, Maji & Vocha', icon: Smartphone },
+                    { id: 'overview' as PapoPayNavSection, label: 'Muhtasari (Overview)', icon: LayoutGrid, locked: false },
+                    { id: 'add_withdraw' as PapoPayNavSection, label: 'Weka & Toa Pesa', icon: Banknote, locked: false },
+                    { id: 'make_payment' as PapoPayNavSection, label: 'NFC Tap & Uso', icon: Radio, badge: 'TAP', locked: isLockedForOnboarding && hasEnrolledBiometric },
+                    { id: 'transfer_exchange' as PapoPayNavSection, label: 'Tuma & Gawana Nauli', icon: Send, locked: isLockedForOnboarding },
+                    { id: 'mobile_recharge' as PapoPayNavSection, label: 'LUKU, Maji & Vocha', icon: Smartphone, locked: isLockedForOnboarding },
                   ].map((item) => {
                     const Icon = item.icon;
                     const active = activeSection === item.id;
@@ -3005,10 +3174,18 @@ export default function PapoPayHome() {
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => selectSection(item.id)}
+                        onClick={() => {
+                          if (item.locked) {
+                            requireUnlockedWallet(item.label);
+                            return;
+                          }
+                          selectSection(item.id);
+                        }}
                         className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl transition-all cursor-pointer ${
                           active
                             ? 'bg-[#3b66f5] text-white shadow-sm font-bold'
+                            : item.locked
+                            ? 'text-neutral-400 dark:text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800/60'
                             : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                         }`}
                       >
@@ -3016,7 +3193,9 @@ export default function PapoPayHome() {
                           <Icon className="w-4 h-4 shrink-0" />
                           <span className="truncate text-[13px]">{item.label}</span>
                         </div>
-                        {item.badge ? (
+                        {item.locked ? (
+                          <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        ) : item.badge ? (
                           <span className={`px-1.5 py-0.5 rounded text-[9px] font-black ${active ? 'bg-white/20 text-white' : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'}`}>
                             {item.badge}
                           </span>
@@ -3034,9 +3213,9 @@ export default function PapoPayHome() {
                     Kadi, Soko &amp; Historia
                   </p>
                   {[
-                    { id: 'virtual_cards' as PapoPayNavSection, label: 'Kadi & Wanafunzi', icon: CreditCard },
-                    { id: 'p2p' as PapoPayNavSection, label: 'Soko la P2P', icon: ArrowLeftRight },
-                    { id: 'history' as PapoPayNavSection, label: 'Kumbukumbu & Stakabadhi', icon: Receipt },
+                    { id: 'virtual_cards' as PapoPayNavSection, label: 'Kadi & Wanafunzi', icon: CreditCard, locked: isLockedForOnboarding },
+                    { id: 'p2p' as PapoPayNavSection, label: 'Soko la P2P', icon: ArrowLeftRight, locked: isLockedForOnboarding },
+                    { id: 'history' as PapoPayNavSection, label: 'Kumbukumbu & Stakabadhi', icon: Receipt, locked: false },
                   ].map((item) => {
                     const Icon = item.icon;
                     const active = activeSection === item.id;
@@ -3044,10 +3223,18 @@ export default function PapoPayHome() {
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => selectSection(item.id)}
+                        onClick={() => {
+                          if (item.locked) {
+                            requireUnlockedWallet(item.label);
+                            return;
+                          }
+                          selectSection(item.id);
+                        }}
                         className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-xl transition-all cursor-pointer ${
                           active
                             ? 'bg-[#3b66f5] text-white shadow-sm font-bold'
+                            : item.locked
+                            ? 'text-neutral-400 dark:text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800/60'
                             : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                         }`}
                       >
@@ -3055,7 +3242,11 @@ export default function PapoPayHome() {
                           <Icon className="w-4 h-4 shrink-0" />
                           <span className="truncate text-[13px]">{item.label}</span>
                         </div>
-                        <ChevronRight className="w-4 h-4 opacity-60 shrink-0" />
+                        {item.locked ? (
+                          <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 opacity-60 shrink-0" />
+                        )}
                       </button>
                     );
                   })}
@@ -3468,8 +3659,14 @@ export default function PapoPayHome() {
 
                 {/* Make Payment (NFC Tap & Nauli) */}
                 <button
-                  onClick={() => selectSection('make_payment')}
-                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                  onClick={() => {
+                    if (isLockedForOnboarding && hasEnrolledBiometric) {
+                      requireUnlockedWallet('kulipa kwa NFC & Uso');
+                      return;
+                    }
+                    selectSection('make_payment');
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all cursor-pointer ${
                     activeSection === 'make_payment'
                       ? 'bg-[#3b66f5] text-white shadow-md font-bold'
                       : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
@@ -3479,17 +3676,29 @@ export default function PapoPayHome() {
                     <Radio className="w-4 h-4 text-emerald-500" />
                     <span>NFC Tap &amp; Uso</span>
                   </div>
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                    TAP
-                  </span>
+                  {isLockedForOnboarding && hasEnrolledBiometric ? (
+                    <Lock className="w-3.5 h-3.5 text-amber-500" />
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                      TAP
+                    </span>
+                  )}
                 </button>
 
                 {/* Transfer & Exchange */}
                 <button
-                  onClick={() => selectSection('transfer_exchange')}
-                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                  onClick={() => {
+                    if (isLockedForOnboarding) {
+                      requireUnlockedWallet('kutuma pesa');
+                      return;
+                    }
+                    selectSection('transfer_exchange');
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all cursor-pointer ${
                     activeSection === 'transfer_exchange'
                       ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : isLockedForOnboarding
+                      ? 'text-neutral-400 dark:text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800/60'
                       : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                   }`}
                 >
@@ -3497,15 +3706,23 @@ export default function PapoPayHome() {
                     <Send className="w-4 h-4" />
                     <span>Tuma &amp; Gawana Nauli</span>
                   </div>
-                  <ChevronRight className="w-4 h-4 opacity-75" />
+                  {isLockedForOnboarding ? <Lock className="w-3.5 h-3.5 text-amber-500" /> : <ChevronRight className="w-4 h-4 opacity-75" />}
                 </button>
 
                 {/* Mobile Recharge (LUKU & Vocha) */}
                 <button
-                  onClick={() => selectSection('mobile_recharge')}
-                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                  onClick={() => {
+                    if (isLockedForOnboarding) {
+                      requireUnlockedWallet('kulipa LUKU, Maji & Vocha');
+                      return;
+                    }
+                    selectSection('mobile_recharge');
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all cursor-pointer ${
                     activeSection === 'mobile_recharge'
                       ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : isLockedForOnboarding
+                      ? 'text-neutral-400 dark:text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800/60'
                       : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                   }`}
                 >
@@ -3513,7 +3730,7 @@ export default function PapoPayHome() {
                     <Smartphone className="w-4 h-4" />
                     <span>LUKU, Maji &amp; Vocha</span>
                   </div>
-                  <ChevronRight className="w-4 h-4 opacity-75" />
+                  {isLockedForOnboarding ? <Lock className="w-3.5 h-3.5 text-amber-500" /> : <ChevronRight className="w-4 h-4 opacity-75" />}
                 </button>
               </div>
 
@@ -3522,10 +3739,18 @@ export default function PapoPayHome() {
                   Kadi, Soko &amp; Historia
                 </p>
                 <button
-                  onClick={() => selectSection('virtual_cards')}
-                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                  onClick={() => {
+                    if (isLockedForOnboarding) {
+                      requireUnlockedWallet('kutumia kadi za mtandaoni na wanafunzi');
+                      return;
+                    }
+                    selectSection('virtual_cards');
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all cursor-pointer ${
                     activeSection === 'virtual_cards'
                       ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : isLockedForOnboarding
+                      ? 'text-neutral-400 dark:text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800/60'
                       : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                   }`}
                 >
@@ -3533,14 +3758,22 @@ export default function PapoPayHome() {
                     <CreditCard className="w-4 h-4" />
                     <span>Virtual Cards &amp; Student</span>
                   </div>
-                  <ChevronRight className="w-4 h-4 opacity-75" />
+                  {isLockedForOnboarding ? <Lock className="w-3.5 h-3.5 text-amber-500" /> : <ChevronRight className="w-4 h-4 opacity-75" />}
                 </button>
 
                 <button
-                  onClick={() => selectSection('p2p')}
-                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all ${
+                  onClick={() => {
+                    if (isLockedForOnboarding) {
+                      requireUnlockedWallet('kutumia Soko la P2P');
+                      return;
+                    }
+                    selectSection('p2p');
+                  }}
+                  className={`w-full flex items-center justify-between px-3.5 py-2 rounded-2xl transition-all cursor-pointer ${
                     activeSection === 'p2p'
                       ? 'bg-[#3b66f5] text-white shadow-md font-bold'
+                      : isLockedForOnboarding
+                      ? 'text-neutral-400 dark:text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800/60'
                       : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                   }`}
                 >
@@ -3548,7 +3781,7 @@ export default function PapoPayHome() {
                     <ArrowLeftRight className="w-4 h-4" />
                     <span>P2P Marketplace</span>
                   </div>
-                  <ChevronRight className="w-4 h-4 opacity-75" />
+                  {isLockedForOnboarding ? <Lock className="w-3.5 h-3.5 text-amber-500" /> : <ChevronRight className="w-4 h-4 opacity-75" />}
                 </button>
 
                 <button
@@ -3776,10 +4009,20 @@ export default function PapoPayHome() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => selectSection('make_payment')}
+                    onClick={() => {
+                      if (isLockedForOnboarding) {
+                        requireUnlockedWallet('kulipa kwa NFC');
+                        return;
+                      }
+                      selectSection('make_payment');
+                    }}
                     className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/25 text-white font-bold text-xs flex items-center gap-1 backdrop-blur-md active:scale-95 transition-all cursor-pointer"
                   >
-                    <Radio className="w-3.5 h-3.5 text-emerald-300" />
+                    {isLockedForOnboarding ? (
+                      <Lock className="w-3.5 h-3.5 text-amber-300" />
+                    ) : (
+                      <Radio className="w-3.5 h-3.5 text-emerald-300" />
+                    )}
                     <span>NFC</span>
                   </button>
                 </div>
@@ -3931,8 +4174,167 @@ export default function PapoPayHome() {
 
           </div>
 
+          {/* ACTIVATION GATE BANNER (LOCKED UNTIL FACE/PALM + TZS 10,500+ DEPOSIT) */}
+          {isLockedForOnboarding && (
+            <div className="rounded-3xl border-2 border-amber-400/80 dark:border-amber-600/70 bg-gradient-to-br from-amber-50 via-white to-cyan-50/70 dark:from-[#1f1910] dark:via-[#111625] dark:to-[#0c1d2c] p-4 sm:p-5 shadow-md space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-500 text-neutral-950 flex items-center justify-center shrink-0 shadow-sm">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm sm:text-base font-black text-neutral-900 dark:text-white">
+                        Kamilisha Hatua 2 Kufungua Pochi ya PapoPay
+                      </h3>
+                      <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-black uppercase">
+                        Pochi Imefungwa
+                      </span>
+                    </div>
+                    <p className="text-xs text-neutral-600 dark:text-neutral-300 mt-0.5">
+                      Vitufe vyote (Tuma, Toa, Lipa, Bili, Wakala) vimefungwa kwa usalama hadi usajili <strong>Uso au Kiganja</strong> na uweke kuanzia <strong>TZS {ACTIVATION_MIN_TZS.toLocaleString()}+</strong>.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {/* Step 1: Face or Palm Biometrics */}
+                <div className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                  hasEnrolledBiometric
+                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800'
+                    : 'bg-white/90 dark:bg-neutral-900/70 border-amber-200 dark:border-amber-800/60'
+                }`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-neutral-900 dark:text-white flex items-center gap-1.5">
+                      {hasEnrolledBiometric ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <ScanFace className="w-4 h-4 text-cyan-600 shrink-0" />
+                      )}
+                      <span>Hatua 1: Sajili Uso au Kiganja</span>
+                    </span>
+                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                      hasEnrolledBiometric
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300'
+                    }`}>
+                      {hasEnrolledBiometric ? 'Imekamilika' : 'Inahitajika'}
+                    </span>
+                  </div>
+
+                  {!hasEnrolledBiometric ? (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setIsFaceRegisterModalOpen(true)}
+                          className="min-h-[40px] px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <ScanFace className="w-4 h-4" />
+                          <span>Sajili Uso</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsPalmRegisterModalOpen(true)}
+                          className="min-h-[40px] px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Hand className="w-4 h-4" />
+                          <span>Tumia Kiganja</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                        Kamera ya uso ikiwa hafifu au uso haujapatikana, tumia <strong>Kiganja (Palm Pay)</strong>, simu yenye kamera nzuri, au tembelea <strong>Wakala aliye karibu</strong> akusajili.
+                      </p>
+                      {nearbyWakalas.length > 0 && (
+                        <div className="pt-1 flex flex-wrap gap-1.5">
+                          {nearbyWakalas.slice(0, 3).map((w) => (
+                            <span
+                              key={w.uid}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-[10px] font-bold text-neutral-700 dark:text-neutral-200"
+                            >
+                              <MapPin className="w-3 h-3 text-teal-600 shrink-0" />
+                              <span>{w.businessName} ({w.location})</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      Alama ya kibayometriki ({isFaceRegistered && isPalmRegistered ? 'Uso & Kiganja' : isPalmRegistered ? 'Kiganja' : 'Uso'}) imethibitishwa.
+                    </p>
+                  )}
+                </div>
+
+                {/* Step 2: Activation Deposit >= TZS 10,500 */}
+                <div className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                  isWalletActivated
+                    ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800'
+                    : 'bg-white/90 dark:bg-neutral-900/70 border-amber-200 dark:border-amber-800/60'
+                }`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-neutral-900 dark:text-white flex items-center gap-1.5">
+                      {isWalletActivated ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <Download className="w-4 h-4 text-[#3b66f5] shrink-0" />
+                      )}
+                      <span>Hatua 2: Weka TZS {ACTIVATION_MIN_TZS.toLocaleString()}+</span>
+                    </span>
+                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
+                      isWalletActivated
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300'
+                    }`}>
+                      {isWalletActivated ? 'Imelipwa' : 'Inasubiri Malipo'}
+                    </span>
+                  </div>
+
+                  {!isWalletActivated ? (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTopUpAmount(String(ACTIVATION_MIN_TZS));
+                            setTopUpMethod('clickpesa');
+                            setIsTopUpModalOpen(true);
+                          }}
+                          className="min-h-[40px] px-3 py-2 rounded-xl bg-[#3b66f5] hover:bg-[#2f55e0] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Smartphone className="w-4 h-4" />
+                          <span>USSD Push (10,500+)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTopUpAmount(String(ACTIVATION_MIN_TZS));
+                            setTopUpMethod('lipanamba');
+                            setIsTopUpModalOpen(true);
+                          }}
+                          className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Banknote className="w-4 h-4" />
+                          <span>Lipa {PAPO_LIPA_NAMBA}</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                        Ukithibitisha PIN kwenye USSD Push, ukilipa Lipa Namba <strong>{PAPO_LIPA_NAMBA}</strong> (baada ya Admin kuthibitisha), au kuweka kwa Wakala, pochi inafunguka papo hapo.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      Malipo ya kuwasha pochi (TZS {ACTIVATION_MIN_TZS.toLocaleString()}+) yamethibitishwa.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* REAL ACCOUNT / KYC STATUS ALERT */}
-          {isKycBannerVisible && (
+          {isKycBannerVisible && !isLockedForOnboarding && (
             <div className={`px-3 py-2.5 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111625] border shadow-xs flex items-center justify-between gap-2.5 ${
               isKycVerified
                 ? 'border-emerald-200/80 dark:border-emerald-900/40'
@@ -4066,6 +4468,7 @@ export default function PapoPayHome() {
                       sub: 'Deposit',
                       icon: Download,
                       iconCls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400',
+                      locked: false,
                       onClick: () => setIsTopUpModalOpen(true),
                     },
                     {
@@ -4073,35 +4476,57 @@ export default function PapoPayHome() {
                       sub: 'Withdraw',
                       icon: ArrowUpRight,
                       iconCls: 'bg-rose-50 dark:bg-rose-950/50 text-rose-500 dark:text-rose-400',
-                      onClick: () => selectSection('add_withdraw'),
+                      locked: isLockedForOnboarding,
+                      onClick: () => {
+                        if (!requireUnlockedWallet('kutoa pesa')) return;
+                        selectSection('add_withdraw');
+                      },
                     },
                     {
                       label: 'Tuma Pesa',
                       sub: '0% Ada',
                       icon: Send,
                       iconCls: 'bg-blue-50 dark:bg-blue-950/50 text-[#3b66f5] dark:text-blue-400',
-                      onClick: () => selectSection('transfer_exchange'),
+                      locked: isLockedForOnboarding,
+                      onClick: () => {
+                        if (!requireUnlockedWallet('kutuma pesa')) return;
+                        selectSection('transfer_exchange');
+                      },
                     },
                     {
                       label: 'LUKU & Bili',
                       sub: 'Maji/TV',
                       icon: Zap,
                       iconCls: 'bg-purple-50 dark:bg-purple-950/50 text-purple-600 dark:text-purple-400',
-                      onClick: () => selectSection('mobile_recharge'),
+                      locked: isLockedForOnboarding,
+                      onClick: () => {
+                        if (!requireUnlockedWallet('kulipa LUKU & bili')) return;
+                        selectSection('mobile_recharge');
+                      },
                     },
                     {
                       label: 'NFC Tap',
                       sub: 'Daladala',
                       icon: Radio,
                       iconCls: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400',
-                      onClick: () => selectSection('make_payment'),
+                      locked: isLockedForOnboarding,
+                      onClick: () => {
+                        if (!requireUnlockedWallet('kulipa kwa NFC')) return;
+                        selectSection('make_payment');
+                      },
                     },
                     {
                       label: 'Face Pay',
                       sub: 'Uso',
                       icon: ScanFace,
                       iconCls: 'bg-cyan-50 dark:bg-cyan-950/50 text-cyan-600 dark:text-cyan-400',
+                      locked: isLockedForOnboarding && hasEnrolledBiometric,
                       onClick: () => {
+                        if (!hasEnrolledBiometric) {
+                          setIsFaceRegisterModalOpen(true);
+                          return;
+                        }
+                        if (!requireUnlockedWallet('kulipa kwa Uso (Face Pay)')) return;
                         selectSection('make_payment');
                         setNfcSubCategory('face');
                       },
@@ -4111,13 +4536,18 @@ export default function PapoPayHome() {
                       sub: 'Wanafunzi',
                       icon: GraduationCap,
                       iconCls: 'bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400',
-                      onClick: () => selectSection('virtual_cards'),
+                      locked: isLockedForOnboarding,
+                      onClick: () => {
+                        if (!requireUnlockedWallet('kutumia kadi za wanafunzi na Mastercard')) return;
+                        selectSection('virtual_cards');
+                      },
                     },
                     {
                       label: 'WhatsApp',
                       sub: 'In-Chat',
                       icon: MessageSquare,
                       iconCls: 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300',
+                      locked: false,
                       onClick: () => setIsWhatsAppModalOpen(true),
                     },
                   ].map((act) => {
@@ -4127,8 +4557,18 @@ export default function PapoPayHome() {
                         key={act.label}
                         type="button"
                         onClick={act.onClick}
-                        className="min-h-[76px] p-2 rounded-2xl hover:bg-neutral-50 dark:hover:bg-neutral-800/60 border border-transparent hover:border-neutral-200/70 dark:hover:border-neutral-700/70 flex flex-col items-center justify-center text-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                        className={`relative min-h-[76px] p-2 rounded-2xl hover:bg-neutral-50 dark:hover:bg-neutral-800/60 border border-transparent hover:border-neutral-200/70 dark:hover:border-neutral-700/70 flex flex-col items-center justify-center text-center gap-1.5 transition-all active:scale-95 cursor-pointer ${
+                          act.locked ? 'opacity-70' : ''
+                        }`}
                       >
+                        {act.locked && (
+                          <span
+                            title="Pochi imefungwa"
+                            className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-amber-500 text-neutral-950 flex items-center justify-center shadow-2xs"
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                          </span>
+                        )}
                         <div className={`w-10 h-10 rounded-xl flex items-center justify-center shadow-2xs ${act.iconCls}`}>
                           <Icon className="w-5 h-5" />
                         </div>
@@ -4182,19 +4622,23 @@ export default function PapoPayHome() {
 
                 {/* KPI 3: Sarafu & Exchange */}
                 <div 
-                  onClick={() => selectSection('transfer_exchange')}
+                  onClick={() => {
+                    if (!requireUnlockedWallet('kutumia Soko la P2P na kutuma pesa')) return;
+                    selectSection('transfer_exchange');
+                  }}
                   className="p-3 sm:p-4 rounded-2xl sm:rounded-3xl bg-white dark:bg-[#111625] border border-neutral-200/80 dark:border-neutral-800/80 shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-2 group"
                 >
                   <div className="min-w-0">
-                    <span className="text-[10px] sm:text-xs text-neutral-500 font-semibold block truncate">
+                    <span className="text-[10px] sm:text-xs text-neutral-500 font-semibold flex items-center gap-1 truncate">
                       Sarafu &amp; P2P
+                      {isLockedForOnboarding && <Lock className="w-3 h-3 text-amber-500 shrink-0" />}
                     </span>
                     <h3 className="text-sm sm:text-lg font-black font-mono tabular-nums text-neutral-900 dark:text-white truncate mt-0.5">
                       {formatAmount(totalP2PTransferTZS)}
                     </h3>
                   </div>
                   <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center shrink-0">
-                    <ArrowLeftRight className="w-4 h-4 sm:w-5 sm:h-5" />
+                    {isLockedForOnboarding ? <Lock className="w-4 h-4 text-amber-500" /> : <ArrowLeftRight className="w-4 h-4 sm:w-5 sm:h-5" />}
                   </div>
                 </div>
 
@@ -4374,12 +4818,13 @@ export default function PapoPayHome() {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (!requireUnlockedWallet('kuunda link ya malipo')) return;
                         setCreatedPayLink(null);
                         setIsPayLinkModalOpen(true);
                       }}
                       className="min-h-[40px] px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Link2 className="w-3.5 h-3.5" />
+                      {isLockedForOnboarding ? <Lock className="w-3.5 h-3.5 text-amber-300" /> : <Link2 className="w-3.5 h-3.5" />}
                       <span>Unda Link</span>
                     </button>
                     <div className="min-h-[40px] px-3 py-2 rounded-xl bg-white text-[#075E54] font-black text-xs flex items-center justify-center gap-1.5 group-hover:bg-emerald-50 transition-colors">
@@ -4408,18 +4853,24 @@ export default function PapoPayHome() {
                     <button
                       type="button"
                       onClick={() => {
+                        if (!requireUnlockedWallet('kulipa kituo / NFC')) return;
                         selectSection('make_payment');
                         setNfcSubCategory('nfc_qr');
                       }}
                       className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-neutral-950 font-black text-xs flex items-center justify-center gap-1.5 transition-transform active:scale-95 cursor-pointer"
                     >
-                      <QrCode className="w-3.5 h-3.5" />
+                      {isLockedForOnboarding ? <Lock className="w-3.5 h-3.5" /> : <QrCode className="w-3.5 h-3.5" />}
                       <span>Lipa Kituo / NFC</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => {
+                        if (!hasEnrolledBiometric) {
+                          setIsFaceRegisterModalOpen(true);
+                          return;
+                        }
+                        if (!requireUnlockedWallet('kulipa kwa Uso / Kiganja')) return;
                         selectSection('make_payment');
                         setNfcSubCategory('face');
                       }}
@@ -4544,10 +4995,13 @@ export default function PapoPayHome() {
 
                   <div>
                     <label className="text-xs font-bold uppercase text-neutral-400 block mb-2">
-                      Kiasi cha Kuweka (TZS)
+                      Kiasi cha Kuweka (TZS){isAuthenticatedSession && !isWalletActivated ? ` • Chini ni ${ACTIVATION_MIN_TZS.toLocaleString()}` : ''}
                     </label>
                     <div className="grid grid-cols-4 gap-2 mb-2">
-                      {['10000', '25000', '50000', '100000'].map((amt) => (
+                      {(isAuthenticatedSession && !isWalletActivated
+                        ? ['10500', '20000', '50000', '100000']
+                        : ['10000', '25000', '50000', '100000']
+                      ).map((amt) => (
                         <button
                           key={amt}
                           type="button"
@@ -4564,6 +5018,7 @@ export default function PapoPayHome() {
                     </div>
                     <input
                       type="number"
+                      min={isAuthenticatedSession && !isWalletActivated ? ACTIVATION_MIN_TZS : 500}
                       value={topUpAmount}
                       onChange={(e) => setTopUpAmount(e.target.value)}
                       className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-base font-mono font-bold focus:outline-none focus:border-[#3b66f5]"
@@ -4591,12 +5046,28 @@ export default function PapoPayHome() {
                     <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
                       Namba ya Simu ya Malipo
                     </label>
-                    <input
-                      type="tel"
-                      value={topUpPhone}
-                      onChange={(e) => setTopUpPhone(e.target.value)}
-                      className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-sm font-mono font-bold"
-                    />
+                    {resolvedPhoneDigits.length >= 9 && !isEditingTopUpPhone ? (
+                      <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs">
+                        <span className="font-mono font-bold text-emerald-800 dark:text-emerald-200">
+                          📱 +255{resolvedPhoneDigits.slice(-9)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingTopUpPhone(true)}
+                          className="text-[11px] font-bold text-[#3b66f5] underline cursor-pointer"
+                        >
+                          Badilisha
+                        </button>
+                      </div>
+                    ) : (
+                      <input
+                        type="tel"
+                        value={topUpPhone}
+                        onChange={(e) => setTopUpPhone(e.target.value)}
+                        placeholder="0712345678"
+                        className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-4 py-3 rounded-2xl text-sm font-mono font-bold"
+                      />
+                    )}
                   </div>
 
                   {topUpStatusNote && (
@@ -4632,7 +5103,7 @@ export default function PapoPayHome() {
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center font-bold">
-                      <ArrowUpRight className="w-6 h-6" />
+                      {isLockedForOnboarding ? <Lock className="w-6 h-6 text-amber-500" /> : <ArrowUpRight className="w-6 h-6" />}
                     </div>
                     <div>
                       <h3 className="text-lg font-black text-neutral-900 dark:text-white">
@@ -4641,7 +5112,21 @@ export default function PapoPayHome() {
                       <p className="text-xs text-neutral-500">M-Pesa, Tigo Pesa, Airtel Money, HaloPesa au Wakala</p>
                     </div>
                   </div>
+                  {isLockedForOnboarding && (
+                    <span className="px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-black uppercase">
+                      Imefungwa
+                    </span>
+                  )}
                 </div>
+
+                {isLockedForOnboarding && (
+                  <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <Lock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Kutoa pesa kumefungwa hadi usajili <strong>Uso au Kiganja</strong> na uweke kuanzia <strong>TZS {ACTIVATION_MIN_TZS.toLocaleString()}+</strong> upande wa kushoto.
+                    </span>
+                  </div>
+                )}
 
                 {/* Channel Toggle: Mobile Money Networks vs Wakala Cash-Out */}
                 <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-neutral-100 dark:bg-neutral-800">
@@ -6387,9 +6872,18 @@ export default function PapoPayHome() {
                         <span className="text-base font-black font-mono text-emerald-600">{trader.price}</span>
                       </div>
                       <button
-                        onClick={() => toast.success(`Agizo la biashara na ${trader.name} limefunguliwa!`)}
-                        className="px-5 py-2.5 rounded-xl bg-[#3b66f5] hover:bg-blue-600 text-white font-bold text-xs"
+                        type="button"
+                        onClick={() => {
+                          if (!requireUnlockedWallet('kufanya biashara ya P2P')) return;
+                          toast.success(`Agizo la biashara na ${trader.name} limefunguliwa!`);
+                        }}
+                        className={`px-5 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 ${
+                          isLockedForOnboarding
+                            ? 'bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300'
+                            : 'bg-[#3b66f5] hover:bg-blue-600 text-white'
+                        }`}
                       >
+                        {isLockedForOnboarding && <Lock className="w-3.5 h-3.5 text-amber-500" />}
                         Nunua USD
                       </button>
                     </div>
@@ -6532,10 +7026,10 @@ export default function PapoPayHome() {
       >
         <div className="grid grid-cols-5 items-center max-w-lg mx-auto">
           {[
-            { id: 'overview' as const, label: 'Nyumbani', icon: LayoutGrid },
-            { id: 'make_payment' as const, label: 'NFC/Uso', icon: Radio },
-            { id: 'transfer_exchange' as const, label: 'Tuma', icon: Send },
-            { id: 'mobile_recharge' as const, label: 'LUKU/Bili', icon: Zap },
+            { id: 'overview' as const, label: 'Nyumbani', icon: LayoutGrid, locked: false },
+            { id: 'make_payment' as const, label: 'NFC/Uso', icon: Radio, locked: isLockedForOnboarding && hasEnrolledBiometric },
+            { id: 'transfer_exchange' as const, label: 'Tuma', icon: Send, locked: isLockedForOnboarding },
+            { id: 'mobile_recharge' as const, label: 'LUKU/Bili', icon: Zap, locked: isLockedForOnboarding },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeSection === tab.id && !isMobileDrawerOpen;
@@ -6543,14 +7037,23 @@ export default function PapoPayHome() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => selectSection(tab.id)}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors cursor-pointer ${
+                onClick={() => {
+                  if (tab.locked) {
+                    requireUnlockedWallet(tab.label);
+                    return;
+                  }
+                  selectSection(tab.id);
+                }}
+                className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors cursor-pointer ${
                   isActive
                     ? 'text-[#3b66f5] font-black'
+                    : tab.locked
+                    ? 'text-neutral-400 dark:text-neutral-600 font-semibold'
                     : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white font-semibold'
                 }`}
               >
                 <Icon className={`w-4 h-4 ${isActive ? 'scale-110' : ''} transition-transform`} />
+                {tab.locked && <Lock className="w-2.5 h-2.5 text-amber-500 absolute top-1.5 right-3" />}
                 <span className="text-[10px] leading-none">{tab.label}</span>
               </button>
             );
@@ -6605,10 +7108,18 @@ export default function PapoPayHome() {
 
               <div>
                 <label className="text-[10px] font-bold uppercase text-neutral-400 block mb-1.5">
-                  Chagua Kiasi cha Kuweka (TZS)
+                  Chagua Kiasi cha Kuweka (TZS){isAuthenticatedSession && !isWalletActivated ? ` • Chini ni ${ACTIVATION_MIN_TZS.toLocaleString()}` : ''}
                 </label>
+                {isAuthenticatedSession && !isWalletActivated && (
+                  <div className="mb-2.5 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 font-semibold">
+                    Kuwasha pochi mpya ya PapoPay, weka kuanzia <strong>TZS {ACTIVATION_MIN_TZS.toLocaleString()}+</strong> kwa USSD Push, Wakala au Lipa Namba {PAPO_LIPA_NAMBA}. Pochi itafunguka papo hapo.
+                  </div>
+                )}
                 <div className="grid grid-cols-4 gap-2 mb-2">
-                  {['10000', '25000', '50000', '100000'].map((amt) => (
+                  {(isAuthenticatedSession && !isWalletActivated
+                    ? ['10500', '20000', '50000', '100000']
+                    : ['10000', '25000', '50000', '100000']
+                  ).map((amt) => (
                     <button
                       key={amt}
                       type="button"
@@ -6625,6 +7136,7 @@ export default function PapoPayHome() {
                 </div>
                 <input 
                   type="number"
+                  min={isAuthenticatedSession && !isWalletActivated ? ACTIVATION_MIN_TZS : 500}
                   value={topUpAmount}
                   onChange={(e) => setTopUpAmount(e.target.value)}
                   className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold focus:outline-none focus:border-[#3b66f5]"
@@ -6703,13 +7215,28 @@ export default function PapoPayHome() {
                 <label className="text-[10px] font-bold uppercase text-neutral-400 block mb-1">
                   Namba ya Simu ya Malipo
                 </label>
-                <input 
-                  type="tel"
-                  value={topUpPhone}
-                  onChange={(e) => setTopUpPhone(e.target.value)}
-                  placeholder="0712345678"
-                  className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold"
-                />
+                {resolvedPhoneDigits.length >= 9 && !isEditingTopUpPhone ? (
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs">
+                    <span className="font-mono font-bold text-emerald-800 dark:text-emerald-200">
+                      📱 +255{resolvedPhoneDigits.slice(-9)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingTopUpPhone(true)}
+                      className="text-[11px] font-bold text-[#3b66f5] underline cursor-pointer"
+                    >
+                      Badilisha
+                    </button>
+                  </div>
+                ) : (
+                  <input 
+                    type="tel"
+                    value={topUpPhone}
+                    onChange={(e) => setTopUpPhone(e.target.value)}
+                    placeholder="0712345678"
+                    className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold"
+                  />
+                )}
               </div>
 
               {topUpStatusNote && (
@@ -7570,10 +8097,30 @@ export default function PapoPayHome() {
         onClose={() => setIsFaceRegisterModalOpen(false)}
         uid={user?.uid}
         initialName={profile?.displayName || (profile as any)?.name || ''}
-        initialPhone={whatsappFaceMeta.whatsappPhone || profile?.phoneNumber || profile?.phone || expressBuyerPhone || ''}
+        initialPhone={whatsappFaceMeta.whatsappPhone || linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || expressBuyerPhone || ''}
+        initialNida={snapshotNidaNumber || (profile as any)?.nidaNumber || linkedWalletInfo?.nidaNumber || ''}
+        hasPinSet={hasPinSet}
+        skipPhoneIfSet={true}
+        nearbyWakalas={nearbyWakalas}
+        onSwitchToPalm={() => {
+          setIsFaceRegisterModalOpen(false);
+          setIsPalmRegisterModalOpen(true);
+        }}
         onSuccess={(regData) => {
           setIsFaceRegistered(true);
-          toast.success(`Uso wa ${regData.name} umesajiliwa kikamilifu! Sasa unaweza kulipa kwa uso.`);
+          if (user?.uid) {
+            syncWalletFromServer(regData.phone || resolvedPhoneDigits || '', user.uid);
+          }
+          if (!isWalletActivated) {
+            setTopUpAmount(String(ACTIVATION_MIN_TZS));
+            setTopUpMethod('clickpesa');
+            setIsTopUpModalOpen(true);
+            toast.success(
+              `Uso wa ${regData.name} umesajiliwa! Hatua ya mwisho: weka kuanzia TZS ${ACTIVATION_MIN_TZS.toLocaleString()}+ kuwasha pochi.`
+            );
+          } else {
+            toast.success(`Uso wa ${regData.name} umesajiliwa kikamilifu! Sasa unaweza kulipa kwa uso.`);
+          }
         }}
       />
 
@@ -7583,10 +8130,26 @@ export default function PapoPayHome() {
         onClose={() => setIsPalmRegisterModalOpen(false)}
         uid={user?.uid}
         initialName={profile?.displayName || (profile as any)?.name || ''}
-        initialPhone={whatsappFaceMeta.whatsappPhone || profile?.phoneNumber || profile?.phone || expressBuyerPhone || ''}
+        initialPhone={whatsappFaceMeta.whatsappPhone || linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || expressBuyerPhone || ''}
+        initialNida={snapshotNidaNumber || (profile as any)?.nidaNumber || linkedWalletInfo?.nidaNumber || ''}
+        hasPinSet={hasPinSet}
+        skipPhoneIfSet={true}
+        nearbyWakalas={nearbyWakalas}
         onSuccess={(regData) => {
           setIsPalmRegistered(true);
-          toast.success(`Kiganja cha ${regData.name} kimesajiliwa kwa Palm Pay!`);
+          if (user?.uid) {
+            syncWalletFromServer(regData.phone || resolvedPhoneDigits || '', user.uid);
+          }
+          if (!isWalletActivated) {
+            setTopUpAmount(String(ACTIVATION_MIN_TZS));
+            setTopUpMethod('clickpesa');
+            setIsTopUpModalOpen(true);
+            toast.success(
+              `Kiganja cha ${regData.name} kimesajiliwa! Hatua ya mwisho: weka kuanzia TZS ${ACTIVATION_MIN_TZS.toLocaleString()}+ kuwasha pochi.`
+            );
+          } else {
+            toast.success(`Kiganja cha ${regData.name} kimesajiliwa kwa Palm Pay!`);
+          }
         }}
       />
 
@@ -7669,13 +8232,37 @@ export default function PapoPayHome() {
                 {user?.uid && (
                   <div>
                     <label className="text-[11px] font-bold uppercase text-neutral-400 block mb-1">
-                      Namba ya Simu ya Mkoba (mf. 0754123456)
+                      Namba ya Simu ya Mkoba (1 Namba = 1 Akaunti)
+                    </label>
+                    {resolvedPhoneDigits.length >= 9 ? (
+                      <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-mono font-bold text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+                        <span>📱 +255{resolvedPhoneDigits.slice(-9)}</span>
+                        <span className="text-[10px] uppercase text-emerald-600 dark:text-emerald-400 font-sans">Imeunganishwa</span>
+                      </div>
+                    ) : (
+                      <input
+                        type="tel"
+                        placeholder="0754123456"
+                        value={securityPhoneInput}
+                        onChange={(e) => setSecurityPhoneInput(e.target.value)}
+                        className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold"
+                      />
+                    )}
+                  </div>
+                )}
+
+                {user?.uid && !snapshotNidaNumber && !(profile as any)?.nidaNumber && !linkedWalletInfo?.nidaNumber && (
+                  <div>
+                    <label className="text-[11px] font-bold uppercase text-neutral-400 block mb-1">
+                      Namba ya NIDA (Tarakimu 20)
                     </label>
                     <input
-                      type="tel"
-                      placeholder="0754123456"
-                      value={securityPhoneInput}
-                      onChange={(e) => setSecurityPhoneInput(e.target.value)}
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={24}
+                      placeholder="19950101123450000123"
+                      value={securityNidaInput}
+                      onChange={(e) => setSecurityNidaInput(e.target.value.replace(/[^0-9-]/g, ''))}
                       className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold"
                     />
                   </div>

@@ -403,7 +403,7 @@ export async function settlePaidMongikeOrder(
     }
     if (!rec) return null;
 
-    const purpose = String(rec.paymentPurpose || '');
+    const purpose = String(rec.paymentPurpose || rec.orderType || '');
     const paidAmount = Math.max(
       0,
       Math.round(Number(amount || rec.totalAmount || rec.total || rec.fare || 0))
@@ -415,8 +415,8 @@ export async function settlePaidMongikeOrder(
         alreadySettled: true,
         purpose: purpose || 'standard',
         amount: paidAmount,
-        payerUid: rec.payerUid,
-        payerPhone: rec.customerPhone,
+        payerUid: rec.payerUid || rec.uid,
+        payerPhone: rec.customerPhone || rec.buyerPhone,
         newPayerBalance: rec.newWalletBalance,
         payeeUid: rec.payeeUid,
         payeeName: rec.payeeName,
@@ -429,11 +429,11 @@ export async function settlePaidMongikeOrder(
       return { settled: false, purpose: purpose || 'standard', amount: 0 };
     }
 
-    // 1. WALLET TOP-UP (Deposit into PapoWallet)
+    // 1. WALLET TOP-UP (Deposit into PapoWallet via Mongike USSD or Lipa Namba 5656565)
     if (purpose === 'wallet_topup') {
       const userRec = await findOrEnsureWalletUser(dbAdmin, {
-        uid: rec.payerUid,
-        phone: rec.customerPhone || rec.customerInfo?.phone,
+        uid: rec.payerUid || rec.uid || rec.customerId,
+        phone: rec.customerPhone || rec.buyerPhone || rec.customerInfo?.phone,
         displayName: rec.customerName || rec.customerInfo?.name,
         createIfMissing: true,
         callerIdToken,
@@ -443,29 +443,55 @@ export async function settlePaidMongikeOrder(
         return { settled: false, purpose, amount: paidAmount };
       }
 
+      const creditPrincipal = Math.max(
+        0,
+        Math.round(
+          Number(
+            rec.amount && rec.platformFee !== undefined && Number(rec.amount) > 0
+              ? rec.amount
+              : paidAmount
+          )
+        )
+      );
       const currentBal = Number(userRec.data?.walletBalance || 0);
       const currentPts = Number(userRec.data?.points || 0);
-      const earnedPts = Math.floor(paidAmount / 1000) * 5;
-      const newBalance = currentBal + paidAmount;
+      const earnedPts = Math.floor(creditPrincipal / 1000) * 5;
+      const newBalance = currentBal + creditPrincipal;
+      const prevActivatedTotal = Number(userRec.data?.activationDepositedTotalTzs || 0);
+      const nextActivatedTotal = prevActivatedTotal + creditPrincipal;
+      const shouldActivate =
+        creditPrincipal >= 10500 ||
+        paidAmount >= 10500 ||
+        nextActivatedTotal >= 10500 ||
+        userRec.data?.walletActivated === true;
+      const nowIso = new Date().toISOString();
 
       const userUpdatePayload = cleanUndefined({
         walletBalance: newBalance,
         points: currentPts + earnedPts,
-        updatedAt: new Date().toISOString(),
+        activationDepositedTotalTzs: nextActivatedTotal,
+        ...(shouldActivate
+          ? {
+              walletActivated: true,
+              walletActivatedAt: userRec.data?.walletActivatedAt || nowIso,
+              activationMethod: userRec.data?.activationMethod || String(rec.paymentMethod || 'lipanamba'),
+            }
+          : {}),
+        updatedAt: nowIso,
       });
       await dbAdmin.collection('users').doc(userRec.uid).set(userUpdatePayload, { merge: true });
       if (callerIdToken && !isFirebaseAdminSdkReady()) {
         await firestoreRestSetDoc('users', userRec.uid, userUpdatePayload, callerIdToken, true).catch(() => false);
       }
 
-      const depRef = gatewayRef || rec.bookingCode || targetId;
+      const depRef = gatewayRef || rec.bookingCode || rec.lipaNambaRef || targetId;
       const payDocId = `PAY-DEP-${targetId}`;
       const payPayload = cleanUndefined({
         uid: userRec.uid,
-        phone: rec.customerPhone || userRec.data?.phone || '',
-        title: `Weka Pesa PapoWallet (${String(rec.paymentMethod || 'Mongike').toUpperCase()})`,
-        subtitle: `MONGIKE USSD PUSH • COMPLETED`,
-        amount: paidAmount,
+        phone: rec.customerPhone || rec.buyerPhone || userRec.data?.phone || '',
+        title: `Weka Pesa PapoWallet (${String(rec.paymentMethod || 'Lipa Namba 5656565').toUpperCase()})`,
+        subtitle: `${String(rec.paymentMethod || 'MONGIKE').toUpperCase()} • COMPLETED`,
+        amount: creditPrincipal,
         type: 'credit',
         txType: 'WALLET_DEPOSIT',
         category: 'topup',
@@ -1248,6 +1274,12 @@ export async function getPapoWalletSummaryAndStatement(
   username?: string | null;
   hasPinSet?: boolean;
   verified?: boolean;
+  hasFaceEnrolled?: boolean;
+  hasPalmEnrolled?: boolean;
+  hasNidaSet?: boolean;
+  walletActivated?: boolean;
+  activationDepositedTotalTzs?: number;
+  minActivationDepositTzs?: number;
   phone?: string;
   transactions: Array<{
     id: string;
@@ -1283,6 +1315,12 @@ export async function getPapoWalletSummaryAndStatement(
       username: null,
       hasPinSet: false,
       verified: false,
+      hasFaceEnrolled: false,
+      hasPalmEnrolled: false,
+      hasNidaSet: false,
+      walletActivated: false,
+      activationDepositedTotalTzs: 0,
+      minActivationDepositTzs: 10500,
       phone: digits.length >= 9 ? `+255${digits.slice(-9)}` : undefined,
       transactions: [],
     };
@@ -1437,6 +1475,24 @@ export async function getPapoWalletSummaryAndStatement(
     Boolean(p?.kycVerified || p?.nidaNumber || p?.hasFaceEnrolled || p?.hasPalmEnrolled)
   );
 
+  const mergedHasFace = allProfiles.some((p) =>
+    Boolean(p?.hasFaceEnrolled || p?.encryptedFaceBundle || p?.faceDescriptor || (Array.isArray(p?.faceTemplates) && p.faceTemplates.length > 0))
+  );
+  const mergedHasPalm = allProfiles.some((p) =>
+    Boolean(p?.hasPalmEnrolled || p?.encryptedPalmBundle || p?.palmDescriptor || (Array.isArray(p?.palmTemplates) && p.palmTemplates.length > 0))
+  );
+  const mergedHasNida = allProfiles.some((p) =>
+    Boolean(p?.nidaNumber && String(p.nidaNumber).replace(/\D/g, '').length >= 20)
+  );
+  const mergedActivationTotal = allProfiles.reduce(
+    (sum, p) => Math.max(sum, Number(p?.activationDepositedTotalTzs || 0)),
+    0
+  );
+  const mergedWalletActivated =
+    allProfiles.some((p) => p?.walletActivated === true || Number(p?.activationDepositedTotalTzs || 0) >= 10500) ||
+    linked.totalWalletBalance >= 10500 ||
+    linked.totalReservedBalance > 0;
+
   return {
     found: true,
     uid: primaryUid,
@@ -1457,6 +1513,12 @@ export async function getPapoWalletSummaryAndStatement(
       : null,
     hasPinSet: mergedHasPin,
     verified: mergedVerified,
+    hasFaceEnrolled: mergedHasFace,
+    hasPalmEnrolled: mergedHasPalm,
+    hasNidaSet: mergedHasNida,
+    walletActivated: mergedWalletActivated,
+    activationDepositedTotalTzs: mergedActivationTotal,
+    minActivationDepositTzs: 10500,
     phone:
       resolvedPhone ||
       (idSourceDigits.length >= 9 ? `+255${idSourceDigits.slice(-9)}` : undefined),

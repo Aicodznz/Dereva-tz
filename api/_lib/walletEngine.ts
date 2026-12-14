@@ -54,6 +54,62 @@ export const WALLET_TX_TYPE_LABELS: Record<WalletTransactionType, string> = {
 
 const TZ_MOBILE_PREFIXES = ['61', '62', '65', '67', '68', '69', '71', '73', '74', '75', '76', '77', '78', '79'];
 
+export const ACTIVATION_MIN_DEPOSIT_TZS = 10500;
+
+export function normalizeNidaDigits(raw?: string): string {
+  return String(raw || '').replace(/\D/g, '');
+}
+
+export function isUserWalletActivated(userData: any): boolean {
+  if (!userData || typeof userData !== 'object') return false;
+  if (userData.walletActivated === true) return true;
+  if (Number(userData.activationDepositedTotalTzs || 0) >= ACTIVATION_MIN_DEPOSIT_TZS) return true;
+  if (Number(userData.walletBalance || 0) >= ACTIVATION_MIN_DEPOSIT_TZS) return true;
+  if (Number(userData.reservedBalance || 0) > 0) return true;
+  return false;
+}
+
+export function assertWalletOnboardingUnlocked(userData: any): {
+  ok: boolean;
+  code?: 'BIOMETRIC_REQUIRED' | 'ACTIVATION_DEPOSIT_REQUIRED';
+  error?: string;
+} {
+  if (!userData || typeof userData !== 'object') {
+    return {
+      ok: false,
+      code: 'BIOMETRIC_REQUIRED',
+      error: 'Akaunti haijasajiliwa. Sajili Uso au Kiganja kwanza.',
+    };
+  }
+  const hasBio = Boolean(
+    userData.hasFaceEnrolled ||
+      userData.hasPalmEnrolled ||
+      userData.encryptedFaceBundle ||
+      userData.encryptedPalmBundle ||
+      userData.faceDescriptor ||
+      userData.palmDescriptor ||
+      (Array.isArray(userData.faceTemplates) && userData.faceTemplates.length > 0) ||
+      (Array.isArray(userData.palmTemplates) && userData.palmTemplates.length > 0)
+  );
+  if (!hasBio) {
+    return {
+      ok: false,
+      code: 'BIOMETRIC_REQUIRED',
+      error:
+        'Sajili Uso (Face ID) au Kiganja (Palm Pay) kwanza kabla ya kutumia huduma za PapoPay. Kama kamera ya uso ni hafifu, tumia Kiganja au tembelea Wakala aliye karibu.',
+    };
+  }
+  if (!isUserWalletActivated(userData)) {
+    return {
+      ok: false,
+      code: 'ACTIVATION_DEPOSIT_REQUIRED',
+      error:
+        'Pochi yako bado haijawashwa. Weka kuanzia TZS 10,500+ kwa USSD Push, Wakala, au Lipa Namba 5656565 ili kufungua huduma zote.',
+    };
+  }
+  return { ok: true };
+}
+
 function generateUniqueRef(prefix: string): string {
   const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
   const num = Math.floor(100000 + Math.random() * 900000);
@@ -418,11 +474,13 @@ export async function updateWalletSecurityProfile(
     callerIdToken?: string;
     displayName?: string;
     username?: string;
+    nidaNumber?: string;
     newPin?: string;
     currentPin?: string;
   }
 ): Promise<{
   ok: boolean;
+  code?: string;
   error?: string;
   uid?: string;
   username?: string | null;
@@ -448,12 +506,51 @@ export async function updateWalletSecurityProfile(
     const rawDigits = String(params.phone).replace(/\D/g, '');
     if (rawDigits.length >= 9) {
       const last9 = rawDigits.slice(-9);
+      const variants = [`+255${last9}`, `255${last9}`, `0${last9}`];
+      // Enforce 1 Phone Number = 1 Account across non-identical UIDs
+      try {
+        const [q1, q2, q3] = await Promise.all([
+          dbAdmin.collection('users').where('normalizedPhone', 'in', [`255${last9}`, `0${last9}`]).limit(4).get(),
+          dbAdmin.collection('users').where('phone', 'in', variants).limit(4).get(),
+          dbAdmin.collection('users').where('phoneNumber', 'in', variants).limit(4).get(),
+        ]);
+        const conflictDocs = [...(q1?.docs || []), ...(q2?.docs || []), ...(q3?.docs || [])];
+        const otherOwner = conflictDocs.find((d: any) => d.id && d.id !== userRec.uid && d.id !== `face_0${last9}`);
+        if (otherOwner) {
+          return {
+            ok: false,
+            code: 'PHONE_ALREADY_REGISTERED',
+            error: 'Namba hii tayari ina akaunti ya PapoPay, ingia (Login) au thibitisha kwa Uso/Kiganja chako.',
+          };
+        }
+      } catch {}
+
       normalizedPhoneFields = {
         phone: `+255${last9}`,
         phoneNumber: `+255${last9}`,
         normalizedPhone: `255${last9}`,
       };
     }
+  }
+
+  let cleanNida: string | undefined;
+  if (typeof params.nidaNumber === 'string' && params.nidaNumber.trim().length > 0) {
+    const nidaDigits = normalizeNidaDigits(params.nidaNumber);
+    if (nidaDigits.length !== 20) {
+      return { ok: false, error: 'Namba ya NIDA lazima iwe na tarakimu 20 kamili.' };
+    }
+    try {
+      const qNida = await dbAdmin.collection('users').where('nidaNumber', '==', nidaDigits).limit(3).get();
+      const conflictNida = (qNida?.docs || []).find((d: any) => d.id && d.id !== userRec.uid);
+      if (conflictNida) {
+        return {
+          ok: false,
+          code: 'NIDA_ALREADY_REGISTERED',
+          error: 'Namba hii ya NIDA tayari imesajiliwa kwenye akaunti nyingine ya PapoPay.',
+        };
+      }
+    } catch {}
+    cleanNida = nidaDigits;
   }
 
   const nowIso = new Date().toISOString();
@@ -524,6 +621,9 @@ export async function updateWalletSecurityProfile(
         updatedAt: nowIso,
         ...normalizedPhoneFields,
       };
+      if (cleanNida) {
+        updates.nidaNumber = cleanNida;
+      }
       if (params.displayName && params.displayName.trim()) {
         updates.displayName = params.displayName.trim();
       }
@@ -708,6 +808,15 @@ export async function executeSecureP2PTransfer(
       ok: false,
       code: 'SENDER_NOT_FOUND',
       reason: 'Akaunti yako ya PapoPay haijapatikana au haijawekwa salio bado.',
+    };
+  }
+
+  const unlockCheck = assertWalletOnboardingUnlocked(sender.data);
+  if (!unlockCheck.ok) {
+    return {
+      ok: false,
+      code: unlockCheck.code || 'WALLET_LOCKED',
+      reason: unlockCheck.error,
     };
   }
 
@@ -1149,6 +1258,15 @@ export async function executeSecureMobileWithdrawal(
       ok: false,
       code: 'SENDER_NOT_FOUND',
       reason: 'Akaunti yako ya PapoPay haikupatikana au haina salio.',
+    };
+  }
+
+  const unlockCheck = assertWalletOnboardingUnlocked(sender.data);
+  if (!unlockCheck.ok) {
+    return {
+      ok: false,
+      code: unlockCheck.code || 'WALLET_LOCKED',
+      reason: unlockCheck.error,
     };
   }
 

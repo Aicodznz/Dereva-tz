@@ -71,14 +71,21 @@ export interface UserProfile {
     expiresAt: string | null;
     status: 'active' | 'inactive';
   };
-  // Biometric Face Fields
+  // Biometric Face & Palm Fields
   hasFaceEnrolled?: boolean;
   facePhotoUrl?: string;
   faceEmbeddingId?: string;
   faceDescriptor?: number[];
   faceRegisteredAt?: string;
+  hasPalmEnrolled?: boolean;
+  palmPhotoUrl?: string;
+  palmEmbeddingId?: string;
+  palmRegisteredAt?: string;
   faceDailyLimit?: number;
   normalizedPhone?: string;
+  walletActivated?: boolean;
+  walletActivatedAt?: string;
+  activationDepositedTotalTzs?: number;
   pin?: string;
   saccoGroup?: {
     groupId: string;

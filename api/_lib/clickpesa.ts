@@ -344,8 +344,27 @@ export async function processClickPesaWebhookEvent(
             const uSnap = await tx.get(userRef);
             const uData = uSnap.data() || {};
             const nextBal = Number(uData.walletBalance || 0) + creditAmt;
+            const prevActivatedTotal = Number(uData.activationDepositedTotalTzs || 0);
+            const nextActivatedTotal = prevActivatedTotal + creditAmt;
+            const shouldActivate =
+              creditAmt >= 10500 || nextActivatedTotal >= 10500 || uData.walletActivated === true;
 
-            tx.set(userRef, { walletBalance: nextBal, updatedAt: nowIso }, { merge: true });
+            tx.set(
+              userRef,
+              cleanUndefined({
+                walletBalance: nextBal,
+                activationDepositedTotalTzs: nextActivatedTotal,
+                ...(shouldActivate
+                  ? {
+                      walletActivated: true,
+                      walletActivatedAt: uData.walletActivatedAt || nowIso,
+                      activationMethod: uData.activationMethod || 'clickpesa_ussd',
+                    }
+                  : {}),
+                updatedAt: nowIso,
+              }),
+              { merge: true }
+            );
             tx.set(
               depRef,
               {

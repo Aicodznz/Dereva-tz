@@ -10,7 +10,13 @@ import {
   hashTransactionPin,
   validatePinFormat,
 } from './userAuth.js';
-import { verifyAndConsumePinAttempt } from './walletEngine.js';
+import {
+  ACTIVATION_MIN_DEPOSIT_TZS,
+  assertWalletOnboardingUnlocked,
+  isUserWalletActivated,
+  normalizeNidaDigits,
+  verifyAndConsumePinAttempt,
+} from './walletEngine.js';
 import { emitInAppNotification } from './portalFinance.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
 import {
@@ -44,6 +50,8 @@ export interface WakalaFaceCustomerDTO {
   hasAccountButNoFace?: boolean;
   hasPinSet?: boolean;
   nidaNumber?: string;
+  hasNidaSet?: boolean;
+  walletActivated?: boolean;
   dailyLimit?: number;
   enrolledAt?: string;
   biometricBlocked?: boolean;
@@ -585,6 +593,8 @@ function extractInternalBiometricRecord(docId: string, data: any): InternalBiome
     hasAccountButNoFace: !hasFace,
     hasPinSet,
     nidaNumber: data.nidaNumber ? String(data.nidaNumber) : undefined,
+    hasNidaSet: Boolean(data.nidaNumber && String(data.nidaNumber).replace(/\D/g, '').length >= 20),
+    walletActivated: isUserWalletActivated(data),
     dailyLimit,
     enrolledAt: data.faceRegisteredAt
       ? String(data.faceRegisteredAt)
@@ -1492,6 +1502,46 @@ export async function upsertWakalaFaceCustomer(
     return { ok: false, error: 'Huruhusiwi kubadilisha uso au kiganja cha akaunti nyingine.' };
   }
 
+  // Enforce 1 Phone Number = 1 Account across non-identical users
+  if (normPhone && dbAdmin && isFirebaseAdminSdkReady()) {
+    try {
+      const last9 = normPhone.slice(-9);
+      const variants = Array.from(new Set([cleanPhone, normPhone, `+255${last9}`, `255${last9}`, `0${last9}`].filter(Boolean)));
+      const [qNorm, qPhone] = await Promise.all([
+        dbAdmin.collection('users').where('normalizedPhone', 'in', [`0${last9}`, `255${last9}`]).limit(4).get().catch(() => null),
+        variants.length > 0 ? dbAdmin.collection('users').where('phone', 'in', variants.slice(0, 10)).limit(4).get().catch(() => null) : Promise.resolve(null),
+      ]);
+      const allMatches = [...(qNorm?.docs || []), ...(qPhone?.docs || [])];
+      const foreignOwner = allMatches.find((d: any) => d.id && d.id !== docId && d.id !== `face_${normPhone}`);
+      if (foreignOwner) {
+        return {
+          ok: false,
+          statusCode: 409,
+          error: 'Namba hii tayari ina akaunti ya PapoPay, ingia (Login) au thibitisha kwa Uso/Kiganja chako.',
+        };
+      }
+    } catch {}
+  }
+
+  // Enforce unique NIDA number if provided
+  const cleanNidaInput = normalizeNidaDigits(input.nidaNumber);
+  if (input.nidaNumber && cleanNidaInput.length > 0 && cleanNidaInput.length !== 20) {
+    return { ok: false, statusCode: 400, error: 'Namba ya NIDA lazima iwe na tarakimu 20 kamili.' };
+  }
+  if (cleanNidaInput.length === 20 && dbAdmin && isFirebaseAdminSdkReady()) {
+    try {
+      const qNida = await dbAdmin.collection('users').where('nidaNumber', '==', cleanNidaInput).limit(3).get().catch(() => null);
+      const foreignNida = (qNida?.docs || []).find((d: any) => d.id && d.id !== docId);
+      if (foreignNida) {
+        return {
+          ok: false,
+          statusCode: 409,
+          error: 'Namba hii ya NIDA tayari imesajiliwa kwenye akaunti nyingine ya PapoPay.',
+        };
+      }
+    } catch {}
+  }
+
   // Preserve existing balance strictly on server; new accounts start at 0
   const preservedBalance = typeof existingData?.walletBalance === 'number' ? existingData.walletBalance : 0;
 
@@ -1673,7 +1723,7 @@ export async function upsertWakalaFaceCustomer(
     enrolledAtStationId,
     biometricDeleted: false,
     ...pinFields,
-    nidaNumber: input.nidaNumber || existingData?.nidaNumber || prevVaultEntry?.dto?.nidaNumber,
+    nidaNumber: cleanNidaInput || existingData?.nidaNumber || prevVaultEntry?.dto?.nidaNumber,
     walletBalance: preservedBalance,
     role:
       existingData?.role && existingData.role !== 'customer'
@@ -1722,6 +1772,7 @@ export async function upsertWakalaFaceCustomer(
         enrolledByWakalaUid,
         enrolledByWakalaName,
         enrolledAtStationId,
+        ...(cleanNidaInput ? { nidaNumber: cleanNidaInput } : {}),
         biometricDeleted: false,
         updatedAt: new Date(),
       }));
@@ -2072,6 +2123,17 @@ export async function recordWakalaFaceTxServer(
         };
       }
 
+      if (isDebit) {
+        const unlockCheck = assertWalletOnboardingUnlocked(userData);
+        if (!unlockCheck.ok) {
+          return {
+            ok: false as const,
+            statusCode: 403,
+            error: unlockCheck.error || 'Pochi ya mteja bado haijawashwa (Weka kuanzia TZS 10,500+ na sajili Uso/Kiganja).',
+          };
+        }
+      }
+
       const terminalData = terminalSnap?.exists ? terminalSnap.data() || {} : null;
       if (terminalData && (terminalData.status === 'blocked' || terminalData.approvalStatus === 'suspended' || terminalData.biometricTerminalBlocked)) {
         return {
@@ -2204,6 +2266,13 @@ export async function recordWakalaFaceTxServer(
       }
 
       const nextBalance = type === 'deposit' ? currentBalance + netCredited : currentBalance - totalCustomerDebit;
+      const prevActivatedTotal = Number(userData.activationDepositedTotalTzs || 0);
+      const nextActivatedTotal = type === 'deposit' ? prevActivatedTotal + amt : prevActivatedTotal;
+      const shouldActivateNow =
+        type === 'deposit' &&
+        (amt >= ACTIVATION_MIN_DEPOSIT_TZS ||
+          nextActivatedTotal >= ACTIVATION_MIN_DEPOSIT_TZS ||
+          userData.walletActivated === true);
       const now = new Date();
       const nowMs = Date.now();
       const walletTxType =
@@ -2225,6 +2294,14 @@ export async function recordWakalaFaceTxServer(
           phoneNumber: userData.phoneNumber || customerPhone || cleanNorm || undefined,
           normalizedPhone: userData.normalizedPhone || cleanNorm || undefined,
           walletBalance: nextBalance,
+          ...(type === 'deposit' ? { activationDepositedTotalTzs: nextActivatedTotal } : {}),
+          ...(shouldActivateNow
+            ? {
+                walletActivated: true,
+                walletActivatedAt: userData.walletActivatedAt || now.toISOString(),
+                activationMethod: userData.activationMethod || 'wakala_cash_in',
+              }
+            : {}),
           ...(isDebit
             ? {
                 bioDailySpentDate: todayKey,

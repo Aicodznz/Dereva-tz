@@ -685,6 +685,7 @@ export type AdminWalletAction =
   | 'reset_pin'
   | 'approve_kyc'
   | 'revoke_kyc'
+  | 'activate_wallet'
   | 'create_wallet';
 
 export async function adminPerformWalletAction(
@@ -813,17 +814,31 @@ export async function adminPerformWalletAction(
     await dbAdmin.runTransaction(async (tx: any) => {
       const snap = await tx.get(userRef);
       if (!snap.exists) throw new Error('Akaunti haijapatikana.');
-      const cur = Number(snap.data()?.walletBalance || 0);
+      const curData = snap.data() || {};
+      const cur = Number(curData.walletBalance || 0);
       if (params.action === 'debit' && cur < cleanAmount) {
         throw new Error(`Salio halitoshi kukata (Ana TZS ${cur.toLocaleString()}).`);
       }
       nextBal = params.action === 'credit' ? cur + cleanAmount : Math.max(0, cur - cleanAmount);
+      const prevAct = Number(curData.activationDepositedTotalTzs || 0);
+      const nextAct = params.action === 'credit' ? prevAct + cleanAmount : prevAct;
+      const shouldAct =
+        params.action === 'credit' &&
+        (cleanAmount >= 10500 || nextAct >= 10500 || curData.walletActivated === true);
       tx.set(
         userRef,
-        {
+        cleanUndefined({
           walletBalance: nextBal,
+          ...(params.action === 'credit' ? { activationDepositedTotalTzs: nextAct } : {}),
+          ...(shouldAct
+            ? {
+                walletActivated: true,
+                walletActivatedAt: curData.walletActivatedAt || nowIso,
+                activationMethod: curData.activationMethod || 'admin_credit',
+              }
+            : {}),
           updatedAt: nowIso,
-        },
+        }),
         { merge: true }
       );
     });
@@ -1049,6 +1064,33 @@ export async function adminPerformWalletAction(
       ok: true,
       uid: targetUid,
       message: approve ? 'KYC imethibitishwa kikamilifu.' : 'Uthibitisho wa KYC umeondolewa.',
+    };
+  }
+
+  if (params.action === 'activate_wallet') {
+    const nextAct = Math.max(10500, Number(preData.activationDepositedTotalTzs || 0));
+    await userRef.set(
+      {
+        walletActivated: true,
+        walletActivatedAt: preData.walletActivatedAt || nowIso,
+        activationMethod: preData.activationMethod || 'admin_manual_activation',
+        activationDepositedTotalTzs: nextAct,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WALLET_ACTIVATED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid,
+      details: { reason },
+    });
+    return {
+      ok: true,
+      uid: targetUid,
+      phone: userPhone,
+      message: 'Pochi imewashwa (Activated) kikamilifu.',
     };
   }
 

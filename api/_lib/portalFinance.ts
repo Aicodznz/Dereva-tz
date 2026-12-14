@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import { cleanUndefined } from './getFirestoreDb.js';
 import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
-import { lookupP2PRecipientVerified, verifyAndConsumePinAttempt } from './walletEngine.js';
+import {
+  assertWalletOnboardingUnlocked,
+  lookupP2PRecipientVerified,
+  verifyAndConsumePinAttempt,
+} from './walletEngine.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
 import { computeWakalaCashOutBreakdown } from '../../src/lib/papopayFees.js';
 
@@ -1069,6 +1073,10 @@ export async function executeCustomerBillPayment(
   if (!userDoc) return { ok: false, error: 'Akaunti ya PapoWallet haijapatikana.' };
 
   const uData = userDoc.data || {};
+  const unlockCheck = assertWalletOnboardingUnlocked(uData);
+  if (!unlockCheck.ok) {
+    return { ok: false, code: unlockCheck.code, error: unlockCheck.error };
+  }
   const hasPin = Boolean(uData.walletPinHash || uData.walletPin || uData.pin);
   if (hasPin) {
     const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, userDoc.uid, String(params.pin || ''));
@@ -1247,6 +1255,10 @@ export async function executeCustomerNfcPay(
   }
 
   const uData = userDoc.data || {};
+  const unlockCheck = assertWalletOnboardingUnlocked(uData);
+  if (!unlockCheck.ok) {
+    return { ok: false, code: unlockCheck.code, error: unlockCheck.error };
+  }
   const hasPin = Boolean(uData.walletPinHash || uData.walletPin || uData.pin);
   if (hasPin && (amt >= 20_000 || params.pin)) {
     const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, userDoc.uid, String(params.pin || ''));
@@ -1414,6 +1426,11 @@ export async function executeStationQrPayment(
       }
       return { ok: false, error: 'Muamala huu tayari umekamilishwa.' };
     }
+  }
+
+  const unlockCheck = assertWalletOnboardingUnlocked(userDoc.data);
+  if (!unlockCheck.ok) {
+    return { ok: false, code: unlockCheck.code, error: unlockCheck.error };
   }
 
   const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, userDoc.uid, String(params.pin || ''));
@@ -1751,6 +1768,10 @@ export async function topUpCustomerStudentCard(
   const userRef = dbAdmin.collection('users').doc(ownerUid);
   const userSnap = await userRef.get().catch(() => null);
   const uData = userSnap?.data() || {};
+  const unlockCheck = assertWalletOnboardingUnlocked(uData);
+  if (!unlockCheck.ok) {
+    return { ok: false, code: unlockCheck.code, error: unlockCheck.error };
+  }
   if (uData.walletPinHash || uData.walletPin || uData.pin) {
     if (params.pin) {
       const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, ownerUid, String(params.pin));

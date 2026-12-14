@@ -17,6 +17,8 @@ import {
   Lock,
   SwitchCamera,
   Flashlight,
+  CreditCard,
+  MapPin,
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
@@ -61,6 +63,10 @@ interface PalmRegistrationModalProps {
   }) => void;
   initialName?: string;
   initialPhone?: string;
+  initialNida?: string;
+  hasPinSet?: boolean;
+  skipPhoneIfSet?: boolean;
+  nearbyWakalas?: Array<{ businessName?: string; stationCode?: string; location?: string }>;
   uid?: string;
   enrolledByWakalaUid?: string;
   enrolledByWakalaName?: string;
@@ -100,6 +106,10 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   onSuccess,
   initialName = '',
   initialPhone = '',
+  initialNida = '',
+  hasPinSet = false,
+  skipPhoneIfSet = true,
+  nearbyWakalas = [],
   uid,
   enrolledByWakalaUid,
   enrolledByWakalaName,
@@ -109,7 +119,9 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   const [step, setStep] = useState<Step>('info_form');
   const [fullName, setFullName] = useState(isInvalidPlaceholderName(initialName) ? '' : initialName);
   const [phone, setPhone] = useState(initialPhone);
-  const [pin, setPin] = useState('1234');
+  const [nidaNumber, setNidaNumber] = useState(initialNida);
+  const [editingPhone, setEditingPhone] = useState(false);
+  const [pin, setPin] = useState('');
   const [dailyLimit, setDailyLimit] = useState<number>(250000);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
@@ -171,9 +183,12 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
         setFullName('');
       }
       if (initialPhone) setPhone(initialPhone);
+      if (initialNida) setNidaNumber(String(initialNida).replace(/\D/g, '').slice(0, 20));
+      setEditingPhone(false);
+      setPin('');
       ensurePalmModelsLoaded().catch(() => {});
     }
-  }, [isOpen, initialName, initialPhone]);
+  }, [isOpen, initialName, initialPhone, initialNida]);
 
   const stopCamera = () => {
     setTorchEnabled(false);
@@ -293,6 +308,9 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
     }
   };
 
+  const hasSavedPhone = Boolean(skipPhoneIfSet && normalizeTzPhone(initialPhone).length >= 9);
+  const hasSavedNida = Boolean(initialNida && String(initialNida).replace(/\D/g, '').length === 20);
+
   const handleProceedToCamera = () => {
     if (!fullName.trim() || !phone.trim()) {
       toast.error('Tafadhali jaza Jina Kamili na Namba ya Simu kwanza.');
@@ -302,7 +320,12 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
       toast.error('Tafadhali andika jina halisi la mteja (sio ujumbe wa mfumo).');
       return;
     }
-    if (!/^\d{4,6}$/.test(pin.trim())) {
+    const cleanNida = nidaNumber.replace(/\D/g, '');
+    if (!hasSavedNida && cleanNida.length !== 20) {
+      toast.error('Weka Namba sahihi ya NIDA yenye tarakimu 20 kamili.');
+      return;
+    }
+    if (!hasPinSet && !/^\d{4,6}$/.test(pin.trim())) {
       toast.error('Weka PIN ya siri yenye tarakimu 4 hadi 6.');
       return;
     }
@@ -367,6 +390,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
     setTimeout(() => setAnalysisProgress(65), 350);
 
     try {
+      const cleanNida = nidaNumber.replace(/\D/g, '');
       const savedCustomer = await saveEnrolledPalmCustomer({
         uid,
         name: fullName.trim(),
@@ -383,7 +407,8 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
           modelVersion: PALM_MODEL_VERSION,
         },
         dailyLimit,
-        pin: pin.trim(),
+        nidaNumber: cleanNida.length === 20 ? cleanNida : undefined,
+        pin: !hasPinSet && /^\d{4,6}$/.test(pin.trim()) ? pin.trim() : undefined,
         enrolledByWakalaUid,
         enrolledByWakalaName,
         enrolledAtStationId,
@@ -543,10 +568,29 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
+                  {hasSavedPhone && !editingPhone ? (
+                    <div className="p-3 rounded-2xl bg-emerald-950/35 border border-emerald-500/25 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                            Namba ya Akaunti (Imethibitishwa)
+                          </p>
+                          <p className="text-xs font-mono font-bold text-white truncate">{phone}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingPhone(true)}
+                        className="text-[11px] font-bold text-teal-300 hover:underline shrink-0 cursor-pointer"
+                      >
+                        Badilisha
+                      </button>
+                    </div>
+                  ) : (
                     <div>
                       <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5 mb-1">
-                        <Phone className="w-3.5 h-3.5 text-teal-400" /> Namba ya Simu
+                        <Phone className="w-3.5 h-3.5 text-teal-400" /> Namba ya Simu (1 Namba = 1 Akaunti)
                       </label>
                       <input
                         type="tel"
@@ -556,20 +600,46 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
                         className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white font-mono text-sm focus:outline-hidden focus:border-teal-400"
                       />
                     </div>
+                  )}
+
+                  {!hasSavedNida && (
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5">
+                          <CreditCard className="w-3.5 h-3.5 text-teal-400" /> Namba ya NIDA (Tarakimu 20)
+                        </label>
+                        <span className={`text-[10px] font-mono font-bold ${nidaNumber.replace(/\D/g, '').length === 20 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                          {nidaNumber.replace(/\D/g, '').length}/20
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={24}
+                        value={nidaNumber}
+                        onChange={(e) => setNidaNumber(e.target.value.replace(/\D/g, '').slice(0, 20))}
+                        placeholder="Mf. 19950512123450000123"
+                        className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white font-mono text-sm focus:outline-hidden focus:border-teal-400"
+                      />
+                    </div>
+                  )}
+
+                  {!hasPinSet && (
                     <div>
                       <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5 mb-1">
-                        <Lock className="w-3.5 h-3.5 text-emerald-400" /> PIN ya Siri
+                        <Lock className="w-3.5 h-3.5 text-emerald-400" /> PIN ya Siri ya PapoPay (Tarakimu 4-6)
                       </label>
                       <input
                         type="password"
+                        inputMode="numeric"
                         maxLength={6}
                         value={pin}
                         onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
-                        placeholder="1234"
+                        placeholder="Weka PIN ya siri (mf. 4829)"
                         className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white font-mono text-sm tracking-widest focus:outline-hidden focus:border-teal-400"
                       />
                     </div>
-                  </div>
+                  )}
 
                   <div>
                     <label className="text-xs font-bold text-neutral-300 block mb-1">
@@ -720,9 +790,27 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
                 </div>
 
                 {(captureError || cameraError) && (
-                  <div className="w-full p-3 rounded-2xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                    <span>{captureError || cameraError}</span>
+                  <div className="w-full p-3 rounded-2xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-100 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{captureError || cameraError}</span>
+                    </div>
+                    <p className="text-[11px] text-amber-200">
+                      Kama kamera ni hafifu kwenye simu hii, tumia simu yenye kamera nzuri au tembelea <strong>Wakala wa PapoPay aliye karibu nawe</strong> akusajili.
+                    </p>
+                    {nearbyWakalas.length > 0 && (
+                      <div className="space-y-1">
+                        {nearbyWakalas.slice(0, 3).map((w, i) => (
+                          <div key={i} className="flex items-center justify-between text-[11px] bg-black/30 px-2 py-1 rounded-lg text-amber-100">
+                            <span className="flex items-center gap-1 truncate">
+                              <MapPin className="w-3 h-3 text-amber-400 shrink-0" />
+                              {w.businessName || 'Wakala wa PapoPay'}
+                            </span>
+                            <span className="font-mono text-amber-300 shrink-0">{w.stationCode || ''}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

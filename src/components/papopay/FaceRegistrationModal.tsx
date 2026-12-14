@@ -19,7 +19,10 @@ import {
   Smile,
   Eye,
   SwitchCamera,
-  Flashlight
+  Flashlight,
+  Hand,
+  CreditCard,
+  MapPin
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, FaceTrackResult } from './BiometricFaceCanvas';
@@ -61,6 +64,11 @@ interface FaceRegistrationModalProps {
   }) => void;
   initialName?: string;
   initialPhone?: string;
+  initialNida?: string;
+  hasPinSet?: boolean;
+  skipPhoneIfSet?: boolean;
+  onSwitchToPalm?: () => void;
+  nearbyWakalas?: Array<{ businessName?: string; stationCode?: string; location?: string }>;
   uid?: string;
   enrolledByWakalaUid?: string;
   enrolledByWakalaName?: string;
@@ -100,6 +108,11 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   onSuccess,
   initialName = '',
   initialPhone = '',
+  initialNida = '',
+  hasPinSet = false,
+  skipPhoneIfSet = true,
+  onSwitchToPalm,
+  nearbyWakalas = [],
   uid,
   enrolledByWakalaUid,
   enrolledByWakalaName,
@@ -109,7 +122,9 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   const [step, setStep] = useState<Step>('info_form');
   const [fullName, setFullName] = useState(initialName);
   const [phone, setPhone] = useState(initialPhone);
-  const [pin, setPin] = useState('1234');
+  const [nidaNumber, setNidaNumber] = useState(initialNida);
+  const [editingPhone, setEditingPhone] = useState(false);
+  const [pin, setPin] = useState('');
   const [dailyLimit, setDailyLimit] = useState<number>(250000);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
@@ -232,8 +247,11 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       steadyFramesRef.current = 0;
       stageBlinkBaseRef.current = 0;
       setFullName(initialName && initialName !== 'Mteja Mpya' ? initialName : '');
-      setPhone(initialPhone && initialPhone !== '0755 000 111' ? initialPhone : '');
-      setPin('1234');
+      const cleanInitPhone = initialPhone && initialPhone !== '0755 000 111' ? initialPhone : '';
+      setPhone(cleanInitPhone);
+      setNidaNumber(initialNida ? String(initialNida).replace(/\D/g, '').slice(0, 20) : '');
+      setEditingPhone(false);
+      setPin('');
       const generatedId = `EMB-TZ-${Math.floor(1000 + Math.random() * 9000)}-REG`;
       setEmbeddingId(generatedId);
       ensureFaceModelsLoaded().catch(() => {});
@@ -241,11 +259,14 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
     } else if (!isOpen) {
       stopCamera();
     }
-  }, [isOpen, initialName, initialPhone]);
+  }, [isOpen, initialName, initialPhone, initialNida]);
 
   useEffect(() => {
     return () => stopCamera();
   }, []);
+
+  const hasSavedPhone = Boolean(skipPhoneIfSet && normalizeTzPhone(initialPhone).length >= 9);
+  const hasSavedNida = Boolean(initialNida && String(initialNida).replace(/\D/g, '').length === 20);
 
   const handleProceedToCamera = () => {
     if (!fullName.trim() || fullName.trim().length < 2) {
@@ -257,8 +278,13 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       toast.error('Tafadhali weka namba sahihi ya simu (mfano: 0754 123 456)!');
       return;
     }
-    if (!/^\d{4}$/.test(pin.trim())) {
-      toast.error('Tafadhali weka PIN ya tarakimu 4 (mfano: 4829) kwa ajili ya kutoa pesa!');
+    const cleanNida = nidaNumber.replace(/\D/g, '');
+    if (!hasSavedNida && cleanNida.length !== 20) {
+      toast.error('Weka Namba sahihi ya NIDA yenye tarakimu 20 kamili!');
+      return;
+    }
+    if (!hasPinSet && !/^\d{4}$/.test(pin.trim())) {
+      toast.error('Tafadhali weka PIN ya tarakimu 4 ya siri kwa ajili ya miamala!');
       return;
     }
     setStageIndex(0);
@@ -319,6 +345,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
 
       setAnalysisProgress(85);
       const avgQuality = Math.round(templates.reduce((s, t) => s + t.qualityScore, 0) / templates.length);
+      const cleanNida = nidaNumber.replace(/\D/g, '');
       const savedCustomer = await saveEnrolledFaceCustomer({
         uid,
         name: fullName.trim(),
@@ -334,7 +361,8 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
           modelVersion: 'resnet34-68lm-v2'
         },
         dailyLimit,
-        pin: pin.trim(),
+        nidaNumber: cleanNida.length === 20 ? cleanNida : undefined,
+        pin: !hasPinSet && /^\d{4}$/.test(pin.trim()) ? pin.trim() : undefined,
         enrolledByWakalaUid,
         enrolledByWakalaName,
         enrolledAtStationId,
@@ -631,11 +659,30 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
+                  {hasSavedPhone && !editingPhone ? (
+                    <div className="p-3 rounded-2xl bg-emerald-950/35 border border-emerald-500/25 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                            Namba ya Akaunti (Imethibitishwa)
+                          </p>
+                          <p className="text-xs font-mono font-bold text-white truncate">{phone}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingPhone(true)}
+                        className="text-[11px] font-bold text-cyan-300 hover:underline shrink-0 cursor-pointer"
+                      >
+                        Badilisha
+                      </button>
+                    </div>
+                  ) : (
                     <div>
                       <label className="text-xs font-bold text-neutral-300 block mb-1 flex items-center gap-1.5">
                         <Phone className="w-3.5 h-3.5 text-cyan-400" />
-                        Namba ya Simu: *
+                        Namba ya Simu (1 Namba = 1 Akaunti): *
                       </label>
                       <input
                         type="tel"
@@ -645,22 +692,48 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                         className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white font-mono text-sm focus:outline-hidden focus:border-cyan-400"
                       />
                     </div>
+                  )}
 
+                  {!hasSavedNida && (
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-bold text-neutral-300 flex items-center gap-1.5">
+                          <CreditCard className="w-3.5 h-3.5 text-cyan-400" />
+                          Namba ya NIDA (Tarakimu 20): *
+                        </label>
+                        <span className={`text-[10px] font-mono font-bold ${nidaNumber.replace(/\D/g, '').length === 20 ? 'text-emerald-400' : 'text-amber-300'}`}>
+                          {nidaNumber.replace(/\D/g, '').length}/20
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={24}
+                        value={nidaNumber}
+                        onChange={(e) => setNidaNumber(e.target.value.replace(/\D/g, '').slice(0, 20))}
+                        placeholder="Mf. 19950512123450000123"
+                        className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white font-mono text-sm focus:outline-hidden focus:border-cyan-400"
+                      />
+                    </div>
+                  )}
+
+                  {!hasPinSet && (
                     <div>
                       <label className="text-xs font-bold text-neutral-300 block mb-1 flex items-center gap-1.5">
                         <Lock className="w-3.5 h-3.5 text-cyan-400" />
-                        PIN ya Kutoa Pesa: *
+                        PIN ya Siri ya PapoPay (Tarakimu 4): *
                       </label>
                       <input
                         type="password"
+                        inputMode="numeric"
                         maxLength={4}
                         value={pin}
                         onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                        placeholder="1234"
+                        placeholder="Weka PIN ya siri (mf. 4829)"
                         className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 text-white font-mono text-sm tracking-widest focus:outline-hidden focus:border-cyan-400"
                       />
                     </div>
-                  </div>
+                  )}
 
                   <div>
                     <label className="text-xs font-bold text-neutral-300 block mb-1">
@@ -685,14 +758,30 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleProceedToCamera}
-                  className="w-full min-h-[44px] py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all mt-2 cursor-pointer"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>Endelea Kupiga Picha 3 za Uso</span>
-                </button>
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleProceedToCamera}
+                    className="w-full min-h-[44px] py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Endelea Kupiga Picha 3 za Uso</span>
+                  </button>
+
+                  {onSwitchToPalm && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onSwitchToPalm();
+                      }}
+                      className="w-full min-h-[42px] py-2.5 rounded-2xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-teal-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Hand className="w-4 h-4 text-teal-300" />
+                      <span>Kamera ya uso hafifu? Tumia Kiganja (Palm Pay)</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -813,9 +902,47 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                 </div>
 
                 {(captureError || cameraError) && (
-                  <div className="w-full p-3 rounded-2xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                    <span>{captureError || cameraError}</span>
+                  <div className="w-full p-3 rounded-2xl bg-rose-950/60 border border-rose-500/40 text-xs text-rose-100 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{captureError || cameraError}</span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-400/35 text-[11px] text-amber-100 space-y-1.5">
+                      <p className="font-bold text-amber-300">
+                        Uso haujapatikana au kamera ni hafifu?
+                      </p>
+                      <p>
+                        Tumia <strong>Kiganja (Palm Pay)</strong>, tumia simu yenye kamera nzuri zaidi, au tembelea <strong>Wakala wa PapoPay aliye karibu nawe</strong> akusajili.
+                      </p>
+                      {onSwitchToPalm && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopCamera();
+                            onClose();
+                            onSwitchToPalm();
+                          }}
+                          className="w-full min-h-[38px] py-2 px-3 rounded-xl bg-teal-500 hover:bg-teal-400 text-neutral-950 font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Hand className="w-3.5 h-3.5" />
+                          <span>Badilisha kwenda Kiganja (Palm Pay)</span>
+                        </button>
+                      )}
+                      {nearbyWakalas.length > 0 && (
+                        <div className="pt-1 space-y-1">
+                          <span className="text-[10px] font-bold text-amber-300 uppercase">Mawakala wa Karibu:</span>
+                          {nearbyWakalas.slice(0, 3).map((w, i) => (
+                            <div key={i} className="flex items-center justify-between text-[11px] bg-black/30 px-2 py-1 rounded-lg">
+                              <span className="flex items-center gap-1 truncate">
+                                <MapPin className="w-3 h-3 text-amber-400 shrink-0" />
+                                {w.businessName || 'Wakala wa PapoPay'}
+                              </span>
+                              <span className="font-mono text-amber-300 shrink-0">{w.stationCode || ''}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 

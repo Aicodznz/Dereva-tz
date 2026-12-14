@@ -570,7 +570,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'tinNumber', 'hotelDescription', 'location', 'nidaNumber', 'licenseNumber',
         'wakalaId', 'wakalaStationId', 'wakalaCode', 'wakalaBusinessName', 'agentName',
         'posTerminalId', 'merchantStationId', 'merchantCategory', 'merchantStoreName',
-        'ownerName', 'settlementAccount'
+        'ownerName', 'settlementAccount',
+        'hasFaceEnrolled', 'facePhotoUrl', 'faceEmbeddingId', 'faceRegisteredAt',
+        'hasPalmEnrolled', 'palmPhotoUrl', 'palmEmbeddingId', 'palmRegisteredAt',
+        'walletActivated', 'activationDepositedTotalTzs', 'walletBalance'
       ];
       if (extraData) {
         Object.keys(extraData).forEach(key => {

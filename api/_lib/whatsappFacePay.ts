@@ -7,7 +7,7 @@ import {
 } from '../_lib/papoWalletSettlement.js';
 import { markEnhancedPaymentLinkPaid } from '../_lib/whatsappFlows.js';
 import { verifyBiometricAssertionToken } from '../_lib/wakalaFaceSync.js';
-import { verifyAndConsumePinAttempt } from '../_lib/walletEngine.js';
+import { assertWalletOnboardingUnlocked, verifyAndConsumePinAttempt } from '../_lib/walletEngine.js';
 
 export type FaceChallengeKind = 'smile' | 'two_fingers' | 'thumbs_up' | 'frontal_clear';
 
@@ -730,6 +730,14 @@ export async function processWhatsAppFaceCheckoutFromWeb(
     return {
       statusCode: 403,
       payload: { ok: false, error: 'Akaunti ya PapoPay imegandishwa kwa sasa.' },
+    };
+  }
+
+  const unlockCheck = assertWalletOnboardingUnlocked(payerProfile.data);
+  if (!unlockCheck.ok) {
+    return {
+      statusCode: 403,
+      payload: { ok: false, code: unlockCheck.code, error: unlockCheck.error },
     };
   }
 

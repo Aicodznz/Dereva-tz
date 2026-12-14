@@ -5,7 +5,7 @@ import {
   normalizeTz9Digits,
   verifySecretPassword,
 } from './userAuth.js';
-import { verifyAndConsumePinAttempt } from './walletEngine.js';
+import { assertWalletOnboardingUnlocked, verifyAndConsumePinAttempt } from './walletEngine.js';
 
 const EPHEMERAL_STAFF_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -1155,6 +1155,10 @@ export async function executeOrderCheckoutServer(
       const userSnap = await tx.get(userRef);
       if (!userSnap?.exists) throw new Error('USER_NOT_FOUND');
       const uData = userSnap.data() || {};
+      const unlockCheck = assertWalletOnboardingUnlocked(uData);
+      if (!unlockCheck.ok) {
+        throw new Error(`WALLET_LOCKED:${unlockCheck.error}`);
+      }
       const nowIso = new Date().toISOString();
 
       if (params.mode === 'wallet') {
@@ -1255,6 +1259,9 @@ export async function executeOrderCheckoutServer(
     return { ok: true, orderId, bookingCode, totalAmount, newBalance, newCreditUsed };
   } catch (err: any) {
     const msg = String(err?.message || '');
+    if (msg.startsWith('WALLET_LOCKED:')) {
+      return { ok: false, statusCode: 403, error: msg.slice('WALLET_LOCKED:'.length) };
+    }
     if (msg.startsWith('INSUFFICIENT:')) {
       return { ok: false, statusCode: 402, error: 'Salio la PapoWallet halitoshi kukamilisha oda hii.' };
     }

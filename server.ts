@@ -63,11 +63,15 @@ import {
   SUPPORTED_MOBILE_MONEY_NETWORKS,
 } from "./api/_lib/payoutProviders";
 import {
+  ACTIVATION_MIN_DEPOSIT_TZS,
   adminProcessPayoutAction,
+  assertWalletOnboardingUnlocked,
   executeSecureMobileWithdrawal,
   executeSecureP2PTransfer,
   getUserWalletTransactions,
+  isUserWalletActivated,
   lookupP2PRecipientVerified,
+  normalizeNidaDigits,
   updatePapoPayTreasuryConfig,
   updateWalletSecurityProfile,
 } from "./api/_lib/walletEngine";
@@ -1705,12 +1709,90 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
+  // Pre-registration Uniqueness Check (1 Phone = 1 Account, Unique NIDA; Duplicate Full Names ARE allowed)
+  app.post("/api/auth/check-registration", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const rawPhone = String(body.phone || "").trim();
+      const rawNida = String(body.nidaNumber || "").trim();
+      const digits = rawPhone.replace(/\D/g, "");
+      const cleanNida = normalizeNidaDigits(rawNida);
+
+      let phoneExists = false;
+      let hasBiometric = false;
+      let nidaExists = false;
+
+      if (dbAdmin && digits.length >= 9) {
+        const last9 = digits.slice(-9);
+        const variants = [`+255${last9}`, `255${last9}`, `0${last9}`];
+        const [qNorm, qPhone, qPhoneNum] = await Promise.all([
+          dbAdmin.collection("users").where("normalizedPhone", "in", [`0${last9}`, `255${last9}`]).limit(3).get().catch(() => null),
+          dbAdmin.collection("users").where("phone", "in", variants).limit(3).get().catch(() => null),
+          dbAdmin.collection("users").where("phoneNumber", "in", variants).limit(3).get().catch(() => null),
+        ]);
+        const matched = [...(qNorm?.docs || []), ...(qPhone?.docs || []), ...(qPhoneNum?.docs || [])];
+        if (matched.length > 0) {
+          phoneExists = true;
+          hasBiometric = matched.some((d: any) => {
+            const ud = d.data() || {};
+            return Boolean(ud.hasFaceEnrolled || ud.hasPalmEnrolled || ud.encryptedFaceBundle || ud.encryptedPalmBundle);
+          });
+        }
+      }
+
+      if (dbAdmin && cleanNida.length === 20) {
+        const qNida = await dbAdmin.collection("users").where("nidaNumber", "==", cleanNida).limit(2).get().catch(() => null);
+        if (qNida && !qNida.empty) {
+          nidaExists = true;
+        }
+      }
+
+      return res.json({
+        ok: true,
+        phoneExists,
+        nidaExists,
+        hasBiometric,
+        message: phoneExists
+          ? "Namba hii tayari imesajiliwa kwenye PapoPay, tafadhali ingia (Login) au weka namba nyingine."
+          : nidaExists
+          ? "Namba hii ya NIDA tayari imesajiliwa kwenye akaunti nyingine ya PapoPay."
+          : "",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhakiki usajili." });
+    }
+  });
+
   // Mongike Payment Initiation Proxy
   app.post("/api/payments/initiate", async (req, res) => {
     const { order_id, amount, buyer_phone, fee_payer, collection } = req.body || {};
+    const cleanOrderId = String(order_id || "").trim();
+    const numericAmount = Math.round(Number(amount) || 0);
+    if (dbAdmin && cleanOrderId) {
+      try {
+        const targetCol = collection === "rides" ? "rides" : "orders";
+        const oSnap = await dbAdmin.collection(targetCol).doc(cleanOrderId).get().catch(() => null);
+        const oData = oSnap?.data() || null;
+        if (oData && (oData.paymentPurpose === "wallet_topup" || oData.orderType === "wallet_topup")) {
+          const topUpUser = await findOrEnsureWalletUser(dbAdmin, {
+            uid: oData.payerUid || oData.uid,
+            phone: oData.customerPhone || oData.buyerPhone || String(buyer_phone || ""),
+            createIfMissing: false,
+          }).catch(() => null);
+          if (topUpUser && !isUserWalletActivated(topUpUser.data) && numericAmount < ACTIVATION_MIN_DEPOSIT_TZS) {
+            return res.status(400).json({
+              status: "error",
+              code: "ACTIVATION_MIN_DEPOSIT",
+              message: `Kiwango cha chini cha kuwasha pochi kwa mara ya kwanza ni TZS ${ACTIVATION_MIN_DEPOSIT_TZS.toLocaleString()}.`,
+            });
+          }
+        }
+      } catch {}
+    }
+
     const result = await initiateMongikePayment(
       {
-        orderId: String(order_id || ""),
+        orderId: cleanOrderId,
         amount: Number(amount) || 0,
         buyerPhone: String(buyer_phone || ""),
         feePayer: fee_payer === "CUSTOMER" ? "CUSTOMER" : "MERCHANT",
@@ -2547,6 +2629,15 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!authRes.ok || !authRes.user) {
         return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
       }
+      if (dbAdmin) {
+        const uSnap = await dbAdmin.collection("users").doc(authRes.user.uid).get().catch(() => null);
+        if (uSnap?.exists) {
+          const unlockCheck = assertWalletOnboardingUnlocked(uSnap.data() || {});
+          if (!unlockCheck.ok) {
+            return res.status(403).json({ ok: false, code: unlockCheck.code, error: unlockCheck.error });
+          }
+        }
+      }
       const body = req.body || {};
       const amount = Math.round(Number(body.amount || 0));
       if (!Number.isFinite(amount) || amount < 100 || amount > 50_000_000) {
@@ -2849,6 +2940,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         username: summary.username || null,
         hasPinSet: Boolean(summary.hasPinSet),
         verified: Boolean(summary.verified),
+        hasFaceEnrolled: Boolean(summary.hasFaceEnrolled),
+        hasPalmEnrolled: Boolean(summary.hasPalmEnrolled),
+        hasNidaSet: Boolean(summary.hasNidaSet),
+        walletActivated: Boolean(summary.walletActivated),
+        activationDepositedTotalTzs: Number(summary.activationDepositedTotalTzs || 0),
+        minActivationDepositTzs: Number(summary.minActivationDepositTzs || 10500),
         phone: summary.phone || null,
         transactions: summary.transactions || [],
       });
@@ -2863,6 +2960,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         username: null,
         hasPinSet: false,
         verified: false,
+        hasFaceEnrolled: false,
+        hasPalmEnrolled: false,
+        hasNidaSet: false,
+        walletActivated: false,
+        activationDepositedTotalTzs: 0,
+        minActivationDepositTzs: 10500,
         transactions: [],
       });
     }
@@ -3073,6 +3176,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         callerIdToken,
         displayName: typeof body.displayName === "string" ? body.displayName : undefined,
         username: typeof body.username === "string" ? body.username : undefined,
+        nidaNumber: typeof body.nidaNumber === "string" ? body.nidaNumber : undefined,
         newPin: typeof body.newPin === "string" ? body.newPin : undefined,
         currentPin: typeof body.currentPin === "string" ? body.currentPin : undefined,
       });
@@ -3265,6 +3369,15 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(404).json({ ok: false, error: "Akaunti ya PapoPay haikupatikana." });
       }
 
+      const isActivated = isUserWalletActivated(walletUser.data);
+      if (!isActivated && amount < ACTIVATION_MIN_DEPOSIT_TZS) {
+        return res.status(400).json({
+          ok: false,
+          code: "ACTIVATION_MIN_DEPOSIT",
+          error: `Kiwango cha chini cha kuwasha pochi ya PapoPay kwa mara ya kwanza ni TZS ${ACTIVATION_MIN_DEPOSIT_TZS.toLocaleString()}.`,
+        });
+      }
+
       const settings = await getPapoPayTreasurySettings(dbAdmin);
       const depFee = computeDepositFeeBreakdown(amount, settings);
       const refCode = `CPDEP-${String(Date.now()).slice(-7)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
@@ -3322,8 +3435,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           await dbAdmin.collection("orders").doc(refCode).set({
             id: refCode,
             orderType: "wallet_topup",
+            paymentPurpose: "wallet_topup",
             uid: walletUser.uid,
+            payerUid: walletUser.uid,
             buyerPhone: formattedPhone,
+            customerPhone: formattedPhone,
+            customerName: walletUser.data?.displayName || walletUser.data?.fullName || "Mteja wa PapoPay",
             paymentMethod: "lipanamba",
             lipaNambaRef: refCode,
             amount: depFee.amount,
@@ -3360,8 +3477,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       await dbAdmin.collection("orders").doc(refCode).set({
         id: refCode,
         orderType: "wallet_topup",
+        paymentPurpose: "wallet_topup",
         uid: walletUser.uid,
+        payerUid: walletUser.uid,
         buyerPhone: formattedPhone,
+        customerPhone: formattedPhone,
+        customerName: walletUser.data?.displayName || walletUser.data?.fullName || "Mteja wa PapoPay",
         paymentMethod: method,
         lipaNambaRef: refCode,
         amount: depFee.amount,
