@@ -8,6 +8,8 @@ interface PapoHeroMascotProps {
   size?: number;
   animate?: boolean;
   isSpeaking?: boolean;
+  isDragging?: boolean;
+  isHeld?: boolean;
   variant?: 'full' | 'peek';
   className?: string;
 }
@@ -54,6 +56,8 @@ export default function PapoHeroMascot({
   size = 76,
   animate = true,
   isSpeaking = false,
+  isDragging = false,
+  isHeld = false,
   variant = 'full',
   className = '',
 }: PapoHeroMascotProps) {
@@ -139,20 +143,24 @@ export default function PapoHeroMascot({
       className={`relative inline-flex items-center justify-center select-none ${className}`}
       style={{ width: size, height }}
       animate={
-        shouldAnimate
-          ? {
-              y: [0, -5, 0],
-            }
-          : undefined
+        isDragging
+          ? { y: -4, rotate: 8, scale: 1.06 }
+          : isHeld
+          ? { y: -3, scale: 1.09 }
+          : shouldAnimate
+          ? { y: [0, -5, 0], rotate: 0, scale: 1 }
+          : { y: 0, rotate: 0, scale: 1 }
       }
       transition={
-        shouldAnimate
+        isDragging || isHeld
+          ? { type: 'spring', stiffness: 360, damping: 20 }
+          : shouldAnimate
           ? {
               duration: 2.6,
               repeat: Infinity,
               ease: 'easeInOut',
             }
-          : undefined
+          : { duration: 0.2 }
       }
     >
       <svg
@@ -198,8 +206,20 @@ export default function PapoHeroMascot({
 
         {/* FLOWING TANZANIA SUPERHERO CAPE */}
         <motion.g
-          animate={shouldAnimate ? { rotate: [-2.5, 2.5, -2.5], skewX: [-1.5, 1.5, -1.5] } : undefined}
-          transition={shouldAnimate ? { duration: 2.2, repeat: Infinity, ease: 'easeInOut' } : undefined}
+          animate={
+            isDragging
+              ? { rotate: [-6, 7, -6], skewX: [-4, 4, -4] }
+              : shouldAnimate
+              ? { rotate: [-2.5, 2.5, -2.5], skewX: [-1.5, 1.5, -1.5] }
+              : undefined
+          }
+          transition={
+            isDragging
+              ? { duration: 0.55, repeat: Infinity, ease: 'easeInOut' }
+              : shouldAnimate
+              ? { duration: 2.2, repeat: Infinity, ease: 'easeInOut' }
+              : undefined
+          }
           style={{ transformOrigin: '58px 76px' }}
         >
           <g clipPath={`url(#cape-clip-${uid})`}>
@@ -220,8 +240,20 @@ export default function PapoHeroMascot({
         {/* SUPERHERO LEGS & CHUNKY BOOTS */}
         {/* Left Leg */}
         <motion.g
-          animate={shouldAnimate ? { rotate: [-3, 3, -3] } : undefined}
-          transition={shouldAnimate ? { duration: 1.8, repeat: Infinity, ease: 'easeInOut' } : undefined}
+          animate={
+            isDragging
+              ? { rotate: [10, 15, 10] }
+              : shouldAnimate
+              ? { rotate: [-3, 3, -3] }
+              : undefined
+          }
+          transition={
+            isDragging
+              ? { duration: 0.45, repeat: Infinity, ease: 'easeInOut' }
+              : shouldAnimate
+              ? { duration: 1.8, repeat: Infinity, ease: 'easeInOut' }
+              : undefined
+          }
           style={{ transformOrigin: '48px 104px' }}
         >
           <rect x="39" y="102" width="17" height="22" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.8" />
@@ -237,12 +269,34 @@ export default function PapoHeroMascot({
           <path d="M32 134 L56 134 L56 137 C56 138.5, 54 139, 51 139 L35 139 C33 139, 31.5 137, 32 134 Z" fill="#FFFFFF" stroke="#151B30" strokeWidth="1.6" />
           <line x1="34" y1="138.2" x2="54" y2="138.2" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
           <path d="M37 128 Q43 125 49 128" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
+          {isDragging && (
+            <motion.g
+              animate={{ scaleY: [0.85, 1.25, 0.85], opacity: [0.85, 1, 0.85] }}
+              transition={{ duration: 0.25, repeat: Infinity }}
+              style={{ transformOrigin: '44px 140px' }}
+            >
+              <path d="M38 140 L44 152 L50 140 Z" fill="#00D4FF" />
+              <path d="M40.5 140 L44 148 L47.5 140 Z" fill="#FFD60A" />
+            </motion.g>
+          )}
         </motion.g>
 
         {/* Right Leg */}
         <motion.g
-          animate={shouldAnimate ? { rotate: [3, -3, 3] } : undefined}
-          transition={shouldAnimate ? { duration: 1.8, repeat: Infinity, ease: 'easeInOut' } : undefined}
+          animate={
+            isDragging
+              ? { rotate: [13, 18, 13] }
+              : shouldAnimate
+              ? { rotate: [3, -3, 3] }
+              : undefined
+          }
+          transition={
+            isDragging
+              ? { duration: 0.45, repeat: Infinity, ease: 'easeInOut' }
+              : shouldAnimate
+              ? { duration: 1.8, repeat: Infinity, ease: 'easeInOut' }
+              : undefined
+          }
           style={{ transformOrigin: '72px 104px' }}
         >
           <rect x="64" y="102" width="17" height="22" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.8" />
@@ -258,6 +312,16 @@ export default function PapoHeroMascot({
           <path d="M64 134 L88 134 C88.5 137, 87 139, 85 139 L69 139 C66 139, 64 138.5, 64 137 Z" fill="#FFFFFF" stroke="#151B30" strokeWidth="1.6" />
           <line x1="66" y1="138.2" x2="86" y2="138.2" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
           <path d="M71 128 Q77 125 83 128" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
+          {isDragging && (
+            <motion.g
+              animate={{ scaleY: [0.9, 1.3, 0.9], opacity: [0.85, 1, 0.85] }}
+              transition={{ duration: 0.25, repeat: Infinity }}
+              style={{ transformOrigin: '76px 140px' }}
+            >
+              <path d="M70 140 L76 152 L82 140 Z" fill="#00D4FF" />
+              <path d="M72.5 140 L76 148 L79.5 140 Z" fill="#FFD60A" />
+            </motion.g>
+          )}
         </motion.g>
 
         {/* HERO LEFT ARM (Thumbs-Up / Wave Pose) */}
@@ -367,45 +431,52 @@ export default function PapoHeroMascot({
         <path d="M42 44 Q48 41 53 44" stroke="#151B30" strokeWidth="2.2" strokeLinecap="round" fill="none" />
         <path d="M67 44 Q72 41 78 44" stroke="#151B30" strokeWidth="2.2" strokeLinecap="round" fill="none" />
 
-        {/* Big Cartoon Eyes with Gentle Blink */}
-        <motion.g
-          animate={
-            shouldAnimate
-              ? {
-                  scaleY: [1, 1, 1, 0.08, 1, 1],
-                }
-              : undefined
-          }
-          transition={
-            shouldAnimate
-              ? {
-                  duration: 4.4,
-                  repeat: Infinity,
-                  times: [0, 0.86, 0.9, 0.93, 0.96, 1],
-                }
-              : undefined
-          }
-          style={{ transformOrigin: '60px 52px' }}
-        >
-          <circle cx="48.5" cy="52" r="7.2" fill="#151B30" />
-          <circle cx="48.5" cy="52" r="5.5" fill="#0284C7" />
-          <circle cx="48.5" cy="52" r="3.6" fill="#0F172A" />
-          <circle cx="46.6" cy="49.7" r="1.9" fill="#FFFFFF" />
-          <circle cx="50.8" cy="54.2" r="0.95" fill="#FFFFFF" />
+        {/* Big Cartoon Eyes with Gentle Blink or Joyful Hold Squint */}
+        {isHeld ? (
+          <g>
+            <path d="M42 53 Q48.5 46 55 53" stroke="#151B30" strokeWidth="3.2" strokeLinecap="round" fill="none" />
+            <path d="M65 53 Q71.5 46 78 53" stroke="#151B30" strokeWidth="3.2" strokeLinecap="round" fill="none" />
+          </g>
+        ) : (
+          <motion.g
+            animate={
+              shouldAnimate
+                ? {
+                    scaleY: [1, 1, 1, 0.08, 1, 1],
+                  }
+                : undefined
+            }
+            transition={
+              shouldAnimate
+                ? {
+                    duration: 4.4,
+                    repeat: Infinity,
+                    times: [0, 0.86, 0.9, 0.93, 0.96, 1],
+                  }
+                : undefined
+            }
+            style={{ transformOrigin: '60px 52px' }}
+          >
+            <circle cx="48.5" cy="52" r="7.2" fill="#151B30" />
+            <circle cx="48.5" cy="52" r="5.5" fill="#0284C7" />
+            <circle cx="48.5" cy="52" r="3.6" fill="#0F172A" />
+            <circle cx="46.6" cy="49.7" r="1.9" fill="#FFFFFF" />
+            <circle cx="50.8" cy="54.2" r="0.95" fill="#FFFFFF" />
 
-          <circle cx="71.5" cy="52" r="7.2" fill="#151B30" />
-          <circle cx="71.5" cy="52" r="5.5" fill="#0284C7" />
-          <circle cx="71.5" cy="52" r="3.6" fill="#0F172A" />
-          <circle cx="69.6" cy="49.7" r="1.9" fill="#FFFFFF" />
-          <circle cx="73.8" cy="54.2" r="0.95" fill="#FFFFFF" />
-        </motion.g>
+            <circle cx="71.5" cy="52" r="7.2" fill="#151B30" />
+            <circle cx="71.5" cy="52" r="5.5" fill="#0284C7" />
+            <circle cx="71.5" cy="52" r="3.6" fill="#0F172A" />
+            <circle cx="69.6" cy="49.7" r="1.9" fill="#FFFFFF" />
+            <circle cx="73.8" cy="54.2" r="0.95" fill="#FFFFFF" />
+          </motion.g>
+        )}
 
         {/* Cute Rosy Cheeks */}
-        <ellipse cx="40.5" cy="60" rx="4.2" ry="2.2" fill="#FB7185" fillOpacity="0.55" />
-        <ellipse cx="79.5" cy="60" rx="4.2" ry="2.2" fill="#FB7185" fillOpacity="0.55" />
+        <ellipse cx="40.5" cy="60" rx="4.2" ry="2.2" fill="#FB7185" fillOpacity={isHeld ? '0.8' : '0.55'} />
+        <ellipse cx="79.5" cy="60" rx="4.2" ry="2.2" fill="#FB7185" fillOpacity={isHeld ? '0.8' : '0.55'} />
 
         {/* Happy Smile */}
-        {isSpeaking ? (
+        {isSpeaking || isHeld || isDragging ? (
           <>
             <path d="M52 60 Q60 69 68 60 Z" fill="#991B1B" stroke="#151B30" strokeWidth="2.2" strokeLinejoin="round" />
             <path d="M55 64 Q60 67 65 64" fill="#FB7185" />

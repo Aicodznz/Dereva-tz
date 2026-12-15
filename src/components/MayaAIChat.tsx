@@ -102,6 +102,12 @@ export default function MayaAIChat() {
   );
 
   const isDraggingFabRef = useRef(false);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTriggeredRef = useRef(false);
+  const fabContainerRef = useRef<HTMLDivElement>(null);
+  const [isFabDragging, setIsFabDragging] = useState(false);
+  const [isFabHeld, setIsFabHeld] = useState(false);
+  const [isHeroQuickMenuOpen, setIsHeroQuickMenuOpen] = useState(false);
   const recognitionRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -115,6 +121,17 @@ export default function MayaAIChat() {
     window.addEventListener('whatsapp_modal_state', handler);
     return () => window.removeEventListener('whatsapp_modal_state', handler);
   }, []);
+
+  useEffect(() => {
+    if (!isHeroQuickMenuOpen) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (fabContainerRef.current && !fabContainerRef.current.contains(e.target as Node)) {
+        setIsHeroQuickMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    return () => window.removeEventListener('pointerdown', handleOutside);
+  }, [isHeroQuickMenuOpen]);
 
   // Automatic AI Role Detection (Strict auth check + route-aware customer storefront guard)
   useEffect(() => {
@@ -708,9 +725,9 @@ export default function MayaAIChat() {
   };
 
   const getRoleTitle = () => {
-    if (activeRole === 'dereva') return 'SAFARI DEREVA AI';
-    if (activeRole === 'vendor') return 'BIASHARA VENDOR AI';
-    return 'MAYA MTEJA AI';
+    if (activeRole === 'dereva') return 'PAPO HERO DEREVA AI';
+    if (activeRole === 'vendor') return 'PAPO HERO VENDOR AI';
+    return 'PAPO HERO AI';
   };
 
   const getRoleSubtitle = () => {
@@ -742,15 +759,25 @@ export default function MayaAIChat() {
       {/* FLOATING DRAGGABLE PAPO HERO AI MASCOT OR PEEKING EDGE TAB */}
       {!isFabHidden ? (
         <motion.div
+          ref={fabContainerRef}
           data-maya-fab="true"
           drag
-          dragConstraints={{ left: -8, right: 280, top: -220, bottom: 260 }}
+          dragConstraints={{ left: -8, right: 270, top: -480, bottom: 64 }}
           dragElastic={0.08}
           dragMomentum={false}
           onDragStart={() => {
+            if (holdTimerRef.current) {
+              clearTimeout(holdTimerRef.current);
+              holdTimerRef.current = null;
+            }
             isDraggingFabRef.current = true;
+            longPressTriggeredRef.current = false;
+            setIsFabHeld(false);
+            setIsHeroQuickMenuOpen(false);
+            setIsFabDragging(true);
           }}
           onDragEnd={() => {
+            setIsFabDragging(false);
             setTimeout(() => {
               isDraggingFabRef.current = false;
             }, 140);
@@ -758,15 +785,100 @@ export default function MayaAIChat() {
           initial={{ scale: 0.7, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           whileHover={{ scale: 1.06 }}
-          whileTap={{ scale: 0.94 }}
           className="maya-ai-fab-container fixed bottom-20 sm:bottom-20 left-2 sm:left-4 z-[160] touch-none select-none group"
         >
           <div className="relative flex flex-col items-center">
+            {/* Flying or Held Reaction Speech Tag */}
+            <AnimatePresence>
+              {(isFabDragging || (isFabHeld && !isHeroQuickMenuOpen)) && (
+                <motion.div
+                  initial={{ opacity: 0, y: 6, scale: 0.85 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 4, scale: 0.85 }}
+                  className="absolute -top-8 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-full bg-[#151B30] text-white text-[10px] font-bold border border-cyan-400/50 shadow-lg whitespace-nowrap pointer-events-none"
+                >
+                  {isFabDragging ? 'Tunapaa! 🚀' : 'Nipo tayari! ⚡'}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Long-Press Quick Hero Action Menu */}
+            <AnimatePresence>
+              {isHeroQuickMenuOpen && !isFabDragging && (
+                <motion.div
+                  initial={{ opacity: 0, y: 10, scale: 0.9 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 8, scale: 0.9 }}
+                  transition={{ duration: 0.16 }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute bottom-full left-0 mb-2 z-30 w-44 p-1.5 rounded-2xl bg-[#151B30]/95 text-white border border-cyan-400/40 shadow-2xl backdrop-blur-md space-y-1"
+                >
+                  <div className="px-2 py-1 text-[10px] font-bold text-amber-300 border-b border-white/10 flex items-center justify-between">
+                    <span>Vitendo vya Haraka</span>
+                    <button
+                      type="button"
+                      onClick={() => setIsHeroQuickMenuOpen(false)}
+                      aria-label="Funga menyu ya haraka"
+                      className="text-white/60 hover:text-white p-0.5 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsHeroQuickMenuOpen(false);
+                      setIsOpen(true);
+                      setTimeout(() => toggleListening(), 220);
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
+                  >
+                    <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Ongea kwa Sauti</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsHeroQuickMenuOpen(false);
+                      navigate('/taxi');
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
+                  >
+                    <Car className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Ita Boda / Taxi</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsHeroQuickMenuOpen(false);
+                      navigate('/papopay');
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
+                  >
+                    <Wallet className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span>Fungua PapoPay</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsHeroQuickMenuOpen(false);
+                      toggleFabHidden(true);
+                    }}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left text-white/80 cursor-pointer"
+                  >
+                    <EyeOff className="w-3.5 h-3.5 text-neutral-300 shrink-0" />
+                    <span>Ficha Pembeni</span>
+                  </button>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             {/* Discreet Hide / Tuck button */}
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                setIsHeroQuickMenuOpen(false);
                 toggleFabHidden(true);
               }}
               aria-label="Ficha msaidizi wa AI pembeni"
@@ -776,15 +888,49 @@ export default function MayaAIChat() {
               <EyeOff className="w-3 h-3" />
             </button>
 
-            {/* Interactive Superhero Mascot Trigger */}
+            {/* Interactive Superhero Mascot Trigger (Tap = Chat, Hold = Quick Menu, Drag = Fly) */}
             <button
               type="button"
+              onPointerDown={() => {
+                longPressTriggeredRef.current = false;
+                setIsFabHeld(true);
+                if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+                holdTimerRef.current = setTimeout(() => {
+                  if (!isDraggingFabRef.current) {
+                    longPressTriggeredRef.current = true;
+                    setIsHeroQuickMenuOpen(true);
+                    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                      navigator.vibrate(18);
+                    }
+                  }
+                }, 420);
+              }}
+              onPointerUp={() => {
+                setIsFabHeld(false);
+                if (holdTimerRef.current) {
+                  clearTimeout(holdTimerRef.current);
+                  holdTimerRef.current = null;
+                }
+              }}
+              onPointerCancel={() => {
+                setIsFabHeld(false);
+                if (holdTimerRef.current) {
+                  clearTimeout(holdTimerRef.current);
+                  holdTimerRef.current = null;
+                }
+              }}
+              onContextMenu={(e) => e.preventDefault()}
               onClick={() => {
                 if (isDraggingFabRef.current) return;
+                if (longPressTriggeredRef.current) {
+                  longPressTriggeredRef.current = false;
+                  return;
+                }
+                setIsHeroQuickMenuOpen(false);
                 setIsOpen((prev) => !prev);
               }}
-              aria-label="Fungua Papo Hero AI"
-              title="Bofya kuzungumza na Papo Hero AI (au kokota kusogeza)"
+              aria-label="Fungua Papo Hero AI (Shikilia kwa vitendo vya haraka)"
+              title="Bofya kuongea • Shikilia kwa menyu ya haraka • Kokota kumpaa"
               className="relative flex flex-col items-center justify-center cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded-2xl p-1 min-w-[64px] min-h-[78px]"
             >
               <div className="sm:hidden">
@@ -793,6 +939,8 @@ export default function MayaAIChat() {
                   size={62}
                   animate={!isOpen}
                   isSpeaking={Boolean(currentlySpeakingId)}
+                  isDragging={isFabDragging}
+                  isHeld={isFabHeld}
                 />
               </div>
               <div className="hidden sm:block">
@@ -801,6 +949,8 @@ export default function MayaAIChat() {
                   size={74}
                   animate={!isOpen}
                   isSpeaking={Boolean(currentlySpeakingId)}
+                  isDragging={isFabDragging}
+                  isHeld={isFabHeld}
                 />
               </div>
 
