@@ -105,9 +105,25 @@ export default function MayaAIChat() {
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTriggeredRef = useRef(false);
   const fabContainerRef = useRef<HTMLDivElement>(null);
+  const dragBoundsRef = useRef<HTMLDivElement>(null);
   const [isFabDragging, setIsFabDragging] = useState(false);
   const [isFabHeld, setIsFabHeld] = useState(false);
   const [isHeroQuickMenuOpen, setIsHeroQuickMenuOpen] = useState(false);
+  const [fabPlacement, setFabPlacement] = useState<{ openDown: boolean; alignRight: boolean; badgeBelow: boolean }>({
+    openDown: false,
+    alignRight: false,
+    badgeBelow: false,
+  });
+
+  const updateFabPlacement = () => {
+    const rect = fabContainerRef.current?.getBoundingClientRect();
+    if (!rect || typeof window === 'undefined') return;
+    setFabPlacement({
+      openDown: rect.top < 240,
+      alignRight: rect.left + rect.width / 2 > window.innerWidth / 2,
+      badgeBelow: rect.top < 56,
+    });
+  };
   const recognitionRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -758,61 +774,76 @@ export default function MayaAIChat() {
     <>
       {/* FLOATING DRAGGABLE PAPO HERO AI MASCOT OR PEEKING EDGE TAB */}
       {!isFabHidden ? (
-        <motion.div
-          ref={fabContainerRef}
-          data-maya-fab="true"
-          drag
-          dragConstraints={{ left: -8, right: 270, top: -480, bottom: 64 }}
-          dragElastic={0.08}
-          dragMomentum={false}
-          onDragStart={() => {
-            if (holdTimerRef.current) {
-              clearTimeout(holdTimerRef.current);
-              holdTimerRef.current = null;
-            }
-            isDraggingFabRef.current = true;
-            longPressTriggeredRef.current = false;
-            setIsFabHeld(false);
-            setIsHeroQuickMenuOpen(false);
-            setIsFabDragging(true);
-          }}
-          onDragEnd={() => {
-            setIsFabDragging(false);
-            setTimeout(() => {
-              isDraggingFabRef.current = false;
-            }, 140);
-          }}
-          initial={{ scale: 0.7, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          whileHover={{ scale: 1.06 }}
-          className="maya-ai-fab-container fixed bottom-20 sm:bottom-20 left-2 sm:left-4 z-[160] touch-none select-none group"
-        >
-          <div className="relative flex flex-col items-center">
-            {/* Flying or Held Reaction Speech Tag */}
-            <AnimatePresence>
-              {(isFabDragging || (isFabHeld && !isHeroQuickMenuOpen)) && (
-                <motion.div
-                  initial={{ opacity: 0, y: 6, scale: 0.85 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 4, scale: 0.85 }}
-                  className="absolute -top-8 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-full bg-[#151B30] text-white text-[10px] font-bold border border-cyan-400/50 shadow-lg whitespace-nowrap pointer-events-none"
-                >
-                  {isFabDragging ? 'Tunapaa! 🚀' : 'Nipo tayari! ⚡'}
-                </motion.div>
-              )}
-            </AnimatePresence>
+        <>
+          <div
+            ref={dragBoundsRef}
+            aria-hidden="true"
+            className="fixed inset-2 pointer-events-none z-[159]"
+          />
+          <motion.div
+            ref={fabContainerRef}
+            data-maya-fab="true"
+            drag
+            dragConstraints={dragBoundsRef}
+            dragElastic={0.04}
+            dragMomentum={false}
+            onDragStart={() => {
+              if (holdTimerRef.current) {
+                clearTimeout(holdTimerRef.current);
+                holdTimerRef.current = null;
+              }
+              isDraggingFabRef.current = true;
+              longPressTriggeredRef.current = false;
+              setIsFabHeld(false);
+              setIsHeroQuickMenuOpen(false);
+              updateFabPlacement();
+              setIsFabDragging(true);
+            }}
+            onDrag={() => {
+              updateFabPlacement();
+            }}
+            onDragEnd={() => {
+              setIsFabDragging(false);
+              updateFabPlacement();
+              setTimeout(() => {
+                isDraggingFabRef.current = false;
+              }, 140);
+            }}
+            initial={{ scale: 0.7, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            whileHover={{ scale: 1.06 }}
+            className="maya-ai-fab-container fixed bottom-20 sm:bottom-20 left-2 sm:left-4 z-[160] touch-none select-none group"
+          >
+            <div className="relative flex flex-col items-center">
+              {/* Flying or Held Reaction Speech Tag */}
+              <AnimatePresence>
+                {(isFabDragging || (isFabHeld && !isHeroQuickMenuOpen)) && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 6, scale: 0.85 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 4, scale: 0.85 }}
+                    className={`absolute ${fabPlacement.badgeBelow ? '-bottom-7' : '-top-8'} ${
+                      fabPlacement.alignRight ? 'right-0' : 'left-1/2 -translate-x-1/2'
+                    } z-30 px-2.5 py-1 rounded-full bg-[#151B30] text-white text-[10px] font-bold border border-cyan-400/50 shadow-lg whitespace-nowrap pointer-events-none`}
+                  >
+                    {isFabDragging ? 'Tunapaa! 🚀' : 'Nipo tayari! ⚡'}
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
-            {/* Long-Press Quick Hero Action Menu */}
-            <AnimatePresence>
-              {isHeroQuickMenuOpen && !isFabDragging && (
-                <motion.div
-                  initial={{ opacity: 0, y: 10, scale: 0.9 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 8, scale: 0.9 }}
-                  transition={{ duration: 0.16 }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute bottom-full left-0 mb-2 z-30 w-44 p-1.5 rounded-2xl bg-[#151B30]/95 text-white border border-cyan-400/40 shadow-2xl backdrop-blur-md space-y-1"
-                >
+              {/* Long-Press Quick Hero Action Menu */}
+              <AnimatePresence>
+                {isHeroQuickMenuOpen && !isFabDragging && (
+                  <motion.div
+                    initial={{ opacity: 0, y: fabPlacement.openDown ? -10 : 10, scale: 0.9 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: fabPlacement.openDown ? -8 : 8, scale: 0.9 }}
+                    transition={{ duration: 0.16 }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className={`absolute ${fabPlacement.openDown ? 'top-full mt-2' : 'bottom-full mb-2'} ${
+                      fabPlacement.alignRight ? 'right-0' : 'left-0'
+                    } z-30 w-44 p-1.5 rounded-2xl bg-[#151B30]/95 text-white border border-cyan-400/40 shadow-2xl backdrop-blur-md space-y-1`}
+                  >
                   <div className="px-2 py-1 text-[10px] font-bold text-amber-300 border-b border-white/10 flex items-center justify-between">
                     <span>Vitendo vya Haraka</span>
                     <button
@@ -893,11 +924,13 @@ export default function MayaAIChat() {
               type="button"
               onPointerDown={() => {
                 longPressTriggeredRef.current = false;
+                updateFabPlacement();
                 setIsFabHeld(true);
                 if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
                 holdTimerRef.current = setTimeout(() => {
                   if (!isDraggingFabRef.current) {
                     longPressTriggeredRef.current = true;
+                    updateFabPlacement();
                     setIsHeroQuickMenuOpen(true);
                     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
                       navigator.vibrate(18);
@@ -961,6 +994,7 @@ export default function MayaAIChat() {
             </button>
           </div>
         </motion.div>
+        </>
       ) : (
         /* DOCKED PEEKING SUPERHERO TAB WHEN HIDDEN */
         <motion.button

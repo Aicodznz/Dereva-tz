@@ -201,26 +201,30 @@ export default function PapoHeroMascot({
           fillOpacity="0.22"
           animate={shouldAnimate ? { scaleX: [1, 0.84, 1], opacity: [0.22, 0.13, 0.22] } : undefined}
           transition={shouldAnimate ? { duration: 2.6, repeat: Infinity, ease: 'easeInOut' } : undefined}
-          style={{ transformOrigin: '60px 143px' }}
+          style={{ transformBox: 'view-box', transformOrigin: '50% 96.62%' }}
         />
 
         {/* FLOWING TANZANIA SUPERHERO CAPE */}
         <motion.g
           animate={
             isDragging
-              ? { rotate: [-6, 7, -6], skewX: [-4, 4, -4] }
+              ? { rotate: [-7, 8, -7], skewX: [-5, 5, -5] }
+              : isHeld
+              ? { rotate: [-4, 4, -4] }
               : shouldAnimate
               ? { rotate: [-2.5, 2.5, -2.5], skewX: [-1.5, 1.5, -1.5] }
               : undefined
           }
           transition={
             isDragging
-              ? { duration: 0.55, repeat: Infinity, ease: 'easeInOut' }
+              ? { duration: 0.45, repeat: Infinity, ease: 'easeInOut' }
+              : isHeld
+              ? { duration: 0.8, repeat: Infinity, ease: 'easeInOut' }
               : shouldAnimate
               ? { duration: 2.2, repeat: Infinity, ease: 'easeInOut' }
               : undefined
           }
-          style={{ transformOrigin: '58px 76px' }}
+          style={{ transformBox: 'view-box', transformOrigin: '50% 51.35%' }}
         >
           <g clipPath={`url(#cape-clip-${uid})`}>
             <rect x="4" y="74" width="110" height="54" fill="#1EB53A" />
@@ -242,19 +246,23 @@ export default function PapoHeroMascot({
         <motion.g
           animate={
             isDragging
-              ? { rotate: [10, 15, 10] }
+              ? { rotate: [12, 18, 12] }
+              : isHeld
+              ? { rotate: [-6, 6, -6] }
               : shouldAnimate
-              ? { rotate: [-3, 3, -3] }
+              ? { rotate: [-4, 4, -4] }
               : undefined
           }
           transition={
             isDragging
-              ? { duration: 0.45, repeat: Infinity, ease: 'easeInOut' }
+              ? { duration: 0.42, repeat: Infinity, ease: 'easeInOut' }
+              : isHeld
+              ? { duration: 0.7, repeat: Infinity, ease: 'easeInOut' }
               : shouldAnimate
               ? { duration: 1.8, repeat: Infinity, ease: 'easeInOut' }
               : undefined
           }
-          style={{ transformOrigin: '48px 104px' }}
+          style={{ transformBox: 'view-box', transformOrigin: '40% 70.27%' }}
         >
           <rect x="39" y="102" width="17" height="22" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.8" />
           <path d="M47 105 L47 122" stroke={palette.glow} strokeWidth="2.4" strokeLinecap="round" />
@@ -271,9 +279,9 @@ export default function PapoHeroMascot({
           <path d="M37 128 Q43 125 49 128" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
           {isDragging && (
             <motion.g
-              animate={{ scaleY: [0.85, 1.25, 0.85], opacity: [0.85, 1, 0.85] }}
-              transition={{ duration: 0.25, repeat: Infinity }}
-              style={{ transformOrigin: '44px 140px' }}
+              animate={{ scaleY: [0.85, 1.3, 0.85], opacity: [0.85, 1, 0.85] }}
+              transition={{ duration: 0.24, repeat: Infinity }}
+              style={{ transformBox: 'view-box', transformOrigin: '36.67% 94.59%' }}
             >
               <path d="M38 140 L44 152 L50 140 Z" fill="#00D4FF" />
               <path d="M40.5 140 L44 148 L47.5 140 Z" fill="#FFD60A" />
@@ -285,19 +293,23 @@ export default function PapoHeroMascot({
         <motion.g
           animate={
             isDragging
-              ? { rotate: [13, 18, 13] }
+              ? { rotate: [16, 22, 16] }
+              : isHeld
+              ? { rotate: [6, -6, 6] }
               : shouldAnimate
-              ? { rotate: [3, -3, 3] }
+              ? { rotate: [4, -4, 4] }
               : undefined
           }
           transition={
             isDragging
-              ? { duration: 0.45, repeat: Infinity, ease: 'easeInOut' }
+              ? { duration: 0.42, repeat: Infinity, ease: 'easeInOut' }
+              : isHeld
+              ? { duration: 0.7, repeat: Infinity, ease: 'easeInOut' }
               : shouldAnimate
               ? { duration: 1.8, repeat: Infinity, ease: 'easeInOut' }
               : undefined
           }
-          style={{ transformOrigin: '72px 104px' }}
+          style={{ transformBox: 'view-box', transformOrigin: '60% 70.27%' }}
         >
           <rect x="64" y="102" width="17" height="22" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.8" />
           <path d="M73 105 L73 122" stroke={palette.glow} strokeWidth="2.4" strokeLinecap="round" />
@@ -314,9 +326,9 @@ export default function PapoHeroMascot({
           <path d="M71 128 Q77 125 83 128" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
           {isDragging && (
             <motion.g
-              animate={{ scaleY: [0.9, 1.3, 0.9], opacity: [0.85, 1, 0.85] }}
-              transition={{ duration: 0.25, repeat: Infinity }}
-              style={{ transformOrigin: '76px 140px' }}
+              animate={{ scaleY: [0.9, 1.35, 0.9], opacity: [0.85, 1, 0.85] }}
+              transition={{ duration: 0.24, repeat: Infinity }}
+              style={{ transformBox: 'view-box', transformOrigin: '63.33% 94.59%' }}
             >
               <path d="M70 140 L76 152 L82 140 Z" fill="#00D4FF" />
               <path d="M72.5 140 L76 148 L79.5 140 Z" fill="#FFD60A" />
@@ -324,17 +336,38 @@ export default function PapoHeroMascot({
           )}
         </motion.g>
 
-        {/* HERO LEFT ARM (Thumbs-Up / Wave Pose) */}
+        {/* HERO LEFT ARM (Interactive Wave / Cheer / Superman Flight) */}
         <motion.g
-          animate={shouldAnimate ? { rotate: [-4, 6, -4] } : undefined}
-          transition={shouldAnimate ? { duration: 2.0, repeat: Infinity, ease: 'easeInOut' } : undefined}
-          style={{ transformOrigin: '38px 84px' }}
+          animate={
+            isDragging
+              ? { rotate: [24, 34, 24] }
+              : isHeld
+              ? { rotate: [16, 30, 16] }
+              : isSpeaking
+              ? { rotate: [-8, 18, -4, 14, -8] }
+              : shouldAnimate
+              ? { rotate: [-10, 14, -10] }
+              : undefined
+          }
+          transition={
+            isDragging
+              ? { duration: 0.4, repeat: Infinity, ease: 'easeInOut' }
+              : isHeld
+              ? { duration: 0.55, repeat: Infinity, ease: 'easeInOut' }
+              : isSpeaking
+              ? { duration: 0.9, repeat: Infinity, ease: 'easeInOut' }
+              : shouldAnimate
+              ? { duration: 1.8, repeat: Infinity, ease: 'easeInOut' }
+              : undefined
+          }
+          style={{ transformBox: 'view-box', transformOrigin: '32.5% 53.38%' }}
         >
-          <path d="M40 79 C31 79, 24 85, 22 76" stroke="#151B30" strokeWidth="12" strokeLinecap="round" />
-          <path d="M40 79 C31 79, 24 85, 22 76" stroke={palette.suit} strokeWidth="7.5" strokeLinecap="round" />
-          <rect x="15" y="72" width="13" height="6" rx="3" transform="rotate(-12 21 75)" fill={palette.primary} stroke="#151B30" strokeWidth="2" />
+          <path d="M40 79 C30 79, 24 83, 21 72" stroke="#151B30" strokeWidth="12" strokeLinecap="round" />
+          <path d="M40 79 C30 79, 24 83, 21 72" stroke={palette.suit} strokeWidth="7.5" strokeLinecap="round" />
+          <path d="M35 79 C29 79, 25 81, 22 76" stroke={palette.glow} strokeWidth="1.6" strokeLinecap="round" fill="none" />
+          <rect x="14" y="68" width="13" height="6" rx="3" transform="rotate(-14 20 71)" fill={palette.primary} stroke="#151B30" strokeWidth="2" />
           <path
-            d="M15 72 C13 68, 15 62, 18 60 C20 59, 22 61, 21 65 L25 65 C28 65, 29 68, 28 71 C27 74, 24 75, 19 75 C17 75, 16 74, 15 72 Z"
+            d="M14 68 C12 64, 14 58, 17 56 C19 55, 21 57, 20 61 L24 61 C27 61, 28 64, 27 67 C26 70, 23 71, 18 71 C16 71, 15 70, 14 68 Z"
             fill="#FFFFFF"
             stroke="#151B30"
             strokeWidth="2.4"
@@ -342,16 +375,43 @@ export default function PapoHeroMascot({
           />
         </motion.g>
 
-        {/* HERO RIGHT ARM */}
+        {/* HERO RIGHT ARM (Expressive Counter-Wave / Cheer / Flight Sweep) */}
         <motion.g
-          animate={shouldAnimate ? { rotate: [2, -3, 2] } : undefined}
-          transition={shouldAnimate ? { duration: 2.2, repeat: Infinity, ease: 'easeInOut' } : undefined}
-          style={{ transformOrigin: '82px 84px' }}
+          animate={
+            isDragging
+              ? { rotate: [-18, -28, -18] }
+              : isHeld
+              ? { rotate: [-52, -70, -52] }
+              : isSpeaking
+              ? { rotate: [10, -22, 8, -18, 10] }
+              : shouldAnimate
+              ? { rotate: [8, -14, 8] }
+              : undefined
+          }
+          transition={
+            isDragging
+              ? { duration: 0.4, repeat: Infinity, ease: 'easeInOut' }
+              : isHeld
+              ? { duration: 0.55, repeat: Infinity, ease: 'easeInOut' }
+              : isSpeaking
+              ? { duration: 0.9, repeat: Infinity, ease: 'easeInOut' }
+              : shouldAnimate
+              ? { duration: 1.8, repeat: Infinity, ease: 'easeInOut' }
+              : undefined
+          }
+          style={{ transformBox: 'view-box', transformOrigin: '67.5% 53.38%' }}
         >
-          <path d="M80 79 C89 81, 95 88, 95 96" stroke="#151B30" strokeWidth="12" strokeLinecap="round" />
-          <path d="M80 79 C89 81, 95 88, 95 96" stroke={palette.suit} strokeWidth="7.5" strokeLinecap="round" />
-          <rect x="89" y="92" width="12" height="5.5" rx="2.75" fill={palette.primary} stroke="#151B30" strokeWidth="2" />
-          <circle cx="95" cy="100" r="6" fill="#FFFFFF" stroke="#151B30" strokeWidth="2.4" />
+          <path d="M80 79 C90 80, 96 86, 98 76" stroke="#151B30" strokeWidth="12" strokeLinecap="round" />
+          <path d="M80 79 C90 80, 96 86, 98 76" stroke={palette.suit} strokeWidth="7.5" strokeLinecap="round" />
+          <path d="M85 79 C91 80, 95 83, 97 79" stroke={palette.glow} strokeWidth="1.6" strokeLinecap="round" fill="none" />
+          <rect x="92" y="72" width="13" height="6" rx="3" transform="rotate(14 98 75)" fill={palette.primary} stroke="#151B30" strokeWidth="2" />
+          <path
+            d="M105 72 C107 68, 105 62, 102 60 C100 59, 98 61, 99 65 L95 65 C92 65, 91 68, 92 71 C93 74, 96 75, 101 75 C103 75, 104 74, 105 72 Z"
+            fill="#FFFFFF"
+            stroke="#151B30"
+            strokeWidth="2.4"
+            strokeLinejoin="round"
+          />
         </motion.g>
 
         {/* SUPERHERO SUIT TORSO */}
@@ -394,9 +454,9 @@ export default function PapoHeroMascot({
         <path d="M60 28 C62 20, 61 15, 60 12" stroke="#151B30" strokeWidth="4.2" strokeLinecap="round" />
         <path d="M60 28 C62 20, 61 15, 60 12" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
         <motion.g
-          animate={shouldAnimate ? { scale: [1, 1.1, 1] } : undefined}
+          animate={shouldAnimate ? { scale: [1, 1.12, 1] } : undefined}
           transition={shouldAnimate ? { duration: 2.2, repeat: Infinity, ease: 'easeInOut' } : undefined}
-          style={{ transformOrigin: '60px 10px' }}
+          style={{ transformBox: 'view-box', transformOrigin: '50% 6.76%' }}
         >
           <circle cx="60" cy="10" r="9.5" fill="#181C30" stroke={palette.glow} strokeWidth="1.4" />
           <path
@@ -455,7 +515,7 @@ export default function PapoHeroMascot({
                   }
                 : undefined
             }
-            style={{ transformOrigin: '60px 52px' }}
+            style={{ transformBox: 'view-box', transformOrigin: '50% 35.14%' }}
           >
             <circle cx="48.5" cy="52" r="7.2" fill="#151B30" />
             <circle cx="48.5" cy="52" r="5.5" fill="#0284C7" />
