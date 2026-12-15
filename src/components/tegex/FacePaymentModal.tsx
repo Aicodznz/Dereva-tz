@@ -30,6 +30,7 @@ import {
   RegisteredFaceCustomer
 } from '../../lib/faceRegistry';
 import { toast } from 'sonner';
+import { emitHeroMood } from '../../lib/heroMascotEvents';
 
 interface FacePaymentModalProps {
   isOpen: boolean;
@@ -260,6 +261,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         setPhase('spoof_rejected');
         setErrorMessage(checkRes.message || 'Tahadhari: Jaribio la Picha/Kioo Limegunduliwa (2D Spoof Detected)');
         playStepBeep(320, 350);
+        emitHeroMood('payment_failed', 'Uthibitishaji wa uso umesitishwa — tumia uso wako halisi kwenye mwanga.', 6500);
         toast.error(checkRes.message || 'Ulinzi wa Anti-Spoofing: Jaribio la picha feki limezuiwa!', { icon: '🛡️' });
         speakInstruction('Tahadhari, mfumo umegundua picha au kioo. Malipo yamesitishwa.');
         return;
@@ -270,6 +272,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         setCapturedPhoto(null);
         setPhase('standby');
         setProgress(0);
+        emitHeroMood('payment_failed', 'Ingia kwenye akaunti kisha skani uso wako tena.', 6000);
         toast.warning(checkRes.message || 'Thibitisha kuingia kwenye akaunti yako kisha washa kamera kuskani tena.');
         return;
       }
@@ -279,6 +282,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         setCapturedPhoto(null);
         setPhase('standby');
         setProgress(0);
+        emitHeroMood('payment_failed', 'Uso haukuonekana wazi — kaa kwenye mwanga mzuri na ujaribu tena.', 6000);
         toast.warning(checkRes.message || 'Uso haukuonekana wazi. Bofya Washa Kamera na ujaribu tena kwenye mwanga mzuri.');
         return;
       }
@@ -305,6 +309,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
 
       playPaymentChime();
       triggerHapticTap();
+      emitHeroMood('payment_success', `Malipo ya TZS ${amount.toLocaleString()} yamethibitishwa! ✓`, 5500);
       speakInstruction(`Malipo yamethibitishwa kwa uso wa ${verifiedCustomer.name.split(' ')[0]}.`);
       toast.success(`Malipo ya TZS ${amount.toLocaleString()} yamethibitishwa kwa ${verifiedCustomer.name}!`, {
         icon: '✨'

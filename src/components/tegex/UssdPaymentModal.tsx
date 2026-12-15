@@ -15,6 +15,7 @@ import {
   Send,
   HelpCircle,
 } from 'lucide-react';
+import { emitHeroMood } from '../../lib/heroMascotEvents';
 
 export interface UssdPaymentModalProps {
   isOpen: boolean;
@@ -236,6 +237,7 @@ export const UssdPaymentModal: React.FC<UssdPaymentModalProps> = ({
     setErrorMessage(msg);
     setIsShaking(true);
     setPin('');
+    emitHeroMood('payment_failed', 'PIN siyo sahihi — hakikisha namba ya siri kisha jaribu tena.', 6000);
     setTimeout(() => setIsShaking(false), 500);
   };
 
@@ -273,6 +275,7 @@ export const UssdPaymentModal: React.FC<UssdPaymentModalProps> = ({
       setSmsMessage(generatedSms);
       setIsProcessing(false);
       setStage('success');
+      emitHeroMood('payment_success', `Malipo ya TZS ${amount.toLocaleString()} yamekamilika! ✓`, 5500);
 
       setTimeout(() => {
         onSuccess(randomCode, phoneNumber, operator);
@@ -281,6 +284,7 @@ export const UssdPaymentModal: React.FC<UssdPaymentModalProps> = ({
   };
 
   const handleSimulateInsufficientFunds = () => {
+    emitHeroMood('payment_failed', 'Salio halitoshi — ongeza salio au chagua njia nyingine.', 6500);
     setStage('error_insufficient');
   };
 

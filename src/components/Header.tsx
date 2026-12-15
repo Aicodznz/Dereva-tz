@@ -14,6 +14,7 @@ import WhatsAppAIAssistantModal from './common/WhatsAppAIAssistantModal';
 import SuperSplatViewerModal, { ScenePreset } from './common/SuperSplatViewerModal';
 import PapoCreditModal from './credit/PapoCreditModal';
 import { PWAInstallButton } from './common/PWAInstallButton';
+import { emitHeroMood } from '../lib/heroMascotEvents';
 
 export default function Header() {
   const { language, setLanguage, t, isRTL } = useLanguage();
@@ -39,6 +40,7 @@ export default function Header() {
         setSuperSplatScene(e.detail.scene);
       }
       setIsSuperSplatOpen(true);
+      emitHeroMood('papo_3d', 'Mandhari halisi ya 3D na Papo3D! 🌐', 0);
     };
     const handleOpenPapoCredit = () => setIsPapoCreditOpen(true);
 
@@ -508,7 +510,10 @@ export default function Header() {
       {/* SuperSplat 3D Gaussian Splatting & Virtual Tour Modal */}
       <SuperSplatViewerModal
         isOpen={isSuperSplatOpen}
-        onClose={() => setIsSuperSplatOpen(false)}
+        onClose={() => {
+          setIsSuperSplatOpen(false);
+          emitHeroMood('idle');
+        }}
         initialScene={superSplatScene}
       />
 

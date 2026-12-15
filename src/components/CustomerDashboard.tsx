@@ -23,6 +23,7 @@ import { FaceRegistrationModal } from './papopay/FaceRegistrationModal';
 import { useLanguage } from '../LanguageContext';
 import { useCart } from '../CartContext';
 import { useHeader } from '../HeaderContext';
+import { emitHeroMood } from '../lib/heroMascotEvents';
 
 export default function CustomerDashboard() {
   const navigate = useNavigate();
@@ -956,7 +957,10 @@ export default function CustomerDashboard() {
       {isPapoMapOpen && (
         <PapoMapExplorerModal
           isOpen={isPapoMapOpen}
-          onClose={() => setIsPapoMapOpen(false)}
+          onClose={() => {
+            setIsPapoMapOpen(false);
+            emitHeroMood('idle');
+          }}
           initialLocation={location}
           vendors={vendors}
           onSelectLocation={handleLocationSelect}
@@ -1125,6 +1129,7 @@ export default function CustomerDashboard() {
                           handleServiceClick(e);
                         } else {
                           setIsPapoMapOpen(true);
+                          emitHeroMood('papo_map', 'Tafuta maeneo karibu kwenye PapoMap! 📍', 0);
                         }
                       }}
                       className="flex flex-col items-center text-center group w-full gap-2 relative cursor-pointer"

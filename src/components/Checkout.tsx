@@ -43,6 +43,7 @@ import { loyaltyService } from '../services/loyaltyService';
 import { buildCustomerReceiptWhatsAppUrl, buildKitchenOrderWhatsAppUrl } from '../utils/whatsappHelper';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { initiatePayment } from '../services/paymentService';
+import { emitHeroMood } from '../lib/heroMascotEvents';
 
 export default function Checkout() {
   const { cartItems, totalAmount, clearCart } = useCart();
@@ -335,12 +336,14 @@ export default function Checkout() {
         });
         const checkoutJson = await checkoutResp.json().catch(() => ({}));
         if (!checkoutResp.ok || !checkoutJson?.ok) {
+          emitHeroMood('payment_failed', 'Malipo ya PapoCredit yameshindikana — angalia salio au chagua njia nyingine.', 6500);
           toast.error(checkoutJson?.error || 'Imeshindikana kulipa kwa PapoCredit.');
           setIsSubmitting(false);
           return;
         }
         resolvedOrderId = checkoutJson.orderId || '';
         orderData.paymentStatus = 'paid';
+        emitHeroMood('payment_success', 'Malipo ya PapoCredit yamekubaliwa! ✓', 5500);
         toast.success('Imelipwa kwa PapoCredit! 🎉', {
           description: 'Umepewa siku 7 bila riba (PapoFlex 0%).',
           icon: '💳',
@@ -429,6 +432,11 @@ export default function Checkout() {
         description: 'Tunashughulikia oda yako sasa hivi.',
         icon: '✅'
       });
+      emitHeroMood(
+        paymentMethod === 'papo_credit' ? 'payment_success' : 'celebration',
+        paymentMethod === 'papo_credit' ? 'Hongera! Malipo na oda vimekamilika ✓' : 'Hongera! Oda imetumwa kikamilifu! 🎉',
+        5500
+      );
       
       setConfirmedOrder({
         id: resolvedOrderId,
@@ -438,6 +446,7 @@ export default function Checkout() {
       clearCart();
     } catch (error) {
       console.error('Error placing order:', error);
+      emitHeroMood('payment_failed', 'Hitilafu ya mtandao/malipo — hakikisha salio kisha jaribu tena.', 6500);
       toast.error('Imeshindikana kutuma agizo lako. Jaribu tena.');
     } finally {
       setIsSubmitting(false);

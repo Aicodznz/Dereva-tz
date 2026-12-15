@@ -5,6 +5,7 @@ import { doc, getDoc, setDoc, updateDoc, serverTimestamp, collection, query, whe
 import { toast } from 'sonner';
 import { UserProfile, UserRole } from './types';
 import { logUserActivity, markUserOffline } from './utils/userActivityTracker';
+import { emitHeroMood } from './lib/heroMascotEvents';
 
 interface AuthContextType {
   user: FirebaseUser | null;
@@ -460,6 +461,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         await markUserOffline(activeUid, 'Ametoka kwenye mfumo (Logout)');
       }
+      emitHeroMood('goodbye', 'Tutaonana tena! 👋', 4000);
       await signOut(auth);
     } catch (error) {
       console.error('Logout error:', error);

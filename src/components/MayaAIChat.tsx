@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { useAuth } from '../AuthContext';
 import { getAuthHeaders } from '../lib/authHeaders';
 import PapoHeroMascot from './PapoHeroMascot';
+import { emitHeroMood, getServiceMoodFromPath, type HeroMood, type HeroMoodEventDetail } from '../lib/heroMascotEvents';
 
 export type AIRole = 'mteja' | 'dereva' | 'vendor';
 
@@ -109,8 +110,18 @@ export default function MayaAIChat() {
   const [isFabDragging, setIsFabDragging] = useState(false);
   const [isFabHeld, setIsFabHeld] = useState(false);
   const [isHeroQuickMenuOpen, setIsHeroQuickMenuOpen] = useState(false);
+  const [showMoodShowcase, setShowMoodShowcase] = useState(false);
   const [showFloatingCallout, setShowFloatingCallout] = useState(true);
   const [calloutIndex, setCalloutIndex] = useState(0);
+  const [overrideMood, setOverrideMood] = useState<{ mood: HeroMood; message?: string } | null>({
+    mood: 'welcome',
+    message: 'Karibu Papo Hapo! 👋',
+  });
+  const [isAsleep, setIsAsleep] = useState(false);
+  const moodTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevIsOpenRef = useRef(false);
+  const prevRouteMoodRef = useRef<HeroMood | null>(null);
 
   const HERO_CALLOUTS = [
     'Niulize chochote! ✨',
@@ -222,8 +233,92 @@ export default function MayaAIChat() {
     return () => window.removeEventListener('whatsapp_modal_state', handler);
   }, []);
 
+  const triggerHeroMood = (mood: HeroMood, message?: string, durationMs = 4500) => {
+    if (moodTimerRef.current) {
+      clearTimeout(moodTimerRef.current);
+      moodTimerRef.current = null;
+    }
+    setIsAsleep(false);
+    setShowFloatingCallout(true);
+    if (mood === 'idle') {
+      setOverrideMood(null);
+      return;
+    }
+    setOverrideMood({ mood, message });
+    if (durationMs > 0) {
+      moodTimerRef.current = setTimeout(() => {
+        setOverrideMood(null);
+      }, durationMs);
+    }
+  };
+
   useEffect(() => {
-    if (!isHeroQuickMenuOpen) return;
+    // Initial Welcome animation ("Karibu Papo Hapo!") for 4.5s
+    moodTimerRef.current = setTimeout(() => {
+      setOverrideMood(null);
+    }, 4500);
+
+    const handleMoodEvent = (e: Event) => {
+      const detail = (e as CustomEvent<HeroMoodEventDetail>).detail;
+      if (!detail?.mood) return;
+      triggerHeroMood(detail.mood, detail.message, detail.durationMs ?? 5000);
+    };
+    window.addEventListener('papo_hero_state', handleMoodEvent);
+    return () => {
+      window.removeEventListener('papo_hero_state', handleMoodEvent);
+      if (moodTimerRef.current) clearTimeout(moodTimerRef.current);
+      if (sleepTimerRef.current) clearTimeout(sleepTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    // Sleeping Animation after 22s of inactivity when not busy
+    const resetSleepTimer = () => {
+      setIsAsleep(false);
+      if (sleepTimerRef.current) clearTimeout(sleepTimerRef.current);
+      if (!isOpen && !isLoading && !currentlySpeakingId && !overrideMood) {
+        sleepTimerRef.current = setTimeout(() => {
+          setIsAsleep(true);
+        }, 22000);
+      }
+    };
+
+    resetSleepTimer();
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, resetSleepTimer, { passive: true }));
+    return () => {
+      if (sleepTimerRef.current) clearTimeout(sleepTimerRef.current);
+      events.forEach((ev) => window.removeEventListener(ev, resetSleepTimer));
+    };
+  }, [isOpen, isLoading, currentlySpeakingId, overrideMood]);
+
+  useEffect(() => {
+    if (prevIsOpenRef.current && !isOpen) {
+      triggerHeroMood('goodbye', 'Tutaonana tena! 👋', 3400);
+    }
+    prevIsOpenRef.current = isOpen;
+  }, [isOpen]);
+
+  const routeMood = getServiceMoodFromPath(location.pathname);
+
+  useEffect(() => {
+    if (routeMood && routeMood !== prevRouteMoodRef.current) {
+      setIsAsleep(false);
+      setShowFloatingCallout(true);
+      if (moodTimerRef.current) {
+        clearTimeout(moodTimerRef.current);
+        moodTimerRef.current = null;
+      }
+      setOverrideMood(null);
+    }
+    prevRouteMoodRef.current = routeMood;
+  }, [routeMood]);
+
+  useEffect(() => {
+    if (!isHeroQuickMenuOpen) {
+      setShowMoodShowcase(false);
+      return;
+    }
     const handleOutside = (e: PointerEvent) => {
       if (fabContainerRef.current && !fabContainerRef.current.contains(e.target as Node)) {
         setIsHeroQuickMenuOpen(false);
@@ -267,12 +362,17 @@ export default function MayaAIChat() {
   }, [location.pathname, user?.uid, profile?.role]);
 
   const toggleFabHidden = (hidden: boolean) => {
+    if (hidden) {
+      emitHeroMood('goodbye', 'Tutaonana tena! 👋', 2400);
+    } else {
+      emitHeroMood('welcome', 'Karibu Papo Hapo! 👋', 3600);
+    }
     setIsFabHidden(hidden);
     localStorage.setItem('papo_hero_mascot_hidden', hidden ? 'true' : 'false');
     if (hidden) {
       toast.info('Papo Hero AI amefichwa pembeni. Mbofye pembeni kumrudisha.', { id: 'fab-hide-toast' });
     } else {
-      toast.success('Papo Hero AI amerudi! Unaweza kumkokota (drag) popote.', { id: 'fab-hide-toast' });
+      toast.success('Papo Hero AI amerudi! Unaweza kumkokota popote.', { id: 'fab-hide-toast' });
     }
   };
 
@@ -779,7 +879,12 @@ export default function MayaAIChat() {
       } : m));
 
       if (details.pickup_location || details.destination) {
+        emitHeroMood('papo_ride', 'Safari imeanza na PapoRide! 🛵', 5000);
         navigate('/taxi');
+      } else if (details.amount || details.recipient) {
+        emitHeroMood('payment_success', 'Malipo yamekamilika! Hongera ✅', 5000);
+      } else {
+        emitHeroMood('celebration', 'Hongera! Tumefanikiwa! 💃🇹🇿', 5000);
       }
     }, 1200);
   };
@@ -839,20 +944,123 @@ export default function MayaAIChat() {
   // Check if body class or modal block event is active
   const isBodyBlocked = typeof document !== 'undefined' && document.body.classList.contains('whatsapp-ai-modal-open');
 
-  // Hide floating Maya AI FAB when WhatsApp AI modal is open or on specific routes
+  // Hide floating Maya AI FAB when WhatsApp AI modal is open or on profile routes
   if (
     isModalBlocked ||
     isBodyBlocked ||
-    location.pathname.startsWith('/daladala') || 
-    location.pathname.startsWith('/service/daladala') ||
-    location.pathname.startsWith('/papopay') ||
-    location.pathname.startsWith('/service/papopay') ||
-    location.pathname.startsWith('/pay') ||
     location.pathname === '/profile' ||
     location.pathname.startsWith('/profile/')
   ) {
     return null;
   }
+
+  const effectiveMood: HeroMood = currentlySpeakingId
+    ? 'talking'
+    : isLoading
+    ? 'thinking'
+    : overrideMood?.mood
+    ? overrideMood.mood
+    : isAsleep
+    ? 'sleeping'
+    : routeMood || 'idle';
+
+  const getMoodSpeechText = (): string => {
+    if (isFabDragging) return 'Tunapaa! 🚀';
+    if (isFabHeld) return 'Nipo tayari! ⚡';
+    if (currentlySpeakingId) {
+      const spoken = (messages.find((m) => m.id === currentlySpeakingId)?.text || 'Naongea nawe...').replace(/[*#`_]/g, '');
+      return `🗣️ ${spoken.slice(0, 34)}${spoken.length > 34 ? '...' : ''}`;
+    }
+    if (isLoading) return 'Nafikiria wazo bora... 💡';
+    if (overrideMood?.message) return overrideMood.message;
+    switch (effectiveMood) {
+      case 'welcome':
+        return 'Karibu Papo Hapo! 👋';
+      case 'payment_success':
+        return 'Malipo yamekamilika! Hongera ✅';
+      case 'payment_failed':
+        return 'Malipo hayakukamilika — hakiki salio/namba ujaribu tena 💡';
+      case 'papo_ride':
+        return 'Twende safari na PapoRide! 🚖';
+      case 'papo_daladala':
+        return 'Live GPS na nauli za Daladala! 🚌';
+      case 'papo_pay':
+        return 'Lipa haraka kwa PapoPay! 💳';
+      case 'papo_food':
+        return 'Mpishi wa PapoFood yuko tayari! 🍲';
+      case 'papo_mart':
+        return 'Karibu PapoMart! Bidhaa fresh za sokoni 🛒';
+      case 'papo_send':
+        return 'Tuma vifurushi chapchap na PapoSend! 📦';
+      case 'papo_med':
+        return 'PapoMed: Dawa & huduma za afya 💊';
+      case 'papo_style':
+        return 'Karibu PapoStyle! Pendeza leo ✂️✨';
+      case 'papo_fix':
+        return 'Mafundi hodari wa PapoFix wapo tayari! 🔧';
+      case 'papo_stay':
+        return 'Karibu PapoStay! Chagua malazi bora 🏨';
+      case 'papo_print':
+        return 'Chapa nyaraka zako haraka na PapoPrint! 🖨️';
+      case 'papo_ticket':
+        return 'Pata tiketi za matukio na PapoTicket! 🎟️';
+      case 'papo_bus':
+        return 'Safari njema na PapoBus! Kata tiketi 🚌';
+      case 'papo_rent':
+        return 'Chagua gari la kukodi kwenye PapoRent! 🚘';
+      case 'papo_mall':
+        return 'Karibu PapoMall! Furahia ununuzi 🛍️';
+      case 'papo_3d':
+        return 'Mandhari halisi ya 3D na Papo3D! 🌐';
+      case 'papo_map':
+        return 'Tafuta maeneo karibu kwenye PapoMap! 📍';
+      case 'celebration':
+        return 'Hongera! Tumefanikiwa! 💃🇹🇿';
+      case 'sleeping':
+        return 'Zzz... Gusa niamke 😴';
+      case 'thinking':
+        return 'Nafikiria kidogo... 💡';
+      case 'goodbye':
+        return 'Tutaonana tena! 👋';
+      case 'idle':
+      default:
+        return HERO_CALLOUTS[calloutIndex];
+    }
+  };
+
+  const HERO_MOOD_OPTIONS: Array<{ mood: HeroMood; label: string; msg?: string }> = [
+    { mood: 'welcome', label: 'Karibu 👋', msg: 'Karibu Papo Hapo! 👋' },
+    { mood: 'idle', label: 'Idle 😊' },
+    { mood: 'payment_success', label: 'Malipo Safi ✅', msg: 'Malipo yamekamilika! Hongera ✅' },
+    { mood: 'payment_failed', label: 'Malipo Shida ⚠️', msg: 'Malipo yameshindwa — hakiki salio au namba ujaribu tena 💡' },
+    { mood: 'papo_ride', label: 'PapoRide 🚖', msg: 'Twende safari na PapoRide! 🚖' },
+    { mood: 'papo_daladala', label: 'Daladala 🚌', msg: 'Live GPS na nauli za Daladala! 🚌' },
+    { mood: 'papo_pay', label: 'PapoPay 💳', msg: 'Lipa haraka kwa PapoPay! 💳' },
+    { mood: 'papo_food', label: 'PapoFood 👨‍🍳', msg: 'Mpishi wa PapoFood yuko tayari! 🍲' },
+    { mood: 'papo_mart', label: 'PapoMart 🛒', msg: 'Bidhaa fresh za sokoni! 🛒' },
+    { mood: 'papo_send', label: 'PapoSend 📦', msg: 'Vifurushi chapchap! 📦' },
+    { mood: 'papo_med', label: 'PapoMed 💊', msg: 'Dawa na huduma za afya! 💊' },
+    { mood: 'papo_style', label: 'PapoStyle ✂️', msg: 'Saluni na urembo! ✂️' },
+    { mood: 'papo_fix', label: 'PapoFix 🔧', msg: 'Mafundi hodari tayari! 🔧' },
+    { mood: 'papo_stay', label: 'PapoStay 🏨', msg: 'Hoteli na malazi bora! 🏨' },
+    { mood: 'papo_print', label: 'PapoPrint 🖨️', msg: 'Chapa nyaraka haraka! 🖨️' },
+    { mood: 'papo_ticket', label: 'PapoTicket 🎟️', msg: 'Tiketi za matamasha! 🎟️' },
+    { mood: 'papo_bus', label: 'PapoBus 🚌', msg: 'Tiketi za mabasi mikoani! 🚌' },
+    { mood: 'papo_rent', label: 'PapoRent 🚘', msg: 'Kodi gari kwa urahisi! 🚘' },
+    { mood: 'papo_mall', label: 'PapoMall 🛍️', msg: 'Soko la mtandaoni! 🛍️' },
+    { mood: 'papo_3d', label: 'Papo3D 🌐', msg: 'Mandhari ya 3D! 🌐' },
+    { mood: 'papo_map', label: 'PapoMap 📍', msg: 'Ramani ya karibu! 📍' },
+    { mood: 'celebration', label: 'Dansi TZ 💃', msg: 'Hongera! Dansi ya ushindi! 💃🇹🇿' },
+    { mood: 'sleeping', label: 'Usingizi 😴', msg: 'Zzz... Gusa niamke 😴' },
+    { mood: 'thinking', label: 'Kufikiri 💡', msg: 'Nafikiria wazo bora... 💡' },
+    { mood: 'talking', label: 'Kuongea 🗣️', msg: 'Habari! Naongea kwa Kiswahili 🗣️' },
+    { mood: 'goodbye', label: 'Kwaheri 👋', msg: 'Tutaonana tena! 👋' },
+  ];
+
+  const fabZClass =
+    effectiveMood === 'papo_3d' || effectiveMood === 'papo_map'
+      ? 'z-[1000001]'
+      : 'z-[160]';
 
   return (
     <>
@@ -862,14 +1070,14 @@ export default function MayaAIChat() {
           ref={fabContainerRef}
           data-maya-fab="true"
           style={{ left: `${fabPos.x}px`, top: `${fabPos.y}px` }}
-          className="maya-ai-fab-container fixed z-[160] touch-none select-none group"
+          className={`maya-ai-fab-container fixed ${fabZClass} touch-none select-none group`}
         >
           <div className="relative flex flex-col items-center">
             {/* Hand-Powered Live Maandishi / Reaction Speech Bubble */}
             <AnimatePresence mode="wait">
               {(isFabDragging ||
                 (isFabHeld && !isHeroQuickMenuOpen) ||
-                (!isHeroQuickMenuOpen && !isOpen && (currentlySpeakingId || showFloatingCallout))) && (
+                (!isHeroQuickMenuOpen && !isOpen && (currentlySpeakingId || overrideMood || isLoading || isAsleep || showFloatingCallout))) && (
                 <motion.div
                   key={
                     isFabDragging
@@ -878,7 +1086,11 @@ export default function MayaAIChat() {
                       ? 'held'
                       : currentlySpeakingId
                       ? `speak-${currentlySpeakingId}`
-                      : `tip-${calloutIndex}`
+                      : overrideMood
+                      ? `mood-${overrideMood.mood}`
+                      : isAsleep
+                      ? 'sleep'
+                      : `tip-${effectiveMood}-${calloutIndex}`
                   }
                   initial={{ opacity: 0, y: fabPlacement.badgeBelow ? -4 : 6, scale: 0.9 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -886,7 +1098,13 @@ export default function MayaAIChat() {
                   transition={{ duration: 0.18 }}
                   className={`absolute ${fabPlacement.badgeBelow ? '-bottom-9' : '-top-10'} ${
                     fabPlacement.alignRight ? 'right-0' : 'left-0'
-                  } z-30 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#151B30]/95 text-white text-[10px] font-bold border border-cyan-400/50 shadow-lg whitespace-nowrap max-w-[210px]`}
+                  } z-30 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#151B30]/95 text-white text-[10px] font-bold border ${
+                    effectiveMood === 'payment_failed'
+                      ? 'border-red-400/70'
+                      : effectiveMood === 'payment_success' || effectiveMood === 'celebration'
+                      ? 'border-emerald-400/70'
+                      : 'border-cyan-400/50'
+                  } shadow-lg whitespace-nowrap max-w-[240px]`}
                 >
                   <button
                     type="button"
@@ -897,13 +1115,7 @@ export default function MayaAIChat() {
                     }}
                     className="truncate text-left cursor-pointer hover:text-amber-300 transition-colors"
                   >
-                    {isFabDragging
-                      ? 'Tunapaa! 🚀'
-                      : isFabHeld
-                      ? 'Nipo tayari! ⚡'
-                      : currentlySpeakingId
-                      ? `🗣️ ${(messages.find((m) => m.id === currentlySpeakingId)?.text || 'Naongea nawe...').replace(/[*#`_]/g, '').slice(0, 32)}...`
-                      : HERO_CALLOUTS[calloutIndex]}
+                    {getMoodSpeechText()}
                   </button>
                   {!isFabDragging && !isFabHeld && !currentlySpeakingId && (
                     <button
@@ -911,6 +1123,7 @@ export default function MayaAIChat() {
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
+                        setOverrideMood(null);
                         setShowFloatingCallout(false);
                       }}
                       aria-label="Funga ujumbe"
@@ -934,10 +1147,10 @@ export default function MayaAIChat() {
                   onPointerDown={(e) => e.stopPropagation()}
                   className={`absolute ${fabPlacement.openDown ? 'top-full mt-2' : 'bottom-full mb-2'} ${
                     fabPlacement.alignRight ? 'right-0' : 'left-0'
-                  } z-30 w-44 p-1.5 rounded-2xl bg-[#151B30]/95 text-white border border-cyan-400/40 shadow-2xl backdrop-blur-md space-y-1`}
+                  } z-30 ${showMoodShowcase ? 'w-60' : 'w-44'} p-1.5 rounded-2xl bg-[#151B30]/95 text-white border border-cyan-400/40 shadow-2xl backdrop-blur-md space-y-1`}
                 >
                   <div className="px-2 py-1 text-[10px] font-bold text-amber-300 border-b border-white/10 flex items-center justify-between">
-                    <span>Vitendo vya Haraka</span>
+                    <span>{showMoodShowcase ? 'Miondoko ya Hero' : 'Vitendo vya Haraka'}</span>
                     <button
                       type="button"
                       onClick={() => setIsHeroQuickMenuOpen(false)}
@@ -947,51 +1160,97 @@ export default function MayaAIChat() {
                       <X className="w-3 h-3" />
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsHeroQuickMenuOpen(false);
-                      setIsOpen(true);
-                      setTimeout(() => toggleListening(), 220);
-                    }}
-                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
-                  >
-                    <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>Ongea kwa Sauti</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsHeroQuickMenuOpen(false);
-                      navigate('/taxi');
-                    }}
-                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
-                  >
-                    <Car className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Ita Boda / Taxi</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsHeroQuickMenuOpen(false);
-                      navigate('/papopay');
-                    }}
-                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
-                  >
-                    <Wallet className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    <span>Fungua PapoPay</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsHeroQuickMenuOpen(false);
-                      toggleFabHidden(true);
-                    }}
-                    className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left text-white/80 cursor-pointer"
-                  >
-                    <EyeOff className="w-3.5 h-3.5 text-neutral-300 shrink-0" />
-                    <span>Ficha Pembeni</span>
-                  </button>
+                  {showMoodShowcase ? (
+                    <div className="space-y-1">
+                      <div className="grid grid-cols-2 gap-1 max-h-56 overflow-y-auto pr-0.5">
+                        {HERO_MOOD_OPTIONS.map((item) => (
+                          <button
+                            key={item.mood}
+                            type="button"
+                            onClick={() => {
+                              setIsHeroQuickMenuOpen(false);
+                              triggerHeroMood(item.mood, item.msg, 6500);
+                              if (item.mood === 'sleeping') {
+                                setOverrideMood(null);
+                                setIsAsleep(true);
+                                setShowFloatingCallout(true);
+                              }
+                            }}
+                            className={`px-2 py-1.5 rounded-xl text-[11px] font-semibold text-left cursor-pointer transition-colors ${
+                              effectiveMood === item.mood
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-white/5 hover:bg-white/15 text-white/90'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowMoodShowcase(false)}
+                        className="w-full py-1 text-[10px] font-bold text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                      >
+                        ← Rudi kwenye Menyu
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsHeroQuickMenuOpen(false);
+                          setIsOpen(true);
+                          setTimeout(() => toggleListening(), 220);
+                        }}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
+                      >
+                        <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <span>Ongea kwa Sauti</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsHeroQuickMenuOpen(false);
+                          navigate('/taxi');
+                        }}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
+                      >
+                        <Car className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>Ita Boda / Taxi</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsHeroQuickMenuOpen(false);
+                          navigate('/papopay');
+                        }}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
+                      >
+                        <Wallet className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span>Fungua PapoPay</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowMoodShowcase(true)}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left text-amber-300 cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <span>Miondoko ya Hero</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsHeroQuickMenuOpen(false);
+                          toggleFabHidden(true);
+                        }}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left text-white/80 cursor-pointer"
+                      >
+                        <EyeOff className="w-3.5 h-3.5 text-neutral-300 shrink-0" />
+                        <span>Ficha Pembeni</span>
+                      </button>
+                    </>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -1122,6 +1381,7 @@ export default function MayaAIChat() {
               <div className="sm:hidden">
                 <PapoHeroMascot
                   role={activeRole}
+                  mood={effectiveMood}
                   size={62}
                   animate={!isOpen}
                   isSpeaking={Boolean(currentlySpeakingId)}
@@ -1132,6 +1392,7 @@ export default function MayaAIChat() {
               <div className="hidden sm:block">
                 <PapoHeroMascot
                   role={activeRole}
+                  mood={effectiveMood}
                   size={74}
                   animate={!isOpen}
                   isSpeaking={Boolean(currentlySpeakingId)}
@@ -1230,8 +1491,14 @@ export default function MayaAIChat() {
               }`}>
                 {/* LEFT: AVATAR & INFO */}
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-[#151B30]/10 dark:bg-white/5 border border-orange-500/20">
-                    <PapoHeroMascot role={activeRole} variant="peek" size={34} animate={false} />
+                  <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 bg-[#151B30]/10 dark:bg-white/5 border border-orange-500/20 overflow-visible">
+                    <PapoHeroMascot
+                      role={activeRole}
+                      mood={effectiveMood === 'sleeping' ? 'idle' : effectiveMood}
+                      size={36}
+                      animate={isOpen}
+                      isSpeaking={Boolean(currentlySpeakingId)}
+                    />
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
