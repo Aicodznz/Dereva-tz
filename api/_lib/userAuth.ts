@@ -433,7 +433,11 @@ export function applyCorsHeaders(req: any, res: any): boolean {
 
   res.setHeader('Vary', 'Origin');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  if (req?.path?.startsWith('/api/')) {
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  } else {
+    res.removeHeader?.('X-Frame-Options');
+  }
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   if (allowedOrigin) {

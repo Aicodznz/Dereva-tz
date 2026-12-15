@@ -6,12 +6,13 @@ import {
   MapPin, CheckCircle, AlertTriangle, ChevronRight, PhoneCall,
   Flame, Ambulance, Wallet, HelpCircle, CornerDownLeft, Volume2, VolumeX, Pause,
   Mic, MicOff, WifiOff, Radio, Trash2, Sun, Moon, RotateCcw,
-  EyeOff, Eye, GripVertical, ShoppingBag, Store, TrendingUp, Navigation, BarChart3, Layers
+  EyeOff, Eye, ShoppingBag, Store, TrendingUp, Navigation, BarChart3, Layers
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '../AuthContext';
 import { getAuthHeaders } from '../lib/authHeaders';
+import PapoHeroMascot from './PapoHeroMascot';
 
 export type AIRole = 'mteja' | 'dereva' | 'vendor';
 
@@ -88,11 +89,11 @@ export default function MayaAIChat() {
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
-  // FAB Drag & Hide State Persistence (Defaults to true/docked to prevent covering screen icons)
+  // FAB Drag & Hide State Persistence (Defaults to false so the Superhero AI Mascot is visible)
   const [isFabHidden, setIsFabHidden] = useState<boolean>(() => {
-    const saved = localStorage.getItem('papo_ai_fab_hidden');
+    const saved = localStorage.getItem('papo_hero_mascot_hidden');
     if (saved !== null) return saved === 'true';
-    return true;
+    return false;
   });
 
   // Active AI Role state (Customer / Driver / Vendor) automatically set with strict auth guard
@@ -100,6 +101,7 @@ export default function MayaAIChat() {
     resolveAIRole(typeof window !== 'undefined' ? window.location.pathname : '/', user, profile)
   );
 
+  const isDraggingFabRef = useRef(false);
   const recognitionRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -149,11 +151,11 @@ export default function MayaAIChat() {
 
   const toggleFabHidden = (hidden: boolean) => {
     setIsFabHidden(hidden);
-    localStorage.setItem('papo_ai_fab_hidden', hidden ? 'true' : 'false');
+    localStorage.setItem('papo_hero_mascot_hidden', hidden ? 'true' : 'false');
     if (hidden) {
-      toast.info('Icon ya AI imefichwa. Bofya kizingiti kidogo pembeni mwa screen kuionyesha tena.', { id: 'fab-hide-toast' });
+      toast.info('Papo Hero AI amefichwa pembeni. Mbofye pembeni kumrudisha.', { id: 'fab-hide-toast' });
     } else {
-      toast.success('Icon ya AI imerudi kwenye screen! Unaweza kuikokota (drag) popote.', { id: 'fab-hide-toast' });
+      toast.success('Papo Hero AI amerudi! Unaweza kumkokota (drag) popote.', { id: 'fab-hide-toast' });
     }
   };
 
@@ -705,12 +707,6 @@ export default function MayaAIChat() {
     return 'bg-gradient-to-r from-orange-600 via-amber-500 to-orange-500 border-amber-400/40 text-white shadow-[0_10px_25px_rgba(234,88,12,0.4)]';
   };
 
-  const getRoleIcon = () => {
-    if (activeRole === 'dereva') return <Car className="w-5 h-5 text-emerald-200 animate-pulse" />;
-    if (activeRole === 'vendor') return <Store className="w-5 h-5 text-purple-200 animate-pulse" />;
-    return <Sparkles className="w-5 h-5 text-amber-200 animate-pulse" />;
-  };
-
   const getRoleTitle = () => {
     if (activeRole === 'dereva') return 'SAFARI DEREVA AI';
     if (activeRole === 'vendor') return 'BIASHARA VENDOR AI';
@@ -743,78 +739,93 @@ export default function MayaAIChat() {
 
   return (
     <>
-      {/* FLOATING DRAGGABLE AI FAB OR DOCKED MINI TAB */}
+      {/* FLOATING DRAGGABLE PAPO HERO AI MASCOT OR PEEKING EDGE TAB */}
       {!isFabHidden ? (
         <motion.div
           data-maya-fab="true"
           drag
-          dragConstraints={{ left: -10, right: 280, top: -120, bottom: 350 }}
+          dragConstraints={{ left: -8, right: 280, top: -220, bottom: 260 }}
           dragElastic={0.08}
           dragMomentum={false}
-          initial={{ scale: 0, opacity: 0 }}
+          onDragStart={() => {
+            isDraggingFabRef.current = true;
+          }}
+          onDragEnd={() => {
+            setTimeout(() => {
+              isDraggingFabRef.current = false;
+            }, 140);
+          }}
+          initial={{ scale: 0.7, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
-          whileHover={{ scale: 1.05 }}
-          whileTap={{ scale: 0.95 }}
-          className="maya-ai-fab-container fixed bottom-16 sm:bottom-20 left-3 sm:left-4 z-[160] touch-none"
+          whileHover={{ scale: 1.06 }}
+          whileTap={{ scale: 0.94 }}
+          className="maya-ai-fab-container fixed bottom-20 sm:bottom-20 left-2 sm:left-4 z-[160] touch-none select-none group"
         >
-          <div className={`relative flex items-center gap-2 px-3 py-2 rounded-2xl shadow-2xl border backdrop-blur-md cursor-grab active:cursor-grabbing group transition-all duration-300 ${getRoleFabStyle()}`}>
-            {/* DRAG GRIP ICON */}
-            <div className="flex flex-col gap-0.5 text-white/60 group-hover:text-white transition-colors mr-0.5" title="Kokota (Drag) kusogeza popote">
-              <GripVertical className="w-3.5 h-3.5" />
-            </div>
-
-            {/* MAIN FAB TRIGGER */}
+          <div className="relative flex flex-col items-center">
+            {/* Discreet Hide / Tuck button */}
             <button
-              onClick={() => setIsOpen(!isOpen)}
-              className="flex items-center gap-2 min-w-0"
-              aria-label="Fungua AI Assistant"
-            >
-              <div className="relative flex items-center justify-center shrink-0">
-                <div className="w-8 h-8 bg-black/25 rounded-xl flex items-center justify-center border border-white/20 shadow-inner">
-                  {getRoleIcon()}
-                </div>
-                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full border-2 border-white animate-ping" />
-                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full border-2 border-white" />
-              </div>
-
-              <div className="text-left hidden sm:block min-w-0">
-                <div className="text-[11px] font-black uppercase tracking-wider leading-none text-white flex items-center gap-1">
-                  {getRoleTitle()}
-                  {currentlySpeakingId && <Volume2 className="w-3 h-3 text-amber-300 animate-bounce" />}
-                </div>
-                <div className="text-[9px] font-extrabold text-white/80 uppercase tracking-widest mt-0.5">
-                  {getRoleSubtitle()}
-                </div>
-              </div>
-            </button>
-
-            {/* HIDE / MINIMIZE BUTTON ON FAB */}
-            <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 toggleFabHidden(true);
               }}
-              className="ml-1 p-1 rounded-lg bg-black/20 hover:bg-black/40 text-white/80 hover:text-white transition-all border border-white/10"
-              title="Ficha button hii ya AI (Hide FAB)"
+              aria-label="Ficha msaidizi wa AI pembeni"
+              title="Ficha pembeni"
+              className="absolute -top-1 -right-1 z-20 w-6 h-6 rounded-full bg-[#151B30]/90 hover:bg-[#151B30] text-white/85 hover:text-white border border-white/20 shadow-md flex items-center justify-center opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
             >
               <EyeOff className="w-3 h-3" />
+            </button>
+
+            {/* Interactive Superhero Mascot Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                if (isDraggingFabRef.current) return;
+                setIsOpen((prev) => !prev);
+              }}
+              aria-label="Fungua Papo Hero AI"
+              title="Bofya kuzungumza na Papo Hero AI (au kokota kusogeza)"
+              className="relative flex flex-col items-center justify-center cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded-2xl p-1 min-w-[64px] min-h-[78px]"
+            >
+              <div className="sm:hidden">
+                <PapoHeroMascot
+                  role={activeRole}
+                  size={62}
+                  animate={!isOpen}
+                  isSpeaking={Boolean(currentlySpeakingId)}
+                />
+              </div>
+              <div className="hidden sm:block">
+                <PapoHeroMascot
+                  role={activeRole}
+                  size={74}
+                  animate={!isOpen}
+                  isSpeaking={Boolean(currentlySpeakingId)}
+                />
+              </div>
+
+              <span className="-mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#151B30] text-white text-[10px] font-bold tracking-wide border border-cyan-400/50 shadow-md whitespace-nowrap">
+                <span>AI</span>
+                {currentlySpeakingId && <Volume2 className="w-2.5 h-2.5 text-amber-300" />}
+              </span>
             </button>
           </div>
         </motion.div>
       ) : (
-        /* DOCKED EDGE MINI TAB WHEN HIDDEN */
+        /* DOCKED PEEKING SUPERHERO TAB WHEN HIDDEN */
         <motion.button
-          initial={{ x: -50, opacity: 0 }}
+          type="button"
+          initial={{ x: -48, opacity: 0 }}
           animate={{ x: 0, opacity: 1 }}
-          whileHover={{ scale: 1.08 }}
+          whileHover={{ scale: 1.06, x: 3 }}
           whileTap={{ scale: 0.95 }}
           onClick={() => toggleFabHidden(false)}
-          className={`fixed bottom-16 sm:bottom-20 left-0 z-[160] flex items-center gap-1.5 px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-r-xl shadow-lg border-y border-r border-white/20 text-white font-black text-xs uppercase tracking-wider backdrop-blur-md transition-all ${getRoleFabStyle()}`}
-          title="Onyesha AI Assistant (Unhide FAB)"
+          aria-label="Onyesha Papo Hero AI"
+          title="Onyesha Papo Hero AI"
+          className="fixed bottom-20 left-0 z-[160] flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-r-2xl bg-[#151B30]/95 hover:bg-[#151B30] text-white border-y border-r border-cyan-400/40 shadow-xl backdrop-blur-md cursor-pointer min-h-[44px]"
         >
-          {getRoleIcon()}
-          <span className="text-[10px]">AI</span>
-          <Eye className="w-3 h-3 text-white/80 ml-0.5 animate-pulse" />
+          <PapoHeroMascot role={activeRole} variant="peek" size={34} animate={false} />
+          <span className="text-[11px] font-bold tracking-wide text-amber-300 whitespace-nowrap">AI</span>
         </motion.button>
       )}
 
@@ -883,8 +894,8 @@ export default function MayaAIChat() {
               }`}>
                 {/* LEFT: AVATAR & INFO */}
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-md border border-white/20 shrink-0 ${getRoleFabStyle()}`}>
-                    {getRoleIcon()}
+                  <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-[#151B30]/10 dark:bg-white/5 border border-orange-500/20">
+                    <PapoHeroMascot role={activeRole} variant="peek" size={34} animate={false} />
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -1034,8 +1045,8 @@ export default function MayaAIChat() {
                       className={`flex gap-3 ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
                       {msg.sender === 'maya' && (
-                        <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-1 shadow-xs border ${getRoleFabStyle()}`}>
-                          {getRoleIcon()}
+                        <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-1 bg-[#151B30]/10 dark:bg-white/5 border border-orange-500/20">
+                          <PapoHeroMascot role={activeRole} variant="peek" size={28} animate={false} />
                         </div>
                       )}
 
