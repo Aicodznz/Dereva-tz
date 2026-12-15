@@ -105,25 +105,109 @@ export default function MayaAIChat() {
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTriggeredRef = useRef(false);
   const fabContainerRef = useRef<HTMLDivElement>(null);
-  const dragBoundsRef = useRef<HTMLDivElement>(null);
+  const pointerCleanupsRef = useRef<(() => void) | null>(null);
   const [isFabDragging, setIsFabDragging] = useState(false);
   const [isFabHeld, setIsFabHeld] = useState(false);
   const [isHeroQuickMenuOpen, setIsHeroQuickMenuOpen] = useState(false);
-  const [fabPlacement, setFabPlacement] = useState<{ openDown: boolean; alignRight: boolean; badgeBelow: boolean }>({
-    openDown: false,
-    alignRight: false,
-    badgeBelow: false,
+  const [showFloatingCallout, setShowFloatingCallout] = useState(true);
+  const [calloutIndex, setCalloutIndex] = useState(0);
+
+  const HERO_CALLOUTS = [
+    'Niulize chochote! ✨',
+    'Ita Boda / Taxi haraka 🚖',
+    'Tuma na lipa PapoPay 💳',
+    'Agiza chakula chapchap 🍔',
+    'Shikilia nipate menyu ⚡',
+  ];
+
+  const getClampedFabPos = (x: number, y: number) => {
+    if (typeof window === 'undefined') return { x, y };
+    const el = fabContainerRef.current;
+    const w = el ? el.offsetWidth : 74;
+    const h = el ? el.offsetHeight : 108;
+    const maxX = Math.max(8, window.innerWidth - w - 8);
+    const maxY = Math.max(8, window.innerHeight - h - 8);
+    return {
+      x: Math.min(Math.max(8, x), maxX),
+      y: Math.min(Math.max(8, y), maxY),
+    };
+  };
+
+  const [fabPos, setFabPos] = useState<{ x: number; y: number }>(() => {
+    if (typeof window === 'undefined') return { x: 12, y: 500 };
+    try {
+      const saved = localStorage.getItem('papo_hero_fab_pos');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
+          const maxX = Math.max(8, window.innerWidth - 82);
+          const maxY = Math.max(8, window.innerHeight - 116);
+          return {
+            x: Math.min(Math.max(8, parsed.x), maxX),
+            y: Math.min(Math.max(8, parsed.y), maxY),
+          };
+        }
+      }
+    } catch {}
+    return {
+      x: window.innerWidth < 640 ? 8 : 16,
+      y: Math.max(8, window.innerHeight - 196),
+    };
   });
 
-  const updateFabPlacement = () => {
-    const rect = fabContainerRef.current?.getBoundingClientRect();
-    if (!rect || typeof window === 'undefined') return;
-    setFabPlacement({
-      openDown: rect.top < 240,
-      alignRight: rect.left + rect.width / 2 > window.innerWidth / 2,
-      badgeBelow: rect.top < 56,
-    });
+  const fabPosRef = useRef(fabPos);
+  fabPosRef.current = fabPos;
+
+  const computePlacement = (x: number, y: number, w = 74) => {
+    if (typeof window === 'undefined') {
+      return { openDown: false, alignRight: false, badgeBelow: false };
+    }
+    return {
+      openDown: y < 240,
+      alignRight: x + w / 2 > window.innerWidth / 2,
+      badgeBelow: y < 68,
+    };
   };
+
+  const [fabPlacement, setFabPlacement] = useState<{ openDown: boolean; alignRight: boolean; badgeBelow: boolean }>(() =>
+    computePlacement(fabPos.x, fabPos.y)
+  );
+
+  const updateFabPlacementAt = (x: number, y: number) => {
+    const w = fabContainerRef.current?.offsetWidth || 74;
+    const next = computePlacement(x, y, w);
+    setFabPlacement((prev) =>
+      prev.openDown === next.openDown &&
+      prev.alignRight === next.alignRight &&
+      prev.badgeBelow === next.badgeBelow
+        ? prev
+        : next
+    );
+  };
+
+  useEffect(() => {
+    const handleResize = () => {
+      setFabPos((prev) => {
+        const clamped = getClampedFabPos(prev.x, prev.y);
+        updateFabPlacementAt(clamped.x, clamped.y);
+        return clamped;
+      });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      pointerCleanupsRef.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isOpen || isFabHidden) return;
+    const timer = setInterval(() => {
+      setCalloutIndex((prev) => (prev + 1) % HERO_CALLOUTS.length);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [isOpen, isFabHidden]);
+
   const recognitionRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -774,76 +858,84 @@ export default function MayaAIChat() {
     <>
       {/* FLOATING DRAGGABLE PAPO HERO AI MASCOT OR PEEKING EDGE TAB */}
       {!isFabHidden ? (
-        <>
-          <div
-            ref={dragBoundsRef}
-            aria-hidden="true"
-            className="fixed inset-2 pointer-events-none z-[159]"
-          />
-          <motion.div
-            ref={fabContainerRef}
-            data-maya-fab="true"
-            drag
-            dragConstraints={dragBoundsRef}
-            dragElastic={0.04}
-            dragMomentum={false}
-            onDragStart={() => {
-              if (holdTimerRef.current) {
-                clearTimeout(holdTimerRef.current);
-                holdTimerRef.current = null;
-              }
-              isDraggingFabRef.current = true;
-              longPressTriggeredRef.current = false;
-              setIsFabHeld(false);
-              setIsHeroQuickMenuOpen(false);
-              updateFabPlacement();
-              setIsFabDragging(true);
-            }}
-            onDrag={() => {
-              updateFabPlacement();
-            }}
-            onDragEnd={() => {
-              setIsFabDragging(false);
-              updateFabPlacement();
-              setTimeout(() => {
-                isDraggingFabRef.current = false;
-              }, 140);
-            }}
-            initial={{ scale: 0.7, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-            whileHover={{ scale: 1.06 }}
-            className="maya-ai-fab-container fixed bottom-20 sm:bottom-20 left-2 sm:left-4 z-[160] touch-none select-none group"
-          >
-            <div className="relative flex flex-col items-center">
-              {/* Flying or Held Reaction Speech Tag */}
-              <AnimatePresence>
-                {(isFabDragging || (isFabHeld && !isHeroQuickMenuOpen)) && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 6, scale: 0.85 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 4, scale: 0.85 }}
-                    className={`absolute ${fabPlacement.badgeBelow ? '-bottom-7' : '-top-8'} ${
-                      fabPlacement.alignRight ? 'right-0' : 'left-1/2 -translate-x-1/2'
-                    } z-30 px-2.5 py-1 rounded-full bg-[#151B30] text-white text-[10px] font-bold border border-cyan-400/50 shadow-lg whitespace-nowrap pointer-events-none`}
-                  >
-                    {isFabDragging ? 'Tunapaa! 🚀' : 'Nipo tayari! ⚡'}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              {/* Long-Press Quick Hero Action Menu */}
-              <AnimatePresence>
-                {isHeroQuickMenuOpen && !isFabDragging && (
-                  <motion.div
-                    initial={{ opacity: 0, y: fabPlacement.openDown ? -10 : 10, scale: 0.9 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: fabPlacement.openDown ? -8 : 8, scale: 0.9 }}
-                    transition={{ duration: 0.16 }}
+        <div
+          ref={fabContainerRef}
+          data-maya-fab="true"
+          style={{ left: `${fabPos.x}px`, top: `${fabPos.y}px` }}
+          className="maya-ai-fab-container fixed z-[160] touch-none select-none group"
+        >
+          <div className="relative flex flex-col items-center">
+            {/* Hand-Powered Live Maandishi / Reaction Speech Bubble */}
+            <AnimatePresence mode="wait">
+              {(isFabDragging ||
+                (isFabHeld && !isHeroQuickMenuOpen) ||
+                (!isHeroQuickMenuOpen && !isOpen && (currentlySpeakingId || showFloatingCallout))) && (
+                <motion.div
+                  key={
+                    isFabDragging
+                      ? 'drag'
+                      : isFabHeld
+                      ? 'held'
+                      : currentlySpeakingId
+                      ? `speak-${currentlySpeakingId}`
+                      : `tip-${calloutIndex}`
+                  }
+                  initial={{ opacity: 0, y: fabPlacement.badgeBelow ? -4 : 6, scale: 0.9 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.9 }}
+                  transition={{ duration: 0.18 }}
+                  className={`absolute ${fabPlacement.badgeBelow ? '-bottom-9' : '-top-10'} ${
+                    fabPlacement.alignRight ? 'right-0' : 'left-0'
+                  } z-30 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#151B30]/95 text-white text-[10px] font-bold border border-cyan-400/50 shadow-lg whitespace-nowrap max-w-[210px]`}
+                >
+                  <button
+                    type="button"
                     onPointerDown={(e) => e.stopPropagation()}
-                    className={`absolute ${fabPlacement.openDown ? 'top-full mt-2' : 'bottom-full mb-2'} ${
-                      fabPlacement.alignRight ? 'right-0' : 'left-0'
-                    } z-30 w-44 p-1.5 rounded-2xl bg-[#151B30]/95 text-white border border-cyan-400/40 shadow-2xl backdrop-blur-md space-y-1`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsOpen(true);
+                    }}
+                    className="truncate text-left cursor-pointer hover:text-amber-300 transition-colors"
                   >
+                    {isFabDragging
+                      ? 'Tunapaa! 🚀'
+                      : isFabHeld
+                      ? 'Nipo tayari! ⚡'
+                      : currentlySpeakingId
+                      ? `🗣️ ${(messages.find((m) => m.id === currentlySpeakingId)?.text || 'Naongea nawe...').replace(/[*#`_]/g, '').slice(0, 32)}...`
+                      : HERO_CALLOUTS[calloutIndex]}
+                  </button>
+                  {!isFabDragging && !isFabHeld && !currentlySpeakingId && (
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowFloatingCallout(false);
+                      }}
+                      aria-label="Funga ujumbe"
+                      className="text-white/60 hover:text-white shrink-0 cursor-pointer"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Long-Press Quick Hero Action Menu */}
+            <AnimatePresence>
+              {isHeroQuickMenuOpen && !isFabDragging && (
+                <motion.div
+                  initial={{ opacity: 0, y: fabPlacement.openDown ? -10 : 10, scale: 0.9 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: fabPlacement.openDown ? -8 : 8, scale: 0.9 }}
+                  transition={{ duration: 0.16 }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={`absolute ${fabPlacement.openDown ? 'top-full mt-2' : 'bottom-full mb-2'} ${
+                    fabPlacement.alignRight ? 'right-0' : 'left-0'
+                  } z-30 w-44 p-1.5 rounded-2xl bg-[#151B30]/95 text-white border border-cyan-400/40 shadow-2xl backdrop-blur-md space-y-1`}
+                >
                   <div className="px-2 py-1 text-[10px] font-bold text-amber-300 border-b border-white/10 flex items-center justify-between">
                     <span>Vitendo vya Haraka</span>
                     <button
@@ -922,35 +1014,96 @@ export default function MayaAIChat() {
             {/* Interactive Superhero Mascot Trigger (Tap = Chat, Hold = Quick Menu, Drag = Fly) */}
             <button
               type="button"
-              onPointerDown={() => {
+              onPointerDown={(e) => {
+                if (e.button !== 0 && e.pointerType === 'mouse') return;
+                pointerCleanupsRef.current?.();
                 longPressTriggeredRef.current = false;
-                updateFabPlacement();
+                isDraggingFabRef.current = false;
+
+                const activePointerId = e.pointerId;
+                const startX = e.clientX;
+                const startY = e.clientY;
+                const originX = fabPosRef.current.x;
+                const originY = fabPosRef.current.y;
+                let moved = false;
+                let latestPos = { x: originX, y: originY };
+
+                updateFabPlacementAt(originX, originY);
                 setIsFabHeld(true);
+
                 if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
                 holdTimerRef.current = setTimeout(() => {
-                  if (!isDraggingFabRef.current) {
+                  if (!moved) {
                     longPressTriggeredRef.current = true;
-                    updateFabPlacement();
+                    updateFabPlacementAt(latestPos.x, latestPos.y);
                     setIsHeroQuickMenuOpen(true);
                     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
                       navigator.vibrate(18);
                     }
                   }
                 }, 420);
-              }}
-              onPointerUp={() => {
-                setIsFabHeld(false);
-                if (holdTimerRef.current) {
-                  clearTimeout(holdTimerRef.current);
-                  holdTimerRef.current = null;
-                }
-              }}
-              onPointerCancel={() => {
-                setIsFabHeld(false);
-                if (holdTimerRef.current) {
-                  clearTimeout(holdTimerRef.current);
-                  holdTimerRef.current = null;
-                }
+
+                const handlePointerMove = (moveEvent: PointerEvent) => {
+                  if (moveEvent.pointerId !== activePointerId) return;
+                  const dx = moveEvent.clientX - startX;
+                  const dy = moveEvent.clientY - startY;
+                  if (!moved && Math.hypot(dx, dy) > 6) {
+                    moved = true;
+                    isDraggingFabRef.current = true;
+                    longPressTriggeredRef.current = false;
+                    if (holdTimerRef.current) {
+                      clearTimeout(holdTimerRef.current);
+                      holdTimerRef.current = null;
+                    }
+                    setIsFabHeld(false);
+                    setIsHeroQuickMenuOpen(false);
+                    setIsFabDragging(true);
+                  }
+                  if (moved) {
+                    const clamped = getClampedFabPos(originX + dx, originY + dy);
+                    latestPos = clamped;
+                    if (fabContainerRef.current) {
+                      fabContainerRef.current.style.left = `${clamped.x}px`;
+                      fabContainerRef.current.style.top = `${clamped.y}px`;
+                    }
+                    updateFabPlacementAt(clamped.x, clamped.y);
+                  }
+                };
+
+                const finishPointer = (endEvent?: PointerEvent | FocusEvent) => {
+                  if (endEvent && 'pointerId' in endEvent && endEvent.pointerId !== activePointerId) return;
+                  if (holdTimerRef.current) {
+                    clearTimeout(holdTimerRef.current);
+                    holdTimerRef.current = null;
+                  }
+                  setIsFabHeld(false);
+                  setIsFabDragging(false);
+                  if (moved) {
+                    setFabPos(latestPos);
+                    try {
+                      localStorage.setItem('papo_hero_fab_pos', JSON.stringify(latestPos));
+                    } catch {}
+                    updateFabPlacementAt(latestPos.x, latestPos.y);
+                    setTimeout(() => {
+                      isDraggingFabRef.current = false;
+                    }, 90);
+                  }
+                  cleanup();
+                };
+
+                const cleanup = () => {
+                  window.removeEventListener('pointermove', handlePointerMove);
+                  window.removeEventListener('pointerup', finishPointer);
+                  window.removeEventListener('pointercancel', finishPointer);
+                  window.removeEventListener('blur', finishPointer);
+                  pointerCleanupsRef.current = null;
+                };
+
+                pointerCleanupsRef.current = cleanup;
+                window.addEventListener('pointermove', handlePointerMove, { passive: true });
+                window.addEventListener('pointerup', finishPointer);
+                window.addEventListener('pointercancel', finishPointer);
+                window.addEventListener('blur', finishPointer);
               }}
               onContextMenu={(e) => e.preventDefault()}
               onClick={() => {
@@ -963,8 +1116,8 @@ export default function MayaAIChat() {
                 setIsOpen((prev) => !prev);
               }}
               aria-label="Fungua Papo Hero AI (Shikilia kwa vitendo vya haraka)"
-              title="Bofya kuongea • Shikilia kwa menyu ya haraka • Kokota kumpaa"
-              className="relative flex flex-col items-center justify-center cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded-2xl p-1 min-w-[64px] min-h-[78px]"
+              title="Bofya kuongea • Shikilia kwa menyu ya haraka • Kokota popote skrini nzima"
+              className="relative flex flex-col items-center justify-center touch-none cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded-2xl p-1 min-w-[64px] min-h-[78px]"
             >
               <div className="sm:hidden">
                 <PapoHeroMascot
@@ -993,8 +1146,7 @@ export default function MayaAIChat() {
               </span>
             </button>
           </div>
-        </motion.div>
-        </>
+        </div>
       ) : (
         /* DOCKED PEEKING SUPERHERO TAB WHEN HIDDEN */
         <motion.button

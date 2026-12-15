@@ -336,7 +336,7 @@ export default function PapoHeroMascot({
           )}
         </motion.g>
 
-        {/* HERO LEFT ARM (Interactive Wave / Cheer / Superman Flight) */}
+        {/* HERO LEFT ARM (Interactive Wave / Cheer / Superman Flight + Hand Power Sparks) */}
         <motion.g
           animate={
             isDragging
@@ -373,9 +373,31 @@ export default function PapoHeroMascot({
             strokeWidth="2.4"
             strokeLinejoin="round"
           />
+          {/* Left Hand Power Emitter & Sparks */}
+          {shouldAnimate && (
+            <motion.g
+              animate={{
+                opacity: isHeld || isDragging || isSpeaking ? [0.65, 1, 0.65] : [0.25, 0.85, 0.25],
+                scale: isHeld || isDragging || isSpeaking ? [0.9, 1.28, 0.9] : [0.8, 1.08, 0.8],
+              }}
+              transition={{ duration: isHeld || isDragging ? 0.55 : 1.4, repeat: Infinity, ease: 'easeInOut' }}
+              style={{ transformBox: 'view-box', transformOrigin: '14% 39%' }}
+            >
+              <circle cx="17" cy="57" r={isHeld || isDragging || isSpeaking ? 4.4 : 2.8} fill={palette.glow} fillOpacity="0.45" />
+              <circle cx="17" cy="57" r={isHeld || isDragging || isSpeaking ? 2.2 : 1.4} fill="#FFD60A" />
+              <path d="M12 50 L8 44 M17 48 L16 40 M23 51 L28 46" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
+              {(isHeld || isDragging || isSpeaking) && (
+                <>
+                  <path d="M9 56 L2 54 M24 57 L30 55" stroke="#FFD60A" strokeWidth="1.7" strokeLinecap="round" />
+                  <circle cx="7" cy="43" r="1.4" fill="#FFD60A" />
+                  <circle cx="16" cy="39" r="1.3" fill="#FFFFFF" />
+                </>
+              )}
+            </motion.g>
+          )}
         </motion.g>
 
-        {/* HERO RIGHT ARM (Expressive Counter-Wave / Cheer / Flight Sweep) */}
+        {/* HERO RIGHT ARM (Expressive Counter-Wave / Cheer / Flight Sweep + Hand Power Sparks) */}
         <motion.g
           animate={
             isDragging
@@ -412,6 +434,28 @@ export default function PapoHeroMascot({
             strokeWidth="2.4"
             strokeLinejoin="round"
           />
+          {/* Right Hand Power Emitter & Sparks */}
+          {shouldAnimate && (
+            <motion.g
+              animate={{
+                opacity: isHeld || isDragging || isSpeaking ? [0.65, 1, 0.65] : [0.25, 0.85, 0.25],
+                scale: isHeld || isDragging || isSpeaking ? [0.9, 1.28, 0.9] : [0.8, 1.08, 0.8],
+              }}
+              transition={{ duration: isHeld || isDragging ? 0.55 : 1.4, delay: 0.25, repeat: Infinity, ease: 'easeInOut' }}
+              style={{ transformBox: 'view-box', transformOrigin: '86% 39%' }}
+            >
+              <circle cx="103" cy="57" r={isHeld || isDragging || isSpeaking ? 4.4 : 2.8} fill={palette.glow} fillOpacity="0.45" />
+              <circle cx="103" cy="57" r={isHeld || isDragging || isSpeaking ? 2.2 : 1.4} fill="#FFD60A" />
+              <path d="M108 50 L112 44 M103 48 L104 40 M97 51 L92 46" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
+              {(isHeld || isDragging || isSpeaking) && (
+                <>
+                  <path d="M111 56 L118 54 M96 57 L90 55" stroke="#FFD60A" strokeWidth="1.7" strokeLinecap="round" />
+                  <circle cx="113" cy="43" r="1.4" fill="#FFD60A" />
+                  <circle cx="104" cy="39" r="1.3" fill="#FFFFFF" />
+                </>
+              )}
+            </motion.g>
+          )}
         </motion.g>
 
         {/* SUPERHERO SUIT TORSO */}
