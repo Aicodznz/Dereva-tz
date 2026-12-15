@@ -43,6 +43,15 @@ export default function CustomerDashboard() {
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
   const [isLocationPickerOpen, setIsLocationPickerOpen] = useState(false);
   const [isPapoMapOpen, setIsPapoMapOpen] = useState(false);
+
+  React.useEffect(() => {
+    const handleOpenPapoMap = () => {
+      setIsPapoMapOpen(true);
+      emitHeroMood('papo_map', 'Tafuta maeneo karibu kwenye PapoMap! 📍', 0);
+    };
+    window.addEventListener('open_papomap_modal', handleOpenPapoMap);
+    return () => window.removeEventListener('open_papomap_modal', handleOpenPapoMap);
+  }, []);
   const [isMapViewOnly, setIsMapViewOnly] = useState(false);
   const [selectedVendorId, setSelectedVendorId] = useState<string | undefined>(undefined);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);

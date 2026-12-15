@@ -3,6 +3,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import fs from "fs";
+import { GoogleGenAI } from "@google/genai";
 import { handleSMSInput, getSession, saveSession } from "./api/_lib/smsBot";
 import { handleMetaInputWithMedia, sendMetaOutboundMessage, sendWhatsAppReadAndTyping, notifyRideStatusToMeta, notifyVendorNewOrderToWhatsApp, notifyCustomerOrderStatusToMeta, notifyMongikePaymentPaidToWhatsApp, notifyPartnerApprovedToWhatsApp, notifyDriversNewJobToWhatsApp, notifyFundisNewJobToWhatsApp, processDueScheduledBookings, sendWhatsAppPromoBroadcast, generateVisualReceiptQrBuffer, clearMetaHumanHandoverState, extractMetaWebhookMessages, claimMetaWebhookMessage, enqueueMetaSenderTask, lookupCustomerAllTrackables, recordInboundMetaPhoneNumberId, getMetaWelcomeSettings, saveMetaWelcomeSettings, syncMetaConversationalAutomation, getMetaConversationalAutomationStatus, listMetaCustomersForAdmin, setMetaCustomerBlockedState, deleteMetaCustomerCompletely, processAbandonedSessionsRecovery, listSosAlerts, resolveSosAlert, getMetaTemplateSettings, saveMetaTemplateSettings } from "./api/_lib/metaBot";
 import { getFirestoreDb, subscribeCollectionChanges } from "./api/_lib/getFirestoreDb";
@@ -131,6 +132,19 @@ import {
 } from "./api/_lib/portalFinance";
 
 dotenv.config();
+
+// Audio transcription and TTS require v1beta (module-scope singleton client).
+const audioAi = process.env.GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    })
+  : null;
 
 process.on("unhandledRejection", (reason) => {
   console.error("[Server] Unhandled Promise Rejection:", reason);
@@ -1252,7 +1266,7 @@ async function startServer() {
   async function generateContentWithRetry(client: any, params: any, maxRetries = 2) {
     let attempt = 0;
     let delay = 1000;
-    const modelsToTry = [params.model, "gemini-2.5-flash", "gemini-1.5-flash", "gemini-1.5-flash-8b", "gemini-3.5-flash"];
+    const modelsToTry = [params.model, "gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.5-flash-lite"];
     const models = Array.from(new Set(modelsToTry.filter(Boolean)));
 
     for (const model of models) {
@@ -5242,20 +5256,39 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     if (!authRes.ok || !authRes.user) {
       return res.status(authRes.status || 401).json({
         error: authRes.error || "Unauthorized",
-        reply: "Tafadhali ingia kwenye akaunti yako kwanza kutumia MAYA AI.",
+        reply: "Tafadhali ingia kwenye akaunti yako kwanza kutumia Papo Hero AI.",
       });
     }
-    const { message, history, userContext, userRole } = req.body;
+    const { message, history, userContext, userRole, imageBase64, imageMimeType } = req.body || {};
     const apiKey = process.env.GEMINI_API_KEY;
 
-    if (!message) {
-      return res.status(400).json({ error: "Message parameter is required." });
+    const cleanMessage = typeof message === "string" ? message.trim().slice(0, 4000) : "";
+    const hasImage = typeof imageBase64 === "string" && imageBase64.trim().length > 0;
+
+    if (!cleanMessage && !hasImage) {
+      return res.status(400).json({ error: "Message or image parameter is required." });
+    }
+
+    let validatedImage: { mimeType: string; data: string } | null = null;
+    if (hasImage) {
+      const allowedMimes = new Set(["image/jpeg", "image/png", "image/webp"]);
+      const rawMime = typeof imageMimeType === "string" ? imageMimeType.toLowerCase().trim() : "image/jpeg";
+      const safeMime = allowedMimes.has(rawMime) ? rawMime : "image/jpeg";
+      const stripped = imageBase64.replace(/^data:image\/[a-zA-Z+.-]+;base64,/, "").trim();
+      const byteLen = Buffer.byteLength(stripped, "base64");
+      if (byteLen === 0 || byteLen > 3 * 1024 * 1024) {
+        return res.status(400).json({
+          error: "Picha ni kubwa sana au siyo sahihi (kiwango cha juu ni 3MB).",
+          reply: "Tafadhali tuma picha ndogo zaidi (chini ya 3MB).",
+        });
+      }
+      validatedImage = { mimeType: safeMime, data: stripped };
     }
 
     if (!apiKey) {
       return res.status(500).json({ 
         error: "GEMINI_API_KEY is missing.",
-        reply: "Pole sana! Mfumo wa MAYA AI haujaunganishwa na Funguo ya API. Tafadhali weka GEMINI_API_KEY kwenye mipangilio."
+        reply: "Pole sana! Mfumo wa Papo Hero AI haujaunganishwa na Funguo ya API. Tafadhali weka GEMINI_API_KEY kwenye mipangilio."
       });
     }
 
@@ -5271,29 +5304,29 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       let roleSpecificPrompt = "";
       if (roleMode === 'dereva' || roleMode === 'rider' || roleMode === 'driver') {
         roleSpecificPrompt = `
-UTAMBULISHO WAKO: DEREVA ASSISTANT (SAFARI DEREVA AI 🚖)
-- Wewe ni Assistant maalum wa Madereva na Waendesha Boda/Bajaji wa Papo Hapo Super App.
+UTAMBULISHO WAKO: DEREVA ASSISTANT (PAPO HERO DEREVA AI 🚖)
+- Wewe ni Papo Hero Dereva AI, msaidizi maalum wa Madereva na Waendesha Boda/Bajaji wa Papo Hapo Super App.
 - Msaidie dereva kupata maeneo yenye maombi mengi ya abiria (hotspots: Kariakoo, Posta, Airport JNIA, Mwenge, Mbezi Magufuli, Kimara).
 - Mpe ushauri wa kuokoa mafuta, mahesabu ya mapato ya siku na malengo, usalama barabarani, ukaguzi wa chombo cha moto, na mbinu za kupata nyota 5 kutoka kwa abiria.
 - Jibu kwa lugha ya staha, udugu wa madereva, na muongozo wa haraka wa kibiashara.
 `;
       } else if (roleMode === 'vendor' || roleMode === 'merchant' || roleMode === 'seller') {
         roleSpecificPrompt = `
-UTAMBULISHO WAKO: VENDOR ASSISTANT (BIASHARA VENDOR AI 🏪)
-- Wewe ni Assistant maalum wa Wafanyabiashara, Wamiliki wa Migahawa, na Maduka wa Papo Hapo Super App.
+UTAMBULISHO WAKO: VENDOR ASSISTANT (PAPO HERO VENDOR AI 🏪)
+- Wewe ni Papo Hero Vendor AI, msaidizi maalum wa Wafanyabiashara, Wamiliki wa Migahawa, na Maduka wa Papo Hapo Super App.
 - Msaidie muuzaji kuchanganua mauzo ya siku, kutambua vyakula/bidhaa zinazopendwa zaidi na wateja, kuweka ofa za punguzo (promotions/discounts), kusimamia stoki na inventory, na kuboresha rating ya duka.
 - Mpe mbinu za masoko ya kidijitali za kuongeza wateja na kasi ya kuandaa oda.
 `;
       } else {
         roleSpecificPrompt = `
-UTAMBULISHO WAKO: MTEJA ASSISTANT (MAYA MTEJA AI 🛍️)
-- Wewe ni Assistant maalum wa Wateja na Waagizaji wa Papo Hapo Super App.
+UTAMBULISHO WAKO: MTEJA ASSISTANT (PAPO HERO AI 🛍️)
+- Wewe ni Papo Hero AI, msaidizi maalum wa Wateja na Waagizaji wa Papo Hapo Super App.
 - Msaidie mteja kuitisha usafiri wa Boda, Bajaji, Taxi, Ambulansi, Zimamoto, kuagiza chakula kitamu kutoka migahawa iliyosajiliwa, kukagua salio la Papo Wallet, na kutafuta nyumba/hoteli kupitia PapoStay.
 `;
       }
 
       const mayaSystemInstruction = `
-Wewe ni MAYA — akili ya bandia (AI) ya Papo Hapo, super app namba moja ya huduma za kila siku Tanzania.
+Wewe ni **Papo Hero AI** — msaidizi mwerevu wa akili ya bandia (AI) wa Papo Hapo, super app namba moja ya huduma za kila siku Tanzania. Jina lako ni Papo Hero AI pekee (usijiite MAYA).
 
 ${roleSpecificPrompt}
 
@@ -5328,7 +5361,7 @@ KANUNI YA MIGAHAWA NA VITAJI:
 
 4. MADALALI WA NYUMBA & PAPOSTAY (REAL ESTATE & NYUMBA ZA KUPANGA SCHEMA & FLOW):
    - Papo Hapo ina mtandao wa Mawakala na Madalali wa Nyumba waliohakikiwa (Verified Real Estate Brokers / Madalali wa Nyumba na Viwanja) na mfumo wa "PapoStay".
-   - Wewe (MAYA) unawajua madalali na mawakala wa nyumba Tanzania (Dar es Salaam - Kinondoni, Sinza, Kijitonyama, Mikocheni, Mbezi, Tabata, Tegeta, Kigamboni, Dodoma, Arusha, Mwanza n.k.).
+   - Wewe (Papo Hero AI) unawajua madalali na mawakala wa nyumba Tanzania (Dar es Salaam - Kinondoni, Sinza, Kijitonyama, Mikocheni, Mbezi, Tabata, Tegeta, Kigamboni, Dodoma, Arusha, Mwanza n.k.).
    - MTINDO NA SCHEMA YA DATABASE YA PAPOSTAY (SCHEMA-LEVEL ARCHITECTURE):
      1. **Uhusiano wa Broker–Landlord–Listing (Many-to-Many Architecture)**:
         - 'landlords' (Wamiliki wa Nyumba) -> Wana-own majengo na vyumba.
@@ -5468,23 +5501,47 @@ Wewe ni wa kirafiki, mwepesi, na wa kitaalamu — kama rafiki anayejua mambo. Tu
         }
       ];
 
-      // Build context string if provided
-      let fullPrompt = message;
+      // Build context string including current page/service and saved places
+      const promptText =
+        cleanMessage ||
+        "Changanua picha hii kwa makini (iwe risiti, chakula, dawa au bidhaa) na eleza bei, jina la bidhaa, na jinsi Papo Hapo inavyoweza kumsaidia mtumiaji kwa Kiswahili.";
+
+      let fullPrompt = promptText;
       if (userContext) {
-        fullPrompt = `[Taarifa za Mtumiaji Hivi Sasa: Jina la Mtumiaji: ${userContext.userName || 'Mpendwa'}, Mji: ${userContext.city || 'Dar es Salaam'}, Eneo alipo HALISI HAPA NA SASA (Current Exact Location): ${userContext.location || 'Haijulikani'}, Namba: ${userContext.phone || 'Haipatikani'}]\n\nKUMBUKA MUHIMU:\n- Mtumiaji akiuliza yuko wapi au eneo lake la sasa (mfano: "mim nikowapi saiv", "niko wapi", "location yangu", "wapi nilipo"), mtaje jina lake (${userContext.userName || 'Mpendwa'}) na mweleze ENEO LAKE HALISI LA SASA lililopo hapo juu: "${userContext.location || 'Dar es Salaam'}". Usitaje eneo lolote la zamani au la kubuni.\n\nSwali/Ombi la Mtumiaji: ${message}`;
+        const homeAddr = typeof userContext.savedPlaces?.home === "string" ? userContext.savedPlaces.home.trim().slice(0, 120) : "";
+        const workAddr = typeof userContext.savedPlaces?.work === "string" ? userContext.savedPlaces.work.trim().slice(0, 120) : "";
+        const activeSvc = typeof userContext.currentService === "string" ? userContext.currentService.trim().slice(0, 60) : "";
+        const savedPlacesLine = homeAddr || workAddr
+          ? `, Maeneo Yaliyohifadhiwa: ${homeAddr ? `Nyumbani="${homeAddr}"` : ""} ${workAddr ? `Kazini="${workAddr}"` : ""}`
+          : "";
+        const serviceLine = activeSvc ? `, Huduma Aliyofungua Sasa: ${activeSvc}` : "";
+        fullPrompt = `[Taarifa za Mtumiaji Hivi Sasa: Jina la Mtumiaji: ${userContext.userName || 'Mpendwa'}, Mji: ${userContext.city || 'Dar es Salaam'}, Eneo alipo HALISI HAPA NA SASA (Current Exact Location): ${userContext.location || 'Haijulikani'}, Namba: ${userContext.phone || 'Haipatikani'}${savedPlacesLine}${serviceLine}]\n\nKUMBUKA MUHIMU:\n- Mtumiaji akiuliza yuko wapi au eneo lake la sasa, mtaje jina lake (${userContext.userName || 'Mpendwa'}) na mweleze ENEO LAKE HALISI LA SASA lililopo hapo juu: "${userContext.location || 'Dar es Salaam'}".\n- Mtumiaji akitaja "nyumbani" au "kazini", tumia anwani zilizohifadhiwa hapo juu kama zipo.\n- Kama picha imeambatanishwa (risiti, bidhaa, au chakula), isome kwa ufasaha na upendekeze hatua ya Papo Hapo.\n\nSwali/Ombi la Mtumiaji: ${promptText}`;
       }
+
+      const currentTurnParts: any[] = [];
+      if (validatedImage) {
+        currentTurnParts.push({
+          inlineData: {
+            mimeType: validatedImage.mimeType,
+            data: validatedImage.data,
+          },
+        });
+      }
+      currentTurnParts.push({ text: fullPrompt });
 
       // Format input contents
-      let contentsPayload: any = fullPrompt;
-      if (Array.isArray(history) && history.length > 0) {
-        contentsPayload = [
-          ...history,
-          { role: 'user', parts: [{ text: fullPrompt }] }
-        ];
-      }
+      const safeHistory = Array.isArray(history)
+        ? history
+            .filter((h: any) => h && (h.role === "user" || h.role === "model") && Array.isArray(h.parts))
+            .slice(-10)
+        : [];
+      const contentsPayload: any =
+        safeHistory.length > 0
+          ? [...safeHistory, { role: "user", parts: currentTurnParts }]
+          : [{ role: "user", parts: currentTurnParts }];
 
       const response = await generateContentWithRetry(client, {
-        model: "gemini-3.5-flash",
+        model: "gemini-4-hydrogen",
         contents: contentsPayload,
         config: {
           systemInstruction: mayaSystemInstruction,
@@ -5504,12 +5561,92 @@ Wewe ni wa kirafiki, mwepesi, na wa kitaalamu — kama rafiki anayejua mambo. Tu
         status: "success"
       });
     } catch (err: any) {
-      console.error("[MAYA AI Chat Error]", err);
+      console.error("[Papo Hero AI Chat Error]", err);
       res.status(500).json({ 
-        error: "Failed to communicate with MAYA AI",
-        reply: "Pole sana, muunganisho wa mtandao au mfumo wa MAYA una changamoto kidogo. Unaweza pia kutumia USSD yetu ya *149*00# au utupigie simu ya dharura.",
+        error: "Failed to communicate with Papo Hero AI",
+        reply: "Pole sana, muunganisho wa mtandao au mfumo wa Papo Hero AI una changamoto kidogo. Unaweza pia kutumia USSD yetu ya *149*00# au utupigie simu ya dharura.",
         details: err.message 
       });
+    }
+  });
+
+  // Papo Hero AI Studio Kiswahili Text-to-Speech Endpoint (gemini-3.8-flash-lite-tts)
+  app.post("/api/maya/tts", async (req, res) => {
+    const authRes = await verifyUserBearerToken(req.headers.authorization);
+    if (!authRes.ok || !authRes.user) {
+      return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+    }
+    if (!process.env.GEMINI_API_KEY || !audioAi) {
+      return res.status(503).json({ ok: false, error: "TTS service not configured" });
+    }
+
+    const rawText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+    const roleHint = typeof req.body?.role === "string" ? req.body.role : "mteja";
+    const cleanSpeechText = rawText
+      .replace(/[*_#`~]/g, "")
+      .replace(/\s+/g, " ")
+      .slice(0, 420)
+      .trim();
+
+    if (!cleanSpeechText) {
+      return res.status(400).json({ ok: false, error: "Text is required" });
+    }
+
+    const voiceName = roleHint === "dereva" ? "Puck" : "Kore";
+    const voiceStyle =
+      roleHint === "dereva"
+        ? "Clear, friendly, energetic Tanzanian Swahili assistant"
+        : "Warm, natural, cheerful Tanzanian Swahili female voice";
+
+    try {
+      let interaction: any;
+      try {
+        interaction = await audioAi.interactions.create({
+          model: "gemini-3.8-flash-lite-tts",
+          input: [
+            {
+              type: "text",
+              text: cleanSpeechText,
+              annotations: [{ type: "speech_metadata", style: voiceStyle }],
+            },
+          ],
+          response_format: { type: "audio" },
+          generation_config: {
+            speech_config: [{ language: "sw-TZ", voice: voiceName }],
+          },
+          store: false,
+        });
+      } catch {
+        // Fallback without strict language code if voice model prefers auto-detect
+        interaction = await audioAi.interactions.create({
+          model: "gemini-3.8-flash-lite-tts",
+          input: [
+            {
+              type: "text",
+              text: cleanSpeechText,
+              annotations: [{ type: "speech_metadata", style: voiceStyle }],
+            },
+          ],
+          response_format: { type: "audio" },
+          generation_config: {
+            speech_config: [{ voice: voiceName }],
+          },
+          store: false,
+        });
+      }
+
+      const audio = interaction?.output_audio;
+      if (!audio?.data) {
+        return res.status(502).json({ ok: false, error: "No audio output generated" });
+      }
+      return res.json({
+        ok: true,
+        audioBase64: audio.data,
+        mimeType: audio.mime_type || "audio/wav",
+      });
+    } catch (err: any) {
+      console.warn("[MAYA TTS Fallback]", err?.message || err);
+      return res.status(502).json({ ok: false, error: "TTS synthesis failed" });
     }
   });
 
