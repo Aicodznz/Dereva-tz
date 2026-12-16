@@ -338,8 +338,10 @@ export default function PapoPayHome() {
   const [securityNewPin, setSecurityNewPin] = useState('');
   const [securityCurrentPin, setSecurityCurrentPin] = useState('');
   const [isSavingSecurity, setIsSavingSecurity] = useState(false);
+  const [securityError, setSecurityError] = useState<string | null>(null);
   const [isPinOnboardingDismissed, setIsPinOnboardingDismissed] = useState(false);
   const serverWalletSyncedRef = useRef<{ uid: string; balance: number; coins: number; ts: number } | null>(null);
+  const serverPinSyncedRef = useRef<{ uid: string; hasPinSet: boolean; ts: number } | null>(null);
   const pendingNfcTxIdRef = useRef<{ signature: string; txId: string } | null>(null);
   const pendingStationTxIdRef = useRef<{ signature: string; txId: string } | null>(null);
   const pendingWithdrawKeyRef = useRef<{ signature: string; key: string } | null>(null);
@@ -362,6 +364,7 @@ export default function PapoPayHome() {
 
   useEffect(() => {
     if (!isSecurityModalOpen) return;
+    setSecurityError(null);
     const currentPhone =
       linkedWalletInfo?.phone || profile?.phoneNumber || profile?.phone || linkedPhone || '';
     if (currentPhone) setSecurityPhoneInput(currentPhone);
@@ -446,6 +449,11 @@ export default function PapoPayHome() {
           setUsernameHandle(String(json.username));
         }
         if (typeof json.hasPinSet === 'boolean') {
+          serverPinSyncedRef.current = {
+            uid: uidStr || String(json.uid || ''),
+            hasPinSet: json.hasPinSet,
+            ts: Date.now(),
+          };
           setHasPinSet(json.hasPinSet);
         }
 
@@ -591,7 +599,16 @@ export default function PapoPayHome() {
         if (d.username) {
           setUsernameHandle(`@${String(d.username).replace(/^@+/, '')}`);
         }
-        setHasPinSet(Boolean(d.walletPinHash || d.walletPin || d.pin));
+        const docHasPin = Boolean(d.walletPinHash || d.walletPin || d.pin);
+        if (docHasPin) {
+          setHasPinSet(true);
+        } else if (
+          !serverPinSyncedRef.current ||
+          serverPinSyncedRef.current.uid !== user.uid ||
+          !serverPinSyncedRef.current.hasPinSet
+        ) {
+          setHasPinSet(false);
+        }
         if (d.hasFaceEnrolled) setIsFaceRegistered(true);
         if (d.hasPalmEnrolled) setIsPalmRegistered(true);
         if (d.nidaNumber) setSnapshotNidaNumber(String(d.nidaNumber));
@@ -2103,6 +2120,7 @@ export default function PapoPayHome() {
 
   // Save @username, linked phone & Transaction PIN securely on backend
   const handleSaveSecurityProfile = async () => {
+    setSecurityError(null);
     setIsSavingSecurity(true);
     try {
       const headers = await getAuthHeaders();
@@ -2127,11 +2145,20 @@ export default function PapoPayHome() {
       });
       const json = await resp.json().catch(() => ({}));
       if (!resp.ok || !json?.ok) {
-        toast.error(json?.error || 'Imeshindikana kuhifadhi mipangilio ya usalama.');
+        const errMsg = json?.error || 'Imeshindikana kuhifadhi mipangilio ya usalama.';
+        setSecurityError(errMsg);
+        toast.error(errMsg);
         return;
       }
       if (json.username) setUsernameHandle(json.username);
-      if (typeof json.hasPinSet === 'boolean') setHasPinSet(json.hasPinSet);
+      if (typeof json.hasPinSet === 'boolean') {
+        serverPinSyncedRef.current = {
+          uid: user?.uid || String(json.uid || ''),
+          hasPinSet: json.hasPinSet,
+          ts: Date.now(),
+        };
+        setHasPinSet(json.hasPinSet);
+      }
       if (json.nidaNumber) setSnapshotNidaNumber(String(json.nidaNumber));
       const savedPhone = json.phone || phoneForReq;
       if (savedPhone) {
@@ -2147,13 +2174,16 @@ export default function PapoPayHome() {
       }
       setSecurityNewPin('');
       setSecurityCurrentPin('');
+      setSecurityError(null);
       setIsSecurityModalOpen(false);
       toast.success('Mipangilio ya usalama, namba ya simu na PIN imehifadhiwa salama!');
       if (user?.uid || savedPhone) {
         syncWalletFromServer(savedPhone || '', user?.uid);
       }
     } catch (err: any) {
-      toast.error(err?.message || 'Hitilafu ya mtandao.');
+      const errMsg = err?.message || 'Hitilafu ya mtandao.';
+      setSecurityError(errMsg);
+      toast.error(errMsg);
     } finally {
       setIsSavingSecurity(false);
     }
@@ -8312,6 +8342,12 @@ export default function PapoPayHome() {
                     className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold tracking-widest"
                   />
                 </div>
+
+                {securityError && (
+                  <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-700 dark:text-red-300">
+                    {securityError}
+                  </div>
+                )}
               </div>
 
               <div className="flex gap-2 pt-2">

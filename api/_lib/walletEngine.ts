@@ -490,40 +490,59 @@ export async function updateWalletSecurityProfile(
 }> {
   if (!dbAdmin) return { ok: false, error: 'Database unavailable.' };
 
-  const userRec = await findOrEnsureWalletUser(dbAdmin, {
-    uid: params.uid,
-    phone: params.phone,
-    displayName: params.displayName,
-    callerIdToken: params.callerIdToken,
-    createIfMissing: Boolean(params.uid || (params.phone && params.phone.replace(/\D/g, '').length >= 9)),
-  });
-  if (!userRec) {
-    return { ok: false, error: 'Akaunti ya PapoPay haikupatikana.' };
-  }
-
+  let safeLookupPhone = params.phone;
   let normalizedPhoneFields: { phone?: string; phoneNumber?: string; normalizedPhone?: string } = {};
   if (params.allowPhoneUpdate && params.phone) {
     const rawDigits = String(params.phone).replace(/\D/g, '');
     if (rawDigits.length >= 9) {
       const last9 = rawDigits.slice(-9);
       const variants = [`+255${last9}`, `255${last9}`, `0${last9}`];
-      // Enforce 1 Phone Number = 1 Account across non-identical UIDs
-      try {
-        const [q1, q2, q3] = await Promise.all([
-          dbAdmin.collection('users').where('normalizedPhone', 'in', [`255${last9}`, `0${last9}`]).limit(4).get(),
-          dbAdmin.collection('users').where('phone', 'in', variants).limit(4).get(),
-          dbAdmin.collection('users').where('phoneNumber', 'in', variants).limit(4).get(),
-        ]);
-        const conflictDocs = [...(q1?.docs || []), ...(q2?.docs || []), ...(q3?.docs || [])];
-        const otherOwner = conflictDocs.find((d: any) => d.id && d.id !== userRec.uid && d.id !== `face_0${last9}`);
-        if (otherOwner) {
-          return {
-            ok: false,
-            code: 'PHONE_ALREADY_REGISTERED',
-            error: 'Namba hii tayari ina akaunti ya PapoPay, ingia (Login) au thibitisha kwa Uso/Kiganja chako.',
-          };
+
+      let callerStoredLast9 = '';
+      if (params.uid) {
+        try {
+          const callerSnap = await dbAdmin.collection('users').doc(params.uid).get();
+          if (callerSnap?.exists) {
+            const cd = callerSnap.data() || {};
+            callerStoredLast9 = String(cd.phoneNumber || cd.phone || cd.normalizedPhone || '')
+              .replace(/\D/g, '')
+              .slice(-9);
+          }
+        } catch {}
+      }
+
+      if (!params.uid || callerStoredLast9 !== last9) {
+        try {
+          const [q1, q2, q3] = await Promise.all([
+            dbAdmin.collection('users').where('normalizedPhone', 'in', [`255${last9}`, `0${last9}`]).limit(6).get(),
+            dbAdmin.collection('users').where('phone', 'in', variants).limit(6).get(),
+            dbAdmin.collection('users').where('phoneNumber', 'in', variants).limit(6).get(),
+          ]);
+          const conflictDocs = [...(q1?.docs || []), ...(q2?.docs || []), ...(q3?.docs || [])];
+          const samePhoneStubIds = new Set(
+            [
+              params.uid,
+              `face_0${last9}`,
+              `face_255${last9}`,
+              `meta-whatsapp-255${last9}`,
+              `meta-whatsapp-0${last9}`,
+              `web-255${last9}`,
+              `web-0${last9}`,
+            ].filter(Boolean)
+          );
+          const otherOwner = conflictDocs.find((d: any) => d.id && !samePhoneStubIds.has(d.id));
+          if (otherOwner) {
+            return {
+              ok: false,
+              code: 'PHONE_ALREADY_REGISTERED',
+              error: 'Namba hii tayari ina akaunti ya PapoPay, ingia (Login) au thibitisha kwa Uso/Kiganja chako.',
+            };
+          }
+        } catch {}
+        if (params.uid && callerStoredLast9 && callerStoredLast9 !== last9) {
+          safeLookupPhone = undefined;
         }
-      } catch {}
+      }
 
       normalizedPhoneFields = {
         phone: `+255${last9}`,
@@ -531,6 +550,17 @@ export async function updateWalletSecurityProfile(
         normalizedPhone: `255${last9}`,
       };
     }
+  }
+
+  const userRec = await findOrEnsureWalletUser(dbAdmin, {
+    uid: params.uid,
+    phone: safeLookupPhone,
+    displayName: params.displayName,
+    callerIdToken: params.callerIdToken,
+    createIfMissing: Boolean(params.uid || (safeLookupPhone && safeLookupPhone.replace(/\D/g, '').length >= 9)),
+  });
+  if (!userRec) {
+    return { ok: false, error: 'Akaunti ya PapoPay haikupatikana.' };
   }
 
   let cleanNida: string | undefined;

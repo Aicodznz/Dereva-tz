@@ -9,7 +9,8 @@
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:papopay": "TEST_FORCE_MEMORY_DB=1 npx tsx scripts/verify-papopay.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.0",
