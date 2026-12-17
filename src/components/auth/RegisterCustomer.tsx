@@ -22,12 +22,21 @@ import {
   ShieldCheck,
   CreditCard,
   MapPin,
+  SwitchCamera,
+  Flashlight,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
 import { toast } from 'sonner';
 import { motion, AnimatePresence } from 'motion/react';
+import {
+  attachStreamToVideo,
+  formatCameraPermissionErrorSw,
+  openMobileCameraStream,
+  setVideoTorchEnabled,
+  stopMediaStream,
+} from '../../lib/mobileCamera';
 
 type BiometricEnrollMethod = 'face' | 'palm' | 'wakala_assist';
 
@@ -63,6 +72,11 @@ export default function RegisterCustomer() {
   const [isExtractingBio, setIsExtractingBio] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [phoneCollisionMsg, setPhoneCollisionMsg] = useState<string | null>(null);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchEnabled, setTorchEnabled] = useState(false);
+  const [isVideoReady, setIsVideoReady] = useState(false);
+  const [isOpeningCamera, setIsOpeningCamera] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -81,9 +95,30 @@ export default function RegisterCustomer() {
     };
   }, []);
 
-  const startCamera = async (modeOverride?: BiometricEnrollMethod) => {
+  // Ensure MediaStream is always attached AFTER the <video> mounts into the DOM
+  useEffect(() => {
+    if (!isCameraActive || !streamRef.current || !videoRef.current) return;
+    let cancelled = false;
+    attachStreamToVideo(videoRef.current, streamRef.current).then(() => {
+      if (!cancelled && videoRef.current && videoRef.current.readyState >= 2) {
+        setIsVideoReady(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isCameraActive, bioMethod, cameraFacing]);
+
+  const startCamera = async (
+    modeOverride?: BiometricEnrollMethod,
+    facingOverride?: 'user' | 'environment'
+  ) => {
     const activeMode = modeOverride || bioMethod;
+    const desiredFacing = facingOverride || (activeMode === 'palm' ? 'environment' : 'user');
+    setCameraFacing(desiredFacing);
     setCameraError(null);
+    setIsVideoReady(false);
+    setIsOpeningCamera(true);
     try {
       if (activeMode === 'palm') {
         const { ensurePalmModelsLoaded } = await import('../../lib/palmBiometrics');
@@ -92,54 +127,72 @@ export default function RegisterCustomer() {
         const { ensureFaceModelsLoaded } = await import('../../lib/faceBiometrics');
         ensureFaceModelsLoaded().catch(() => {});
       }
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: activeMode === 'palm' ? 'environment' : 'user',
-          width: { ideal: 640 },
-          height: { ideal: 640 },
-        },
-        audio: false,
+      stopMediaStream(streamRef.current, videoRef.current);
+      streamRef.current = null;
+      const { stream, torchSupported: hasTorch } = await openMobileCameraStream({
+        facingMode: desiredFacing,
+        idealWidth: 720,
+        idealHeight: 720,
       });
       streamRef.current = stream;
+      setTorchSupported(hasTorch);
+      setTorchEnabled(false);
       setIsCameraActive(true);
       if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
+        await attachStreamToVideo(videoRef.current, stream);
+        if (videoRef.current.readyState >= 2) {
+          setIsVideoReady(true);
+        }
       }
     } catch (err: any) {
       console.warn('Camera access error:', err);
+      const formattedErr = formatCameraPermissionErrorSw(err);
       setCameraError(
-        activeMode === 'face'
-          ? 'Kamera ya uso haikuweza kufunguka au ni hafifu. Tumia Kiganja (Palm Pay), pakia picha wazi, au tembelea Wakala aliye karibu.'
-          : 'Kamera ya kiganja haikuweza kufunguka. Tumia simu yenye kamera nzuri au tembelea Wakala aliye karibu.'
+        `${formattedErr} Unaweza pia kutumia "Pakia Picha" au "Kwa Wakala".`
       );
       setIsCameraActive(false);
+    } finally {
+      setIsOpeningCamera(false);
     }
   };
 
   const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
+    setTorchEnabled(false);
+    setTorchSupported(false);
+    setIsVideoReady(false);
+    stopMediaStream(streamRef.current, videoRef.current);
+    streamRef.current = null;
     setIsCameraActive(false);
   };
 
+  const handleToggleCameraFacing = async () => {
+    const nextFacing = cameraFacing === 'user' ? 'environment' : 'user';
+    await startCamera(bioMethod, nextFacing);
+  };
+
+  const handleToggleTorch = async () => {
+    const nextState = !torchEnabled;
+    const ok = await setVideoTorchEnabled(streamRef.current, nextState);
+    if (ok) {
+      setTorchEnabled(nextState);
+    } else {
+      toast.error('Tochi ya kamera haipatikani kwenye kifaa hiki.');
+    }
+  };
+
   const handleCaptureBiometric = async () => {
-    if (!videoRef.current || videoRef.current.readyState < 2) {
-      toast.error('Kamera bado haijaiva. Subiri kidogo au pakia picha.');
+    if (!videoRef.current || videoRef.current.readyState < 2 || videoRef.current.videoWidth === 0) {
+      toast.error('Kamera bado inawaka. Subiri picha ionekane au tumia Pakia Picha.');
       return;
     }
+    const isMirrored = cameraFacing === 'user';
     setIsExtractingBio(true);
     setCameraError(null);
     try {
       if (bioMethod === 'palm') {
         const { extractPalmBiometrics } = await import('../../lib/palmBiometrics');
         const res = await extractPalmBiometrics(videoRef.current, {
-          mirrored: false,
+          mirrored: isMirrored,
           enforceQuality: false,
           strictOpen: true,
         });
@@ -160,7 +213,7 @@ export default function RegisterCustomer() {
         toast.success('Kiganja kimenaswa kikamilifu!', { icon: '🖐️' });
       } else {
         const { captureMultiFrameFaceEnrollment } = await import('../../lib/faceBiometrics');
-        const res = await captureMultiFrameFaceEnrollment(videoRef.current, 2, true);
+        const res = await captureMultiFrameFaceEnrollment(videoRef.current, 2, isMirrored);
         if (!res.ok) {
           setCameraError(res.message);
           toast.error(res.message, { icon: '⚠️' });
@@ -623,23 +676,24 @@ export default function RegisterCustomer() {
                 onClick={() => {
                   setBioMethod('face');
                   setCameraError(null);
+                  stopCamera();
                   if (capturedMode !== 'face') {
                     setCapturedPhoto(null);
                     setCapturedDescriptor(null);
                     setCapturedMode(null);
                   }
                 }}
-                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[60px] ${
+                className={`p-2 sm:p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[58px] ${
                   bioMethod === 'face'
                     ? 'bg-cyan-500/15 border-cyan-500 text-cyan-200'
                     : 'bg-[#14161c] border-white/10 text-zinc-400 hover:border-white/25'
                 }`}
               >
-                <span className="text-xs font-bold flex items-center gap-1 text-white">
+                <span className="text-[11px] sm:text-xs font-bold flex items-center gap-1 text-white whitespace-nowrap">
                   <ScanFace className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                   Uso
                 </span>
-                <span className="text-[10px] text-zinc-400 mt-0.5">Face ID</span>
+                <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Face ID</span>
               </button>
 
               <button
@@ -654,17 +708,17 @@ export default function RegisterCustomer() {
                     setCapturedMode(null);
                   }
                 }}
-                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[60px] ${
+                className={`p-2 sm:p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[58px] ${
                   bioMethod === 'palm'
                     ? 'bg-teal-500/15 border-teal-400 text-teal-200'
                     : 'bg-[#14161c] border-white/10 text-zinc-400 hover:border-white/25'
                 }`}
               >
-                <span className="text-xs font-bold flex items-center gap-1 text-white">
+                <span className="text-[11px] sm:text-xs font-bold flex items-center gap-1 text-white whitespace-nowrap">
                   <Hand className="w-3.5 h-3.5 text-teal-300 shrink-0" />
                   Kiganja
                 </span>
-                <span className="text-[10px] text-zinc-400 mt-0.5">Palm Pay</span>
+                <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Palm Pay</span>
               </button>
 
               <button
@@ -674,17 +728,17 @@ export default function RegisterCustomer() {
                   setCameraError(null);
                   stopCamera();
                 }}
-                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[60px] ${
+                className={`p-2 sm:p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[58px] ${
                   bioMethod === 'wakala_assist'
                     ? 'bg-amber-500/15 border-amber-500/70 text-amber-200'
                     : 'bg-[#14161c] border-white/10 text-zinc-400 hover:border-white/25'
                 }`}
               >
-                <span className="text-xs font-bold flex items-center gap-1 text-white">
+                <span className="text-[11px] sm:text-xs font-bold flex items-center gap-1 text-white leading-tight">
                   <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  Kwa Wakala
+                  <span>Kwa Wakala</span>
                 </span>
-                <span className="text-[10px] text-zinc-400 mt-0.5">Kamera hafifu</span>
+                <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Kamera hafifu</span>
               </button>
             </div>
 
@@ -728,44 +782,89 @@ export default function RegisterCustomer() {
                   ) : (
                     <div className="space-y-2.5">
                       {isCameraActive ? (
-                        <div className="relative rounded-2xl overflow-hidden bg-black border border-cyan-500/40">
-                          <video
-                            ref={videoRef}
-                            playsInline
-                            muted
-                            autoPlay
-                            className={`w-full h-48 sm:h-56 object-cover ${bioMethod === 'face' ? '-scale-x-100' : ''}`}
-                          />
+                        <div className="space-y-2.5">
+                          <div className="relative w-full aspect-[4/3] min-h-[240px] max-h-[300px] rounded-2xl overflow-hidden bg-zinc-950 border border-cyan-500/40">
+                            <video
+                              ref={videoRef}
+                              playsInline
+                              muted
+                              autoPlay
+                              onLoadedMetadata={() => {
+                                if (videoRef.current && videoRef.current.videoWidth > 0) {
+                                  setIsVideoReady(true);
+                                }
+                              }}
+                              onPlaying={() => setIsVideoReady(true)}
+                              className={`w-full h-full object-cover ${cameraFacing === 'user' ? '-scale-x-100' : ''}`}
+                            />
 
-                          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                            <div
-                              className={`${
-                                bioMethod === 'palm' ? 'w-36 h-40 rounded-3xl border-teal-400/80' : 'w-32 h-44 rounded-[50%] border-cyan-400/80'
-                              } border-2 border-dashed flex items-center justify-center`}
-                            >
-                              <span className="text-[10px] font-mono text-white bg-black/70 px-2 py-0.5 rounded">
-                                {bioMethod === 'palm' ? 'Weka Kiganja Wazi' : 'Weka Uso Hapa'}
-                              </span>
+                            {!isVideoReady && (
+                              <div className="absolute inset-0 bg-zinc-950/80 flex flex-col items-center justify-center gap-2 z-10">
+                                <Loader2 className="w-6 h-6 animate-spin text-cyan-400" />
+                                <span className="text-[11px] font-medium text-zinc-300">
+                                  Inawasha kamera...
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Top Camera Controls */}
+                            <div className="absolute top-2.5 inset-x-2.5 z-20 flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={handleToggleCameraFacing}
+                                className="h-8 px-2.5 rounded-full bg-black/70 hover:bg-black text-white text-[11px] font-semibold flex items-center gap-1.5 border border-white/15 cursor-pointer"
+                              >
+                                <SwitchCamera className="w-3.5 h-3.5 text-cyan-400" />
+                                <span>{cameraFacing === 'user' ? 'Mbele' : 'Nyuma'}</span>
+                              </button>
+
+                              <div className="flex items-center gap-1.5">
+                                {torchSupported && cameraFacing === 'environment' && (
+                                  <button
+                                    type="button"
+                                    onClick={handleToggleTorch}
+                                    aria-label="Washa tochi"
+                                    className={`w-8 h-8 rounded-full flex items-center justify-center border border-white/15 cursor-pointer ${
+                                      torchEnabled ? 'bg-amber-400 text-zinc-950' : 'bg-black/70 text-white'
+                                    }`}
+                                  >
+                                    <Flashlight className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={stopCamera}
+                                  aria-label="Funga kamera"
+                                  className="w-8 h-8 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center border border-white/15 cursor-pointer"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Unobscured Biometric Framing Guide */}
+                            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                              <div
+                                className={`${
+                                  bioMethod === 'palm'
+                                    ? 'w-36 h-40 rounded-3xl border-teal-400/85'
+                                    : 'w-36 h-44 rounded-[50%] border-cyan-400/85'
+                                } border-2 border-dashed flex items-center justify-center`}
+                              >
+                                <span className="text-[10px] font-mono text-white bg-black/75 px-2.5 py-1 rounded-full">
+                                  {bioMethod === 'palm' ? 'Weka Kiganja Wazi' : 'Weka Uso Katikati'}
+                                </span>
+                              </div>
                             </div>
                           </div>
 
-                          <div className="absolute top-2.5 right-2.5 z-10">
+                          {/* Capture & Upload Controls Below Viewfinder (Never Overlaps Face Oval) */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <button
                               type="button"
-                              onClick={stopCamera}
-                              aria-label="Funga kamera"
-                              className="w-9 h-9 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-
-                          <div className="absolute bottom-2.5 inset-x-0 flex items-center justify-center px-3 z-10">
-                            <button
-                              type="button"
-                              disabled={isExtractingBio}
+                              disabled={isExtractingBio || !isVideoReady}
                               onClick={handleCaptureBiometric}
-                              className={`w-full min-h-[44px] py-2 px-4 rounded-xl ${
+                              className={`sm:col-span-2 w-full min-h-[44px] py-2.5 px-4 rounded-xl ${
                                 bioMethod === 'palm'
                                   ? 'bg-teal-400 hover:bg-teal-300'
                                   : 'bg-cyan-500 hover:bg-cyan-400'
@@ -779,10 +878,22 @@ export default function RegisterCustomer() {
                               <span>
                                 {isExtractingBio
                                   ? 'Inachanganua...'
+                                  : !isVideoReady
+                                  ? 'Subiri Kamera Iwake...'
                                   : bioMethod === 'palm'
                                   ? 'Nasa Kiganja Sasa'
                                   : 'Piga Picha ya Uso Sasa'}
                               </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isExtractingBio}
+                              onClick={() => fileInputRef.current?.click()}
+                              className="w-full min-h-[44px] py-2.5 px-3 rounded-xl bg-[#26272e] hover:bg-[#30323b] border border-white/10 text-zinc-200 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Upload className="w-4 h-4" />
+                              <span>Pakia Picha</span>
                             </button>
                           </div>
                         </div>
@@ -790,16 +901,26 @@ export default function RegisterCustomer() {
                         <div className="grid grid-cols-2 gap-2.5">
                           <button
                             type="button"
-                            disabled={isExtractingBio}
+                            disabled={isExtractingBio || isOpeningCamera}
                             onClick={() => startCamera(bioMethod)}
                             className={`min-h-[44px] py-2.5 px-3 rounded-xl ${
                               bioMethod === 'palm'
                                 ? 'bg-teal-400 hover:bg-teal-300'
                                 : 'bg-cyan-500 hover:bg-cyan-400'
-                            } text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer`}
+                            } disabled:opacity-60 text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer`}
                           >
-                            <Camera className="w-4 h-4" />
-                            <span>{bioMethod === 'palm' ? 'Kamera ya Kiganja' : 'Kamera ya Uso'}</span>
+                            {isOpeningCamera ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Camera className="w-4 h-4" />
+                            )}
+                            <span>
+                              {isOpeningCamera
+                                ? 'Inawasha...'
+                                : bioMethod === 'palm'
+                                ? 'Kamera ya Kiganja'
+                                : 'Kamera ya Uso'}
+                            </span>
                           </button>
 
                           <button

@@ -119,11 +119,30 @@ export async function openMobileCameraStream(options: OpenCameraOptions = {}): P
 export async function attachStreamToVideo(videoEl: HTMLVideoElement | null, stream: MediaStream): Promise<void> {
   if (!videoEl) return;
   try {
+    videoEl.setAttribute('autoplay', '');
     videoEl.setAttribute('playsinline', 'true');
     videoEl.setAttribute('webkit-playsinline', 'true');
+    videoEl.autoplay = true;
     videoEl.muted = true;
     videoEl.playsInline = true;
-    videoEl.srcObject = stream;
+    if (videoEl.srcObject !== stream) {
+      videoEl.srcObject = stream;
+    }
+    if (videoEl.readyState < 1) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          videoEl.removeEventListener('loadedmetadata', done);
+          videoEl.removeEventListener('canplay', done);
+          resolve();
+        };
+        videoEl.addEventListener('loadedmetadata', done, { once: true });
+        videoEl.addEventListener('canplay', done, { once: true });
+        setTimeout(done, 1500);
+      });
+    }
     await videoEl.play().catch(() => {});
   } catch {
     // Ignore autoplay timing issues

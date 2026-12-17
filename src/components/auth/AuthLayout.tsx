@@ -110,26 +110,26 @@ export default function AuthLayout({
       </header>
 
       {/* Main Content Studio */}
-      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-4 sm:py-8 flex items-center">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-4 sm:px-8 py-3 sm:py-8 flex items-start lg:items-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-12 items-start">
           {/* Left Column: Editorial Brand Context (Compact Header on Mobile, Full Panel on Desktop) */}
-          <section className="lg:col-span-5 lg:sticky lg:top-8 space-y-5 text-center lg:text-left">
+          <section className="lg:col-span-5 lg:sticky lg:top-8 space-y-3 lg:space-y-5 text-center lg:text-left">
             <div className="flex justify-center lg:justify-start">
-              <div className="inline-flex items-center justify-center rounded-2xl bg-white px-4 py-2 shadow-lg">
+              <div className="inline-flex items-center justify-center rounded-2xl bg-white px-3.5 py-1.5 sm:px-4 sm:py-2 shadow-lg">
                 <img
                   src="/brand/logo-full.png"
                   alt="Papo Hapo"
-                  className="h-9 sm:h-11 w-auto object-contain"
+                  className="h-8 sm:h-11 w-auto object-contain"
                 />
               </div>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-1.5 sm:space-y-2.5">
               <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight text-balance">
                 {title}
               </h1>
               {subtitle && (
-                <p className="text-sm sm:text-base text-zinc-400 leading-relaxed max-w-md mx-auto lg:mx-0">
+                <p className="text-xs sm:text-base text-zinc-400 leading-relaxed max-w-md mx-auto lg:mx-0">
                   {subtitle}
                 </p>
               )}
@@ -167,7 +167,7 @@ export default function AuthLayout({
               className={`w-full ${wide ? 'max-w-xl' : 'max-w-md'}`}
             >
               <div
-                className={`bg-[#26272e] border ${palette.cardBorder} rounded-[28px] p-5 sm:p-7 shadow-[0_24px_64px_rgba(0,0,0,0.48)]`}
+                className={`bg-[#26272e] border ${palette.cardBorder} rounded-[24px] sm:rounded-[28px] p-4 sm:p-7 shadow-[0_24px_64px_rgba(0,0,0,0.48)]`}
               >
                 {children}
               </div>

@@ -171,6 +171,7 @@ async function startServer() {
       : parseInt(process.env.DEFAULT_APP_PORT || "3000", 10);
 
   app.use((req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
     if (applyCorsHeaders(req, res)) return;
     next();
   });

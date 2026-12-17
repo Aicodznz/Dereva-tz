@@ -19,6 +19,12 @@ import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { getDistanceKm } from '../../utils/distanceHelper';
+import {
+  attachStreamToVideo,
+  formatCameraPermissionErrorSw,
+  openMobileCameraStream,
+  stopMediaStream,
+} from '../../lib/mobileCamera';
 
 // Popular Dar es Salaam / Tanzania destinations for quick 1-tap selection
 const POPULAR_DESTINATIONS = [
@@ -298,39 +304,37 @@ export default function InstantQrRide() {
     setLivenessProgress(15);
 
     try {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      }
+      stopMediaStream(mediaStreamRef.current, videoRef.current);
+      mediaStreamRef.current = null;
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: 640 },
-          height: { ideal: 640 }
-        },
-        audio: false
+      const { stream } = await openMobileCameraStream({
+        facingMode: 'user',
+        idealWidth: 640,
+        idealHeight: 640,
       });
 
       mediaStreamRef.current = stream;
       if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play();
+        await attachStreamToVideo(videoRef.current, stream);
       }
 
       // Start automatic guided sequence with voice/visual checkpoints
       runLivenessSequence();
     } catch (err: any) {
       console.error("Camera access error:", err);
-      setCameraError("Kamera haikupatikana au imekataliwa. Tafadhali ruhusu kamera au tumia picha ya kawaida.");
+      setCameraError(formatCameraPermissionErrorSw(err));
       setIsCameraActive(false);
     }
   };
 
+  useEffect(() => {
+    if (!isCameraActive || !mediaStreamRef.current || !videoRef.current) return;
+    attachStreamToVideo(videoRef.current, mediaStreamRef.current);
+  }, [isCameraActive]);
+
   const stopCamera = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      mediaStreamRef.current = null;
-    }
+    stopMediaStream(mediaStreamRef.current, videoRef.current);
+    mediaStreamRef.current = null;
     setIsCameraActive(false);
   };
 
