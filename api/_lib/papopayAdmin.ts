@@ -11,6 +11,7 @@ import {
 } from './getFirestoreDb.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
 import { getClickPesaConfig } from './clickpesa.js';
+import { getSnippeConfig } from './snippe.js';
 import { deriveCanonicalWalletId } from './walletEngine.js';
 import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
 import { normalizeUsername } from './userAuth.js';
@@ -551,11 +552,19 @@ export async function getPapoPayAdminOverview(
 
   const pendingDisbursements = disbursements.filter(
     (d: any) =>
-      d.status === 'pending' ||
-      d.status === 'pending_admin_settlement' ||
-      d.status === 'pending_provider_webhook' ||
-      d.status === 'processing'
+      !d.blockedByAdmin &&
+      (d.status === 'pending' ||
+        d.status === 'pending_admin_settlement' ||
+        d.status === 'pending_provider_webhook' ||
+        d.status === 'processing')
   );
+  const stuckDisbursementsCount = disbursements.filter(
+    (d: any) =>
+      !d.blockedByAdmin &&
+      (d.stuckOnProvider === true ||
+        d.status === 'failed' ||
+        (d.status === 'processing' && nowMs - Number(d.createdAtMs || 0) > 120_000))
+  ).length;
   const pendingWithdrawalAmount = pendingDisbursements.reduce(
     (sum: number, d: any) => sum + Number(d.amount || 0),
     0
@@ -648,11 +657,13 @@ export async function getPapoPayAdminOverview(
       faceEnrolledCount: faceProfiles.length,
       faceDescriptorReadyCount: faceProfiles.filter((f) => f.hasDescriptor).length,
       pendingDisbursementsCount: pendingDisbursements.length,
+      stuckDisbursementsCount,
       pendingWithdrawalAmount,
       collectedFees,
       totalPlatformProfit,
       profitBySource,
       clickpesaConfigured: getClickPesaConfig().configured,
+      snippeConfigured: getSnippeConfig().configured,
       activePaymentLinksCount: activePaymentLinks.length,
       paidPaymentLinksCount: paidPaymentLinks.length,
       paidPaymentLinksVolume,

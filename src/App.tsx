@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
 import { LanguageProvider } from './LanguageContext';
@@ -7,54 +7,66 @@ import { ThemeProvider } from './ThemeContext';
 import { HeaderProvider } from './HeaderContext';
 import { BusinessConfigProvider, useBusinessConfig } from './BusinessConfigContext';
 import Layout from './components/Layout';
-import Dashboard from './components/Dashboard';
-import RoleSelection from './components/RoleSelection';
-import Profile from './components/Profile';
-import ProductDetail from './components/ProductDetail';
-import AdminDashboard from './components/AdminDashboard';
-import MyOrders from './components/MyOrders';
-import Chat from './components/Chat';
-import Notifications from './components/Notifications';
-import VendorStore from './components/VendorStore';
-import ServiceDetail from './components/ServiceDetail';
-import TableSession from './components/TableSession';
-import Checkout from './components/Checkout';
-import PublicStatusDisplay from './components/PublicStatusDisplay';
-import PublicReceiptVerification from './components/PublicReceiptVerification';
-import InstantQrRide from './components/public/InstantQrRide';
+import ScrollToTop from './components/ScrollToTop';
 import { Toaster } from '@/components/ui/sonner';
 import { OfflineIndicatorBanner } from './components/map/OfflineIndicatorBanner';
-
-import Login from './components/auth/Login';
-import StaffLogin from './components/auth/StaffLogin';
-import RegisterChoice from './components/auth/RegisterChoice';
-import RegisterCustomer from './components/auth/RegisterCustomer';
-import RegisterDriver from './components/auth/RegisterDriver';
-import RegisterVendor from './components/auth/RegisterVendor';
-import RegisterWakala from './components/auth/RegisterWakala';
-import RegisterMerchantPOS from './components/auth/RegisterMerchantPOS';
-import WakalaLogin from './components/auth/WakalaLogin';
-import MerchantLogin from './components/auth/MerchantLogin';
-import WakalaDashboard from './components/wakala/WakalaDashboard';
-import MerchantPOSDashboard from './components/merchant/MerchantPOSDashboard';
-
-import TaxiBooking from './components/TaxiBooking';
-import CarRental from './components/CarRental';
-import PrintService from './components/PrintService';
-import EventsBooking from './components/EventsBooking';
-import ParcelPartnerController from './components/parcel/partner/ParcelPartnerController';
-import ParcelRequestFlow from './components/parcel/ParcelRequestFlow';
-import ParcelHome from './components/parcel/ParcelHome';
-import ParcelHistory from './components/parcel/ParcelHistory';
-import TaxiHistory from './components/tegex/TaxiHistory';
-
-import DeliveryRobotManager from './components/DeliveryRobotManager';
-import SuperServicesHub from './components/services/SuperServicesHub';
-import PublicLiveTripTracker from './components/tegex/PublicLiveTripTracker';
-import ScrollToTop from './components/ScrollToTop';
-import DaladalaHome from './components/daladala/DaladalaHome';
-import PapoPayHome from './components/papopay/PapoPayHome';
 import { PresenceAndActivityMonitor } from './components/PresenceAndActivityMonitor';
+
+const Dashboard = lazy(() => import('./components/Dashboard'));
+const RoleSelection = lazy(() => import('./components/RoleSelection'));
+const Profile = lazy(() => import('./components/Profile'));
+const ProductDetail = lazy(() => import('./components/ProductDetail'));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
+const MyOrders = lazy(() => import('./components/MyOrders'));
+const Chat = lazy(() => import('./components/Chat'));
+const Notifications = lazy(() => import('./components/Notifications'));
+const VendorStore = lazy(() => import('./components/VendorStore'));
+const ServiceDetail = lazy(() => import('./components/ServiceDetail'));
+const TableSession = lazy(() => import('./components/TableSession'));
+const Checkout = lazy(() => import('./components/Checkout'));
+const PublicStatusDisplay = lazy(() => import('./components/PublicStatusDisplay'));
+const PublicReceiptVerification = lazy(() => import('./components/PublicReceiptVerification'));
+const InstantQrRide = lazy(() => import('./components/public/InstantQrRide'));
+
+const Login = lazy(() => import('./components/auth/Login'));
+const StaffLogin = lazy(() => import('./components/auth/StaffLogin'));
+const RegisterChoice = lazy(() => import('./components/auth/RegisterChoice'));
+const RegisterCustomer = lazy(() => import('./components/auth/RegisterCustomer'));
+const RegisterDriver = lazy(() => import('./components/auth/RegisterDriver'));
+const RegisterVendor = lazy(() => import('./components/auth/RegisterVendor'));
+const RegisterWakala = lazy(() => import('./components/auth/RegisterWakala'));
+const RegisterMerchantPOS = lazy(() => import('./components/auth/RegisterMerchantPOS'));
+const WakalaLogin = lazy(() => import('./components/auth/WakalaLogin'));
+const MerchantLogin = lazy(() => import('./components/auth/MerchantLogin'));
+const WakalaDashboard = lazy(() => import('./components/wakala/WakalaDashboard'));
+const MerchantPOSDashboard = lazy(() => import('./components/merchant/MerchantPOSDashboard'));
+
+const TaxiBooking = lazy(() => import('./components/TaxiBooking'));
+const CarRental = lazy(() => import('./components/CarRental'));
+const PrintService = lazy(() => import('./components/PrintService'));
+const EventsBooking = lazy(() => import('./components/EventsBooking'));
+const ParcelPartnerController = lazy(() => import('./components/parcel/partner/ParcelPartnerController'));
+const ParcelRequestFlow = lazy(() => import('./components/parcel/ParcelRequestFlow'));
+const ParcelHome = lazy(() => import('./components/parcel/ParcelHome'));
+const ParcelHistory = lazy(() => import('./components/parcel/ParcelHistory'));
+const TaxiHistory = lazy(() => import('./components/tegex/TaxiHistory'));
+
+const DeliveryRobotManager = lazy(() => import('./components/DeliveryRobotManager'));
+const SuperServicesHub = lazy(() => import('./components/services/SuperServicesHub'));
+const PublicLiveTripTracker = lazy(() => import('./components/tegex/PublicLiveTripTracker'));
+const DaladalaHome = lazy(() => import('./components/daladala/DaladalaHome'));
+const PapoPayHome = lazy(() => import('./components/papopay/PapoPayHome'));
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-background text-foreground">
+      <div className="flex flex-col items-center gap-3">
+        <div className="w-8 h-8 rounded-full border-4 border-primary border-t-transparent animate-spin" />
+        <p className="text-xs font-semibold text-muted-foreground">Inafungua...</p>
+      </div>
+    </div>
+  );
+}
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -174,6 +186,7 @@ function AppContent() {
     <>
       <PresenceAndActivityMonitor />
       <ScrollToTop />
+      <Suspense fallback={<RouteLoadingFallback />}>
       <Routes>
         {/* Auth & Tokenized Standalone Routes (No Layout) */}
         <Route path="/login" element={<Login />} />
@@ -249,6 +262,7 @@ function AppContent() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
+      </Suspense>
       <OfflineIndicatorBanner />
     </>
   );

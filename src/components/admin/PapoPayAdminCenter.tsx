@@ -60,11 +60,13 @@ interface PapoPayOverviewPayload {
     faceEnrolledCount: number;
     faceDescriptorReadyCount: number;
     pendingDisbursementsCount: number;
+    stuckDisbursementsCount?: number;
     pendingWithdrawalAmount: number;
     collectedFees: number;
     totalPlatformProfit?: number;
     profitBySource?: Record<string, number>;
     clickpesaConfigured?: boolean;
+    snippeConfigured?: boolean;
     activePaymentLinksCount: number;
     paidPaymentLinksCount: number;
     paidPaymentLinksVolume: number;
@@ -104,7 +106,7 @@ interface PapoPayOverviewPayload {
       wakalaKioskEnabled: boolean;
       maintenanceMode: boolean;
     };
-    b2cProvider: 'manual_settlement' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
+    b2cProvider: 'manual_settlement' | 'snippe_api' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
     daliPayDisbursementApiDisabled: boolean;
   };
   wallets: any[];
@@ -147,7 +149,7 @@ export function PapoPayAdminCenter({
   // Filters
   const [walletSearch, setWalletSearch] = useState('');
   const [walletFilter, setWalletFilter] = useState<'all' | 'has_balance' | 'has_escrow' | 'frozen' | 'face_enrolled'>('all');
-  const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'processing' | 'completed' | 'failed'>('pending');
+  const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | 'pending' | 'stuck' | 'processing' | 'completed' | 'blocked' | 'failed'>('pending');
   const [wakalaSearch, setWakalaSearch] = useState('');
   const [wakalaStatusFilter, setWakalaStatusFilter] = useState<'all' | 'pending' | 'active' | 'suspended'>('all');
   const [merchantSearch, setMerchantSearch] = useState('');
@@ -343,10 +345,21 @@ export function PapoPayAdminCenter({
 
   const handlePayoutAction = async (
     refCode: string,
-    action: 'mark_processing' | 'approve_complete' | 'reject_or_fail'
+    action:
+      | 'mark_processing'
+      | 'approve_complete'
+      | 'reject_or_fail'
+      | 'retry_auto_payout'
+      | 'sync_provider_status'
+      | 'block_and_refund',
+    providerOverride?: 'snippe_api' | 'clickpesa_api'
   ) => {
     const externalReference = (payoutRefInputs[refCode] || '').trim();
-    const reason = (payoutReasonInputs[refCode] || '').trim();
+    const rawReason = (payoutReasonInputs[refCode] || '').trim();
+    const reason =
+      action === 'block_and_refund' && rawReason.length < 3
+        ? 'Imezuiwa na Admin — pesa zisizotoka zibaki PapoWallet'
+        : rawReason;
     if (action === 'approve_complete' && externalReference.length < 5) {
       toast.error('Weka External Transaction Reference (angalau herufi/namba 5).');
       return;
@@ -361,7 +374,7 @@ export function PapoPayAdminCenter({
       const resp = await fetch('/api/admin/wallet/payout-action', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ refCode, action, externalReference, reason }),
+        body: JSON.stringify({ refCode, action, externalReference, reason, providerOverride }),
       });
       const json = await resp.json().catch(() => ({}));
       if (!resp.ok || !json?.ok) {
@@ -663,14 +676,28 @@ export function PapoPayAdminCenter({
 
   const filteredDisbursements = useMemo(() => {
     const list = data?.disbursements || [];
+    const now = Date.now();
     return list.filter((d) => {
       if (withdrawalFilter === 'all') return true;
+      if (withdrawalFilter === 'blocked') return Boolean(d.blockedByAdmin);
+      if (withdrawalFilter === 'stuck') {
+        return (
+          !d.blockedByAdmin &&
+          (d.stuckOnProvider === true ||
+            d.status === 'failed' ||
+            (d.status === 'processing' && now - Number(d.createdAtMs || 0) > 120_000))
+        );
+      }
       if (withdrawalFilter === 'pending') {
         return (
-          d.status === 'pending' ||
-          d.status === 'pending_admin_settlement' ||
-          d.status === 'pending_provider_webhook'
+          !d.blockedByAdmin &&
+          (d.status === 'pending' ||
+            d.status === 'pending_admin_settlement' ||
+            d.status === 'pending_provider_webhook')
         );
+      }
+      if (withdrawalFilter === 'failed') {
+        return d.status === 'failed' && !d.blockedByAdmin;
       }
       return d.status === withdrawalFilter;
     });
@@ -867,7 +894,12 @@ export function PapoPayAdminCenter({
             TZS {Number(summary?.totalPlatformProfit ?? summary?.collectedFees ?? 0).toLocaleString()}
           </p>
           <p className="text-xs text-neutral-500 font-mono tabular-nums mt-1.5">
-            Foleni: {summary?.pendingDisbursementsCount || 0} (TZS {Number(summary?.pendingWithdrawalAmount || 0).toLocaleString()}) · {summary?.clickpesaConfigured ? 'ClickPesa Active' : 'ClickPesa Keys Hazijawekwa'}
+            Foleni: {summary?.pendingDisbursementsCount || 0} (TZS {Number(summary?.pendingWithdrawalAmount || 0).toLocaleString()}) ·{' '}
+            {summary?.snippeConfigured
+              ? 'Snippe Live'
+              : summary?.clickpesaConfigured
+              ? 'ClickPesa Active'
+              : 'Lipa Namba / Escrow'}
           </p>
         </div>
 
@@ -1092,32 +1124,72 @@ export function PapoPayAdminCenter({
                 </p>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {(['pending', 'processing', 'completed', 'failed', 'all'] as const).map((st) => (
+                {([
+                  { id: 'pending', label: 'Zinasubiri' },
+                  { id: 'stuck', label: `Zilizokwama (${summary?.stuckDisbursementsCount || 0})` },
+                  { id: 'processing', label: 'Zinachakatwa' },
+                  { id: 'completed', label: 'Zilizokamilika' },
+                  { id: 'blocked', label: 'Zilizozuiwa' },
+                  { id: 'failed', label: 'Zilizofeli' },
+                  { id: 'all', label: 'Zote' },
+                ] as const).map((tab) => (
                   <button
-                    key={st}
+                    key={tab.id}
                     type="button"
-                    onClick={() => setWithdrawalFilter(st)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize cursor-pointer ${
-                      withdrawalFilter === st
-                        ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
+                    onClick={() => setWithdrawalFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                      withdrawalFilter === tab.id
+                        ? tab.id === 'stuck'
+                          ? 'bg-red-600 text-white'
+                          : 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
                         : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
                     }`}
                   >
-                    {st}
+                    {tab.label}
                   </button>
                 ))}
               </div>
             </div>
 
+            {(summary?.stuckDisbursementsCount || 0) > 0 && withdrawalFilter !== 'stuck' && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+                <span>
+                  Kuna maombi <strong>{summary?.stuckDisbursementsCount}</strong> yaliyokwama mtandaoni au kurudishwa kiotomatiki. Unaweza kuyatuma tena au kuyazuia kabisa yasitoke.
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setWithdrawalFilter('stuck')}
+                  className="h-8 rounded-lg text-xs font-bold border-amber-400 text-amber-900 dark:text-amber-100 shrink-0 cursor-pointer"
+                >
+                  Ona Zilizokwama
+                </Button>
+              </div>
+            )}
+
             <div className="space-y-3">
               {filteredDisbursements.map((d) => {
                 const refCode = String(d.refCode || d.id);
-                const isSettled = d.status === 'completed' || d.status === 'failed';
+                const isBlocked = Boolean(d.blockedByAdmin);
+                const isCompleted = d.status === 'completed';
+                const canAdminAct = !isCompleted && !isBlocked;
+                const isStuck =
+                  !isBlocked &&
+                  !isCompleted &&
+                  (d.stuckOnProvider === true ||
+                    d.status === 'failed' ||
+                    (d.status === 'processing' && Date.now() - Number(d.createdAtMs || 0) > 120_000));
                 const isBusy = busyKey === `payout-${refCode}`;
                 return (
                   <div
                     key={refCode}
-                    className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/60 dark:bg-neutral-800/30 space-y-3"
+                    className={`p-4 rounded-xl border space-y-3 ${
+                      isBlocked
+                        ? 'border-red-300 dark:border-red-900 bg-red-50/40 dark:bg-red-950/20'
+                        : isStuck
+                        ? 'border-amber-300 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-950/20'
+                        : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50/60 dark:bg-neutral-800/30'
+                    }`}
                   >
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                       <div className="space-y-1">
@@ -1128,7 +1200,7 @@ export function PapoPayAdminCenter({
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase ${
-                              d.status === 'completed'
+                              isCompleted
                                 ? 'bg-emerald-100 text-emerald-700'
                                 : d.status === 'failed'
                                 ? 'bg-red-100 text-red-700'
@@ -1139,13 +1211,25 @@ export function PapoPayAdminCenter({
                           >
                             {d.status || 'pending'}
                           </span>
+                          {isBlocked && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-red-600 text-white">
+                              IMEZUIWA NA ADMIN
+                            </span>
+                          )}
+                          {isStuck && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-600 text-white">
+                              {d.refundedOnFailure ? 'AUTO-REFUND • Tuma Tena' : 'IMEKWAMA MTANDAONI'}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-neutral-600 dark:text-neutral-300">
                           Mtumaji: {d.payerName || d.senderName || d.payerPhone || d.payerUid} · Mpokeaji:{' '}
                           <span className="font-mono font-semibold">{d.recipientPhone}</span>
+                          {d.provider ? ` · Kupitia: ${d.provider}` : ''}
                         </p>
                         <p className="text-[11px] text-neutral-500 font-mono">
                           {d.createdAt ? new Date(d.createdAt).toLocaleString() : '-'}
+                          {d.gatewayRef ? ` · GW: ${d.gatewayRef}` : ''}
                           {d.externalReference ? ` · ExtRef: ${d.externalReference}` : ''}
                           {d.failureReason ? ` · Sababu: ${d.failureReason}` : ''}
                         </p>
@@ -1161,25 +1245,55 @@ export function PapoPayAdminCenter({
                       </div>
                     </div>
 
-                    {!isSettled && (
-                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 pt-3 border-t border-neutral-200 dark:border-neutral-700">
-                        <div className="lg:col-span-4">
-                          <Input
-                            placeholder="External Tx Ref (angalau herufi 5)"
-                            value={payoutRefInputs[refCode] || ''}
-                            onChange={(e) => setPayoutRefInputs((prev) => ({ ...prev, [refCode]: e.target.value }))}
-                            className="h-9 rounded-xl text-xs font-mono"
-                          />
+                    {canAdminAct && (
+                      <div className="space-y-2.5 pt-3 border-t border-neutral-200 dark:border-neutral-700">
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+                          <div className="lg:col-span-6">
+                            <Input
+                              placeholder="External Tx Ref (angalau herufi 5 kama umelipa mkononi)"
+                              value={payoutRefInputs[refCode] || ''}
+                              onChange={(e) => setPayoutRefInputs((prev) => ({ ...prev, [refCode]: e.target.value }))}
+                              className="h-9 rounded-xl text-xs font-mono"
+                            />
+                          </div>
+                          <div className="lg:col-span-6">
+                            <Input
+                              placeholder="Sababu (kama unakataa au kuzuia zisitoke)"
+                              value={payoutReasonInputs[refCode] || ''}
+                              onChange={(e) => setPayoutReasonInputs((prev) => ({ ...prev, [refCode]: e.target.value }))}
+                              className="h-9 rounded-xl text-xs"
+                            />
+                          </div>
                         </div>
-                        <div className="lg:col-span-3">
-                          <Input
-                            placeholder="Sababu (kama unakataa)"
-                            value={payoutReasonInputs[refCode] || ''}
-                            onChange={(e) => setPayoutReasonInputs((prev) => ({ ...prev, [refCode]: e.target.value }))}
-                            className="h-9 rounded-xl text-xs"
-                          />
-                        </div>
-                        <div className="lg:col-span-5 flex flex-wrap gap-2 justify-end">
+                        <div className="flex flex-wrap gap-2 justify-end">
+                          <Button
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => handlePayoutAction(refCode, 'retry_auto_payout', 'snippe_api')}
+                            className="h-9 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer"
+                          >
+                            Tuma Tena (Auto)
+                          </Button>
+                          {(d.status === 'processing' || Boolean(d.gatewayRef)) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={isBusy}
+                              onClick={() => handlePayoutAction(refCode, 'sync_provider_status')}
+                              className="h-9 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              Angalia Hali
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => handlePayoutAction(refCode, 'block_and_refund')}
+                            className="h-9 text-red-700 border-red-300 hover:bg-red-50 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer"
+                          >
+                            Zuia Zisitoke
+                          </Button>
                           {d.status === 'pending' && (
                             <Button
                               size="sm"
@@ -1191,23 +1305,27 @@ export function PapoPayAdminCenter({
                               Processing
                             </Button>
                           )}
-                          <Button
-                            size="sm"
-                            disabled={isBusy}
-                            onClick={() => handlePayoutAction(refCode, 'approve_complete')}
-                            className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer"
-                          >
-                            Thibitisha &amp; Kamilisha
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={isBusy}
-                            onClick={() => handlePayoutAction(refCode, 'reject_or_fail')}
-                            className="h-9 text-red-600 border-red-200 hover:bg-red-50 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer"
-                          >
-                            Kataa &amp; Rudisha
-                          </Button>
+                          {d.status !== 'failed' && (
+                            <>
+                              <Button
+                                size="sm"
+                                disabled={isBusy}
+                                onClick={() => handlePayoutAction(refCode, 'approve_complete')}
+                                className="h-9 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                Thibitisha &amp; Kamilisha
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() => handlePayoutAction(refCode, 'reject_or_fail')}
+                                className="h-9 text-red-600 border-red-200 hover:bg-red-50 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer"
+                              >
+                                Kataa &amp; Rudisha
+                              </Button>
+                            </>
+                          )}
                         </div>
                       </div>
                     )}
@@ -2245,15 +2363,25 @@ export function PapoPayAdminCenter({
             </div>
 
             <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-              <div>
-                <span className="font-bold text-neutral-900 dark:text-white">
-                  Hali ya ClickPesa Gateway:{' '}
-                  <span className={summary?.clickpesaConfigured ? 'text-emerald-600' : 'text-amber-600'}>
-                    {summary?.clickpesaConfigured ? 'IMEUNGANISHWA (Live)' : 'INASUBIRI FUNGUO (CLICKPESA_CLIENT_ID & CLICKPESA_API_KEY)'}
+              <div className="space-y-1">
+                <div>
+                  <span className="font-bold text-neutral-900 dark:text-white">
+                    Snippe Instant Gateway:{' '}
+                    <span className={summary?.snippeConfigured ? 'text-emerald-600' : 'text-amber-600'}>
+                      {summary?.snippeConfigured ? 'IMEUNGANISHWA (Live)' : 'INASUBIRI FUNGUO (SNIPPE_API_KEY & SNIPPE_WEBHOOK_SECRET)'}
+                    </span>
                   </span>
-                </span>
-                <p className="text-neutral-500 mt-0.5">
-                  Modi ya Zero-Loss huweka faida ya Papo Hapo juu ya gharama halisi ya ClickPesa kwa kila kiwango.
+                </div>
+                <div>
+                  <span className="font-bold text-neutral-900 dark:text-white">
+                    Hali ya ClickPesa Gateway:{' '}
+                    <span className={summary?.clickpesaConfigured ? 'text-emerald-600' : 'text-amber-600'}>
+                      {summary?.clickpesaConfigured ? 'IMEUNGANISHWA (Live)' : 'INASUBIRI FUNGUO (CLICKPESA_CLIENT_ID & CLICKPESA_API_KEY)'}
+                    </span>
+                  </span>
+                </div>
+                <p className="text-neutral-500">
+                  Modi ya Zero-Loss huweka faida ya Papo Hapo juu ya gharama halisi ya mtandao kwa kila kiwango.
                 </p>
               </div>
               <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
@@ -2309,6 +2437,7 @@ export function PapoPayAdminCenter({
                   }
                   className="mt-1 h-9 w-full rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-3 text-xs font-medium"
                 >
+                  <option value="snippe_api">Snippe Automated B2C API (M-Pesa, Mixx, Airtel, HaloPesa)</option>
                   <option value="clickpesa_api">ClickPesa Automated B2C API</option>
                   <option value="manual_settlement">Admin Settlement Queue (Manual Escrow)</option>
                   <option value="dalipay_api">DaliPay Automated B2C API</option>

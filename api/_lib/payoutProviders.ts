@@ -6,6 +6,7 @@ import {
   normalizePhoneForDaliPay,
 } from './dalipay.js';
 import { getClickPesaConfig, initiateClickPesaMobilePayout } from './clickpesa.js';
+import { getSnippeConfig, initiateSnippeMobilePayout } from './snippe.js';
 import {
   computeMobileWithdrawalBreakdown,
   type MobileWithdrawalFeeBreakdown,
@@ -61,7 +62,7 @@ export interface PapoPayTreasurySettings {
   lipaNambaName: string;
   enabledNetworks: Record<MobileMoneyNetwork, boolean>;
   features: PapoPayFeatureToggles;
-  b2cProvider: 'manual_settlement' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
+  b2cProvider: 'manual_settlement' | 'snippe_api' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
   daliPayDisbursementApiDisabled: boolean;
   daliPayDisabledMessage?: string;
   daliPayDisabledAt?: string;
@@ -70,6 +71,7 @@ export interface PapoPayTreasurySettings {
 }
 
 export function getDefaultPapoPayTreasurySettings(): PapoPayTreasurySettings {
+  const snippeCfg = getSnippeConfig();
   const clickPesaCfg = getClickPesaConfig();
   const envEnabled = String(process.env.DALIPAY_DISBURSEMENTS_API_ENABLED || '').toLowerCase() === 'true';
   return {
@@ -111,11 +113,17 @@ export function getDefaultPapoPayTreasurySettings(): PapoPayTreasurySettings {
       wakalaKioskEnabled: true,
       maintenanceMode: false,
     },
-    b2cProvider: clickPesaCfg.configured ? 'clickpesa_api' : envEnabled ? 'dalipay_api' : 'manual_settlement',
+    b2cProvider: snippeCfg.configured
+      ? 'snippe_api'
+      : clickPesaCfg.configured
+      ? 'clickpesa_api'
+      : envEnabled
+      ? 'dalipay_api'
+      : 'manual_settlement',
     daliPayDisbursementApiDisabled: !envEnabled,
     daliPayDisabledMessage: envEnabled
       ? undefined
-      : 'DaliPay API B2C disbursements require merchant dashboard permission. Using ClickPesa / Admin Settlement Queue with atomic fund reservation.',
+      : 'DaliPay API B2C disbursements require merchant dashboard permission. Using Snippe / ClickPesa / Admin Settlement Queue with atomic fund reservation.',
   };
 }
 
@@ -134,6 +142,7 @@ export async function getPapoPayTreasurySettings(dbAdmin: any): Promise<PapoPayT
         : defaults.daliPayDisbursementApiDisabled;
 
     let provider: PapoPayTreasurySettings['b2cProvider'] =
+      raw.b2cProvider === 'snippe_api' ||
       raw.b2cProvider === 'clickpesa_api' ||
       raw.b2cProvider === 'dalipay_api' ||
       raw.b2cProvider === 'custom_b2c' ||
@@ -143,7 +152,11 @@ export async function getPapoPayTreasurySettings(dbAdmin: any): Promise<PapoPayT
 
     // Never auto-route to dalipay_api if it has been flagged disabled by DaliPay
     if (provider === 'dalipay_api' && daliDisabledFlag) {
-      provider = getClickPesaConfig().configured ? 'clickpesa_api' : 'manual_settlement';
+      provider = getSnippeConfig().configured
+        ? 'snippe_api'
+        : getClickPesaConfig().configured
+        ? 'clickpesa_api'
+        : 'manual_settlement';
     }
 
     return {
@@ -263,6 +276,7 @@ export function isDaliPayDashboardOnlyError(errorMessage?: string): boolean {
 
 export interface PayoutDispatchRequest {
   reference: string;
+  attemptReference?: string;
   amount: number;
   fee: number;
   totalDebit: number;
@@ -271,6 +285,7 @@ export interface PayoutDispatchRequest {
   recipientName: string;
   payerUid: string;
   reason?: string;
+  webhookUrl?: string;
 }
 
 export interface PayoutDispatchOutcome {
@@ -283,7 +298,7 @@ export interface PayoutDispatchOutcome {
 }
 
 export interface PayoutProviderAdapter {
-  id: 'manual_settlement' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
+  id: 'manual_settlement' | 'snippe_api' | 'clickpesa_api' | 'dalipay_api' | 'custom_b2c';
   name: string;
   supportsAutomatedApi: boolean;
   dispatchPayout: (req: PayoutDispatchRequest, dbAdmin: any) => Promise<PayoutDispatchOutcome>;
@@ -482,8 +497,64 @@ const clickPesaApiAdapter: PayoutProviderAdapter = {
   },
 };
 
+const snippeApiAdapter: PayoutProviderAdapter = {
+  id: 'snippe_api',
+  name: 'Snippe Automated Mobile Money Payouts (M-Pesa, Mixx, Airtel, HaloPesa)',
+  supportsAutomatedApi: true,
+  async dispatchPayout(req) {
+    const cfg = getSnippeConfig();
+    if (!cfg.configured) {
+      return {
+        outcome: 'pending_admin_settlement',
+        provider: 'manual_settlement',
+        message:
+          'Snippe API key (SNIPPE_API_KEY) haijawekwa bado. Ombi limehifadhiwa kwenye foleni salama ya Admin Escrow.',
+      };
+    }
+
+    const res = await initiateSnippeMobilePayout({
+      reference: req.reference,
+      attemptReference: req.attemptReference,
+      amount: req.amount,
+      recipientPhone: req.recipientPhone,
+      recipientName: req.recipientName,
+      network: req.network,
+      narration: req.reason || `PapoPay Withdrawal #${req.reference}`,
+      webhookUrl: req.webhookUrl,
+    });
+
+    if (res.ok) {
+      return {
+        outcome: res.status === 'completed' ? 'completed' : 'pending_provider_webhook',
+        provider: 'snippe_api',
+        gatewayRef: res.gatewayRef,
+        message: res.message,
+        raw: res.raw,
+      };
+    }
+
+    if (!res.configured) {
+      return {
+        outcome: 'pending_admin_settlement',
+        provider: 'manual_settlement',
+        message: res.message,
+      };
+    }
+
+    return {
+      outcome: 'definitive_failure',
+      provider: 'snippe_api',
+      gatewayRef: res.gatewayRef,
+      message: res.message || 'Malipo ya moja kwa moja kupitia Snippe yameshindikana.',
+      raw: res.raw,
+    };
+  },
+};
+
 export function getPayoutProviderAdapter(providerId: PapoPayTreasurySettings['b2cProvider']): PayoutProviderAdapter {
   switch (providerId) {
+    case 'snippe_api':
+      return snippeApiAdapter;
     case 'clickpesa_api':
       return clickPesaApiAdapter;
     case 'dalipay_api':

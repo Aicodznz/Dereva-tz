@@ -16,6 +16,12 @@ import {
   processClickPesaWebhookEvent,
   verifyClickPesaWebhookSignature,
 } from "./api/_lib/clickpesa";
+import {
+  getSnippeConfig,
+  initiateSnippeMobileDeposit,
+  processSnippeWebhookEvent,
+  verifySnippeWebhookSignature,
+} from "./api/_lib/snippe";
 import { computeDepositFeeBreakdown } from "./src/lib/papopayFees";
 import { verifyAdminRequest } from "./api/_lib/adminAuth";
 import { processPapoPayWhatsAppCheckout } from "./api/_lib/papopayWhatsAppCheckout";
@@ -3120,6 +3126,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           b2cProvider: settings.b2cProvider,
           daliPayDisbursementApiDisabled: settings.daliPayDisbursementApiDisabled,
           clickpesaConfigured: getClickPesaConfig().configured,
+          snippeConfigured: getSnippeConfig().configured,
           networks: SUPPORTED_MOBILE_MONEY_NETWORKS.map((n) => ({
             ...n,
             enabled: settings.enabledNetworks[n.id] !== false,
@@ -3368,7 +3375,13 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       }
 
       const method =
-        body.method === "mongike" ? "mongike" : body.method === "lipanamba" ? "lipanamba" : "clickpesa_ussd";
+        body.method === "mongike"
+          ? "mongike"
+          : body.method === "lipanamba"
+          ? "lipanamba"
+          : body.method === "snippe_ussd"
+          ? "snippe_ussd"
+          : "clickpesa_ussd";
       const cleanMsisdn = normalizePhoneForDaliPay(rawPhone);
       if (method !== "lipanamba" && cleanMsisdn.replace(/\D/g, "").length < 9) {
         return res.status(400).json({ ok: false, error: "Weka namba sahihi ya simu ya Tanzania (mf. 0712345678)." });
@@ -3394,7 +3407,8 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
       const settings = await getPapoPayTreasurySettings(dbAdmin);
       const depFee = computeDepositFeeBreakdown(amount, settings);
-      const refCode = `CPDEP-${String(Date.now()).slice(-7)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      const refPrefix = method === "snippe_ussd" ? "SNDEP" : "CPDEP";
+      const refCode = `${refPrefix}-${String(Date.now()).slice(-7)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
       const formattedPhone = cleanMsisdn ? `+${cleanMsisdn}` : String(walletUser.data?.phone || "");
@@ -3412,6 +3426,84 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         createdAtMs: nowMs,
         updatedAt: nowIso,
       });
+
+      if (method === "snippe_ussd") {
+        const publicBase = (process.env.APP_PUBLIC_URL || getPublicAppBaseUrl()).replace(/\/+$/, "");
+        const webhookUrl =
+          publicBase && !publicBase.includes("localhost") && !publicBase.includes("127.0.0.1")
+            ? `${publicBase}/webhooks/snippe`
+            : undefined;
+        const snRes = await initiateSnippeMobileDeposit({
+          reference: refCode,
+          amount: depFee.totalPayable,
+          phoneNumber: cleanMsisdn,
+          customerName: walletUser.data?.displayName || walletUser.data?.fullName || "Mteja wa PapoPay",
+          customerEmail: typeof walletUser.data?.email === "string" ? walletUser.data.email : undefined,
+          webhookUrl,
+        });
+
+        if (snRes.ok) {
+          await dbAdmin.collection("wallet_deposits").doc(refCode).set(
+            {
+              status: "pending_ussd",
+              provider: "snippe_api",
+              gatewayRef: snRes.gatewayRef || refCode,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+          return res.json({
+            ok: true,
+            status: "pending_ussd",
+            method: "snippe_ussd",
+            snippeConfigured: true,
+            refCode,
+            gatewayRef: snRes.gatewayRef || refCode,
+            principalAmount: depFee.amount,
+            fee: depFee.platformFee,
+            totalPayable: depFee.totalPayable,
+            message: snRes.message,
+          });
+        }
+
+        if (!snRes.configured) {
+          await dbAdmin.collection("orders").doc(refCode).set({
+            id: refCode,
+            orderType: "wallet_topup",
+            paymentPurpose: "wallet_topup",
+            uid: walletUser.uid,
+            payerUid: walletUser.uid,
+            buyerPhone: formattedPhone,
+            customerPhone: formattedPhone,
+            customerName: walletUser.data?.displayName || walletUser.data?.fullName || "Mteja wa PapoPay",
+            paymentMethod: "lipanamba",
+            lipaNambaRef: refCode,
+            amount: depFee.amount,
+            totalAmount: depFee.totalPayable,
+            platformFee: depFee.platformFee,
+            paymentStatus: "pending",
+            status: "awaiting_payment",
+            createdAt: nowIso,
+            createdAtMs: nowMs,
+          });
+          return res.json({
+            ok: true,
+            status: "awaiting_payment",
+            method: "lipanamba",
+            snippeConfigured: false,
+            fallbackReason: snRes.message,
+            refCode,
+            lipaNambaNumber: settings.lipaNambaNumber,
+            lipaNambaName: settings.lipaNambaName,
+            principalAmount: depFee.amount,
+            fee: depFee.platformFee,
+            totalPayable: depFee.totalPayable,
+            message: `Snippe API key haijawekwa bado. Lipa TZS ${depFee.totalPayable.toLocaleString()} kwenda Lipa Namba ${settings.lipaNambaNumber} (${settings.lipaNambaName}) yenye rejea #${refCode}.`,
+          });
+        }
+
+        return res.status(400).json({ ok: false, error: snRes.message, refCode });
+      }
 
       if (method === "clickpesa_ussd") {
         const cpRes = await initiateClickPesaUssdDeposit({
@@ -3962,11 +4054,29 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       }
       const body = req.body || {};
       const refCode = String(body.refCode || "").trim();
-      const action = String(body.action || "").trim() as "mark_processing" | "approve_complete" | "reject_or_fail";
+      const action = String(body.action || "").trim() as
+        | "mark_processing"
+        | "approve_complete"
+        | "reject_or_fail"
+        | "retry_auto_payout"
+        | "sync_provider_status"
+        | "block_and_refund";
       const externalReference = typeof body.externalReference === "string" ? body.externalReference.trim() : "";
       const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+      const providerOverride =
+        body.providerOverride === "snippe_api" || body.providerOverride === "clickpesa_api"
+          ? body.providerOverride
+          : undefined;
 
-      if (!refCode || !["mark_processing", "approve_complete", "reject_or_fail"].includes(action)) {
+      const allowedActions = [
+        "mark_processing",
+        "approve_complete",
+        "reject_or_fail",
+        "retry_auto_payout",
+        "sync_provider_status",
+        "block_and_refund",
+      ];
+      if (!refCode || !allowedActions.includes(action)) {
         return res.status(400).json({ ok: false, error: "Tafadhali taja refCode na hatua sahihi." });
       }
 
@@ -3978,6 +4088,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         action,
         externalReference,
         reason,
+        providerOverride,
         actorUid: authRes.admin.uid,
         actorEmail: authRes.admin.email,
       });
@@ -3986,10 +4097,10 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(400).json(result);
       }
 
-      // Send WhatsApp notification on final approval or reversal
+      // Send WhatsApp notification on final approval, reversal, or permanent block
       const notifyPhone = String(beforeData?.payerPhone || beforeData?.senderPhone || beforeData?.recipientPhone || "").replace(/\D/g, "");
       if (notifyPhone.length >= 9) {
-        if (action === "approve_complete") {
+        if (action === "approve_complete" || (action === "retry_auto_payout" && result.status === "completed") || (action === "sync_provider_status" && result.status === "completed")) {
           sendMetaOutboundMessage({
             channel: "whatsapp",
             recipientId: notifyPhone,
@@ -3998,17 +4109,17 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
               `• Kiasi: *TZS ${Number(beforeData?.amount || 0).toLocaleString()}/=*\n` +
               `• Mtandao: *${beforeData?.networkLabel || beforeData?.network || "Mobile Money"}*\n` +
               `• Namba: *${beforeData?.recipientPhone || "-"}*\n` +
-              `• Rejea ya Malipo: *${externalReference}*\n\n` +
+              `• Rejea ya Malipo: *${result.gatewayRef || externalReference || refCode}*\n\n` +
               `Asante kwa kutumia PapoPay!`,
           }).catch(() => {});
-        } else if (action === "reject_or_fail") {
+        } else if (action === "reject_or_fail" || action === "block_and_refund") {
           sendMetaOutboundMessage({
             channel: "whatsapp",
             recipientId: notifyPhone,
             text:
-              `⚠️ *UTOAJI PESA UMESHINDIKANA & SALIO LIMERUDISHWA (#${refCode})*\n\n` +
-              `• Sababu: *${reason || "Imesitishwa na Hazina"}*\n` +
-              `💰 *Jumla ya TZS ${Number(beforeData?.totalDebit || beforeData?.amount || 0).toLocaleString()}/= imerudishwa kwenye Salio lako la PapoWallet.*`,
+              `⚠️ *UTOAJI PESA UMESITISHWA & SALIO LIMERUDISHWA (#${refCode})*\n\n` +
+              `• Sababu: *${reason || "Umezuiwa na Hazina"}*\n` +
+              `💰 *Jumla ya TZS ${Number(beforeData?.totalDebit || beforeData?.amount || 0).toLocaleString()}/= iko salama kwenye Salio lako la PapoWallet.*`,
           }).catch(() => {});
         }
       }
@@ -4441,6 +4552,61 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
   };
   app.post("/webhooks/clickpesa", handleClickPesaWebhookRequest);
   app.post("/api/webhooks/clickpesa", handleClickPesaWebhookRequest);
+
+  // Snippe Collections & Payouts Webhook (HMAC-SHA256 verified)
+  const handleSnippeWebhookRequest = async (req: any, res: any) => {
+    try {
+      const rawBody =
+        req.rawBody || (typeof req.body === "string" ? req.body : JSON.stringify(req.body || {}));
+      const sigHeader = String(
+        req.headers["x-webhook-signature"] ||
+          req.headers["x-snippe-signature"] ||
+          req.headers["x-signature"] ||
+          ""
+      );
+      const tsHeader = String(req.headers["x-webhook-timestamp"] || req.headers["x-snippe-timestamp"] || "");
+      if (!verifySnippeWebhookSignature(rawBody, sigHeader, tsHeader || undefined)) {
+        return res.status(401).json({ ok: false, error: "Invalid Snippe webhook signature" });
+      }
+      const payload = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+      const outcome = await processSnippeWebhookEvent(dbAdmin, payload);
+
+      if (outcome.ok && outcome.kind === "collection" && outcome.status === "completed" && outcome.creditedUid && dbAdmin) {
+        const uSnap = await dbAdmin.collection("users").doc(outcome.creditedUid).get().catch(() => null);
+        const uPhone = String(uSnap?.data()?.phone || uSnap?.data()?.phoneNumber || "").replace(/\D/g, "");
+        if (uPhone.length >= 9) {
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: uPhone,
+            text:
+              `✅ *UMEWEKA PESA PAPOPAY (SNIPPE)!*\n` +
+              `🔖 Rejea: *#${outcome.reference}*\n` +
+              `💰 Kiasi Kilichoingia: *+TZS ${Number(outcome.amount || 0).toLocaleString()}/=*\n\n` +
+              `Asante kwa kutumia PapoPay!`,
+          }).catch(() => {});
+        }
+      } else if (outcome.ok && outcome.kind === "payout" && outcome.status === "failed" && outcome.refundedUid && dbAdmin) {
+        const uSnap = await dbAdmin.collection("users").doc(outcome.refundedUid).get().catch(() => null);
+        const uPhone = String(uSnap?.data()?.phone || uSnap?.data()?.phoneNumber || "").replace(/\D/g, "");
+        if (uPhone.length >= 9) {
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: uPhone,
+            text:
+              `⚠️ *UTOAJI PESA UMEKWAMA & SALIO LIMERUDISHWA (#${outcome.reference})*\n` +
+              `💰 *TZS ${Number(outcome.refundedAmount || 0).toLocaleString()}/= zimerudishwa kwenye Salio lako la PapoWallet kiotomatiki.*`,
+          }).catch(() => {});
+        }
+      }
+
+      return res.status(200).json({ ok: true, provider: "snippe", ...outcome });
+    } catch (err: any) {
+      console.error("[Snippe Webhook] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "Snippe webhook error" });
+    }
+  };
+  app.post("/webhooks/snippe", handleSnippeWebhookRequest);
+  app.post("/api/webhooks/snippe", handleSnippeWebhookRequest);
 
   // Operations Daily Briefing & Nod/n8n Automation Bridge
   app.get("/api/ops/briefing", async (req, res) => {

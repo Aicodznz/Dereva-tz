@@ -139,6 +139,7 @@ interface WalletSettingsPayload {
   depositFeePercent?: number;
   depositFeeMin?: number;
   clickpesaConfigured?: boolean;
+  snippeConfigured?: boolean;
   facePayDefaultDailyLimit?: number;
   lipaNambaNumber?: string;
   lipaNambaName?: string;
@@ -641,7 +642,7 @@ export default function PapoPayHome() {
 
   // Top Up form state
   const [topUpAmount, setTopUpAmount] = useState('25000');
-  const [topUpMethod, setTopUpMethod] = useState<'lipanamba' | 'clickpesa' | 'mpesa' | 'tigopesa' | 'airtel' | 'halopesa' | 'card'>('lipanamba');
+  const [topUpMethod, setTopUpMethod] = useState<'lipanamba' | 'snippe' | 'clickpesa' | 'mpesa' | 'tigopesa' | 'airtel' | 'halopesa' | 'card'>('lipanamba');
   const [topUpPhone, setTopUpPhone] = useState(
     profile?.phoneNumber || profile?.phone || linkedPhone || ''
   );
@@ -1547,9 +1548,11 @@ export default function PapoPayHome() {
       return;
     }
 
-    if (topUpMethod === 'clickpesa') {
+    if (topUpMethod === 'snippe' || topUpMethod === 'clickpesa') {
+      const isSnippe = topUpMethod === 'snippe';
+      const providerName = isSnippe ? 'Snippe' : 'ClickPesa';
       setIsProcessingTopUp(true);
-      setTopUpStatusNote('Inaanzisha ombi la ClickPesa USSD Push kwenye simu yako...');
+      setTopUpStatusNote(`Inaanzisha ombi la ${providerName} USSD Push kwenye simu yako...`);
       try {
         const headers = await getAuthHeaders();
         const resp = await fetch('/api/wallet/deposit', {
@@ -1559,30 +1562,32 @@ export default function PapoPayHome() {
             phoneNumber: cleanPhone,
             waToken: waToken || undefined,
             amount: val,
-            method: 'clickpesa_ussd',
+            method: isSnippe ? 'snippe_ussd' : 'clickpesa_ussd',
           }),
         });
         const json = await resp.json().catch(() => ({}));
         if (!resp.ok || !json?.ok) {
           setIsProcessingTopUp(false);
           setTopUpStatusNote('');
-          toast.error(json?.error || 'Imeshindikana kuanzisha malipo ya ClickPesa.');
+          toast.error(json?.error || `Imeshindikana kuanzisha malipo ya ${providerName}.`);
           return;
         }
 
         const refCode = String(json.refCode || '');
-        const fellBackToLipa = json.method === 'lipanamba' || json.clickpesaConfigured === false;
+        const fellBackToLipa =
+          json.method === 'lipanamba' ||
+          (isSnippe ? json.snippeConfigured === false : json.clickpesaConfigured === false);
 
         if (fellBackToLipa) {
           setTopUpStatusNote(
-            `ClickPesa haijaunganishwa bado — lipa TZS ${Number(json.totalPayable || val).toLocaleString()} kwa Lipa Namba ${PAPO_LIPA_NAMBA} (#${refCode}).`
+            `${providerName} haijaunganishwa bado — lipa TZS ${Number(json.totalPayable || val).toLocaleString()} kwa Lipa Namba ${PAPO_LIPA_NAMBA} (#${refCode}).`
           );
           toast.info(`Tumia Lipa Namba ${PAPO_LIPA_NAMBA} (#${refCode}) wakati Admin anasubiri uthibitisho.`);
         } else {
           setTopUpStatusNote(
-            json.message || 'USSD Push ya ClickPesa imetumwa! Ingiza PIN kwenye simu yako kukamilisha.'
+            json.message || `USSD Push ya ${providerName} imetumwa! Ingiza PIN kwenye simu yako kukamilisha.`
           );
-          toast.info('USSD Push ya ClickPesa imetumwa kwenye simu yako! Ingiza PIN.');
+          toast.info(`USSD Push ya ${providerName} imetumwa kwenye simu yako! Ingiza PIN.`);
         }
 
         const targetDoc = fellBackToLipa
@@ -1615,6 +1620,9 @@ export default function PapoPayHome() {
               } else if (user?.uid) {
                 syncWalletFromServer(cleanPhone, user.uid);
               }
+              if (val >= ACTIVATION_MIN_TZS) {
+                setSnapshotWalletActivated(true);
+              }
               setIsProcessingTopUp(false);
               setTopUpStatusNote('');
               setIsTopUpModalOpen(false);
@@ -1624,7 +1632,7 @@ export default function PapoPayHome() {
               if (unsubWatch) unsubWatch();
               setIsProcessingTopUp(false);
               setTopUpStatusNote('');
-              toast.error('Malipo ya ClickPesa hayakukamilika. Jaribu tena au tumia Wakala/Lipa Namba.');
+              toast.error(`Malipo ya ${providerName} hayakukamilika. Jaribu tena au tumia Wakala/Lipa Namba.`);
             }
           },
           () => {}
@@ -2382,24 +2390,38 @@ export default function PapoPayHome() {
       if (typeof json.newReservedBalance === 'number') setReservedBalanceTZS(json.newReservedBalance);
       setWithdrawPin('');
 
+      const withdrawStatus: 'completed' | 'processing' | 'pending' =
+        json.status === 'completed'
+          ? 'completed'
+          : json.status === 'processing'
+          ? 'processing'
+          : 'pending';
+
       const newTx: TransactionItem = {
         id: json.transactionId || `tx_${Date.now()}`,
         transactionId: json.refCode || json.transactionId,
         title:
-          json.status === 'pending'
-            ? `Pending Withdrawal (${json.networkLabel || withdrawNetwork})`
-            : `Mobile Money Withdrawal (${json.networkLabel || withdrawNetwork})`,
-        subtitle: `${json.recipientPhone || withdrawPhone} • ${String(json.status || 'pending').toUpperCase()}`,
+          withdrawStatus === 'completed'
+            ? `Mobile Money Withdrawal (${json.networkLabel || withdrawNetwork})`
+            : withdrawStatus === 'processing'
+            ? `Inatumwa Moja kwa Moja (${json.networkLabel || withdrawNetwork})`
+            : `Pending Withdrawal (${json.networkLabel || withdrawNetwork})`,
+        subtitle: `${json.recipientPhone || withdrawPhone} • ${withdrawStatus.toUpperCase()}`,
         amount: Number(json.amount || amt),
         fee: Number(json.fee || computedWithdrawFee),
         type: 'debit',
-        txType: json.status === 'completed' ? 'MOBILE_MONEY_WITHDRAWAL' : 'PENDING_WITHDRAWAL',
-        typeLabel: json.status === 'completed' ? 'Mobile Money Withdrawal' : 'Pending Withdrawal',
+        txType: withdrawStatus === 'completed' ? 'MOBILE_MONEY_WITHDRAWAL' : 'PENDING_WITHDRAWAL',
+        typeLabel:
+          withdrawStatus === 'completed'
+            ? 'Mobile Money Withdrawal'
+            : withdrawStatus === 'processing'
+            ? 'Auto-Payout Processing'
+            : 'Pending Withdrawal',
         category: 'withdraw',
         date: new Date().toLocaleDateString(),
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         refCode: `TRX: ${json.refCode || 'WTH'}`,
-        status: json.status === 'completed' ? 'completed' : 'pending',
+        status: withdrawStatus,
         sender: profile?.displayName || linkedWalletInfo?.displayName || 'PapoPay Wallet',
         recipient: json.recipientPhone || withdrawPhone,
         paymentMethod: `${json.networkLabel || withdrawNetwork}`,
@@ -2408,11 +2430,17 @@ export default function PapoPayHome() {
       setTransactions((prev) => [newTx, ...prev]);
       setSelectedReceipt(newTx);
       setIsReceiptModalOpen(true);
-      toast.success(
-        json.status === 'completed'
-          ? `TZS ${amt.toLocaleString()} zimetumwa kwenda ${json.networkLabel}!`
-          : `Ombi #${json.refCode} limehifadhiwa (PENDING) na fedha zimetengwa salama kusubiri utumaji.`
-      );
+      if (withdrawStatus === 'completed') {
+        toast.success(`TZS ${amt.toLocaleString()} zimetumwa moja kwa moja kwenda ${json.networkLabel}!`);
+      } else if (withdrawStatus === 'processing') {
+        toast.info(
+          `⏳ Ombi #${json.refCode} linatumwa moja kwa moja kupitia ${json.providerLabel || 'mtandao wa simu'}. Salio limetengwa salama na utapata uthibitisho ndani ya sekunde chache.`
+        );
+      } else {
+        toast.success(
+          `Ombi #${json.refCode} limehifadhiwa (PENDING) na fedha zimetengwa salama kusubiri utumaji.`
+        );
+      }
       syncWalletFromServer(senderPhone || '', user?.uid || linkedWalletInfo?.uid || undefined);
     } catch (err: any) {
       const msg = err?.message || 'Hitilafu ya mtandao.';
@@ -2521,6 +2549,11 @@ export default function PapoPayHome() {
         sender: json.sender?.displayName || userDisplayName,
         recipient: `${recName}${recHandle ? ` (${recHandle})` : ''}`,
         paymentMethod: 'PapoPay Wallet',
+        meta: {
+          recipientQuery: recHandle || transferRecipient.trim(),
+          recipientName: recName,
+          createdMs: Date.now(),
+        },
       };
 
       setTransactions((prev) => [newTx, ...prev]);
@@ -4953,6 +4986,7 @@ export default function PapoPayHome() {
                     </label>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                       {[
+                        { id: 'snippe', name: 'Snippe Instant Push', color: 'border-indigo-500 text-indigo-700' },
                         { id: 'lipanamba', name: `Lipa Namba ${PAPO_LIPA_NAMBA}`, color: 'border-emerald-500 text-emerald-700' },
                         { id: 'clickpesa', name: 'ClickPesa USSD Push', color: 'border-amber-500 text-amber-700' },
                         { id: 'mpesa', name: 'M-Pesa', color: 'border-red-500 text-red-600' },
@@ -4975,6 +5009,17 @@ export default function PapoPayHome() {
                       ))}
                     </div>
                   </div>
+
+                  {topUpMethod === 'snippe' && (
+                    <div className="p-3.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs text-indigo-900 dark:text-indigo-200 space-y-1">
+                      <p className="font-black">Snippe Instant Mobile Money Push (M-Pesa, Mixx by Yas, Airtel, HaloPesa)</p>
+                      <p className="opacity-85">
+                        {walletSettings.snippeConfigured
+                          ? 'Ingiza namba yako ya simu na kiasi — utapokea menu ya PIN moja kwa moja kwenye simu na salio litaongezeka papo hapo.'
+                          : `Snippe bado haijawekewa API keys — mfumo utatengeneza ombi la Lipa Namba ${PAPO_LIPA_NAMBA} kiotomatiki bila kukwama.`}
+                      </p>
+                    </div>
+                  )}
 
                   {topUpMethod === 'clickpesa' && (
                     <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-1">
@@ -5120,6 +5165,8 @@ export default function PapoPayHome() {
                     <span>
                       {topUpMethod === 'lipanamba'
                         ? `Nimelipa TZS ${Number(topUpAmount || 0).toLocaleString()} (Lipa Namba ${PAPO_LIPA_NAMBA})`
+                        : topUpMethod === 'snippe'
+                        ? `Tuma Snippe Push (TZS ${depositFeePreview.totalPayable.toLocaleString()})`
                         : topUpMethod === 'clickpesa'
                         ? `Tuma ClickPesa Push (TZS ${depositFeePreview.totalPayable.toLocaleString()})`
                         : `Weka TZS ${Number(topUpAmount || 0).toLocaleString()} Kwenye PapoPay`}
@@ -6332,6 +6379,49 @@ export default function PapoPayHome() {
                 </div>
 
                 <div className="space-y-4">
+                  {(() => {
+                    const seenQueries = new Set<string>();
+                    const quickRecipients: { label: string; query: string }[] = [];
+                    for (const tx of transactions) {
+                      if (tx.type !== 'debit' || (tx.txType !== 'MONEY_SENT' && tx.category !== 'transfer')) continue;
+                      const rawSource = `${tx.meta?.recipientQuery || ''} ${tx.recipient || ''} ${tx.title || ''} ${tx.subtitle || ''}`;
+                      const matchHandle = rawSource.match(/@[a-zA-Z0-9_]{2,}|PP[A-Z0-9]{5,}|(?:\+?255|0)[67]\d{8}/);
+                      const query = String(tx.meta?.recipientQuery || matchHandle?.[0] || tx.recipient || '').trim();
+                      if (!query || query === '-') continue;
+                      const key = query.toLowerCase();
+                      if (seenQueries.has(key)) continue;
+                      seenQueries.add(key);
+                      const displayLabel = String(tx.meta?.recipientName || tx.recipient || query).replace(/\s*\([^)]+\)\s*$/, '').trim();
+                      quickRecipients.push({ label: displayLabel || query, query });
+                      if (quickRecipients.length >= 4) break;
+                    }
+                    if (quickRecipients.length === 0) return null;
+                    return (
+                      <div>
+                        <p className="text-[11px] font-bold uppercase text-neutral-400 mb-1.5">
+                          Tuma Tena Haraka
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {quickRecipients.map((item) => (
+                            <button
+                              key={item.query}
+                              type="button"
+                              onClick={() => setTransferRecipient(item.query)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                                transferRecipient.trim().toLowerCase() === item.query.toLowerCase()
+                                  ? 'bg-[#3b66f5] text-white border-[#3b66f5]'
+                                  : 'bg-neutral-50 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 border-neutral-200 dark:border-neutral-700 hover:border-[#3b66f5]'
+                              }`}
+                            >
+                              <span>{item.label}</span>
+                              <span className="text-[10px] font-mono opacity-75">{item.query}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div>
                     <label className="text-xs font-bold uppercase text-neutral-400 block mb-1">
                       Mpokeaji (@username, Wallet ID au Namba ya Simu)
@@ -7019,7 +7109,7 @@ export default function PapoPayHome() {
                           </div>
                         </div>
 
-                        <div className="text-right shrink-0">
+                        <div className="text-right shrink-0 flex flex-col items-end gap-1">
                           <span className={`text-sm sm:text-base font-black font-mono block ${
                             tx.type === 'credit' ? 'text-emerald-600 dark:text-emerald-400' : 'text-neutral-900 dark:text-white'
                           }`}>
@@ -7030,9 +7120,29 @@ export default function PapoPayHome() {
                               Ada: {formatAmount(Number(tx.fee || 0))}
                             </span>
                           )}
-                          <span className="text-[10px] font-mono text-neutral-400 block mt-0.5">
+                          <span className="text-[10px] font-mono text-neutral-400 block">
                             {tx.refCode} • {tx.date} {tx.time}
                           </span>
+                          {tx.type === 'debit' && (tx.txType === 'MONEY_SENT' || tx.category === 'transfer') && (() => {
+                            const rawSrc = `${tx.meta?.recipientQuery || ''} ${tx.recipient || ''} ${tx.title || ''} ${tx.subtitle || ''}`;
+                            const matchHandle = rawSrc.match(/@[a-zA-Z0-9_]{2,}|PP[A-Z0-9]{5,}|(?:\+?255|0)[67]\d{8}/);
+                            const repeatQuery = String(tx.meta?.recipientQuery || matchHandle?.[0] || tx.recipient || '').trim();
+                            if (!repeatQuery || repeatQuery === '-') return null;
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setTransferRecipient(repeatQuery);
+                                  selectSection('transfer_exchange');
+                                }}
+                                className="mt-0.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-[#3b66f5] dark:text-blue-300 text-[10px] font-bold hover:bg-blue-100 cursor-pointer flex items-center gap-1"
+                              >
+                                <Send className="w-2.5 h-2.5" />
+                                <span>Tuma Tena</span>
+                              </button>
+                            );
+                          })()}
                         </div>
                       </div>
                     );
@@ -7175,10 +7285,11 @@ export default function PapoPayHome() {
 
               <div>
                 <label className="text-[10px] font-bold uppercase text-neutral-400 block mb-1.5">
-                  Chagua Njia (Lipa Namba {PAPO_LIPA_NAMBA} / ClickPesa / Simu)
+                  Chagua Njia (Snippe / Lipa {PAPO_LIPA_NAMBA} / ClickPesa / Simu)
                 </label>
                 <div className="grid grid-cols-3 gap-1.5 mb-3">
                   {([
+                    { id: 'snippe', label: 'Snippe Push' },
                     { id: 'lipanamba', label: `Lipa ${PAPO_LIPA_NAMBA}` },
                     { id: 'clickpesa', label: 'ClickPesa USSD' },
                     { id: 'mpesa', label: 'M-Pesa' },
@@ -7200,6 +7311,14 @@ export default function PapoPayHome() {
                     </button>
                   ))}
                 </div>
+
+                {topUpMethod === 'snippe' && (
+                  <div className="mb-3 p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-[11px] text-indigo-900 dark:text-indigo-200">
+                    {walletSettings.snippeConfigured
+                      ? 'USSD Push ya Snippe itatumwa moja kwa moja kwenye namba yako ya simu (M-Pesa, Mixx by Yas, Airtel, HaloPesa).'
+                      : `Snippe haijawekewa funguo bado — utapewa ombi la Lipa Namba ${PAPO_LIPA_NAMBA} moja kwa moja bila kukwama.`}
+                  </div>
+                )}
 
                 {topUpMethod === 'clickpesa' && (
                   <div className="mb-3 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200">
@@ -7290,11 +7409,15 @@ export default function PapoPayHome() {
                   {isProcessingTopUp
                     ? topUpMethod === 'lipanamba'
                       ? 'Inasubiri Uthibitisho wa Admin...'
+                      : topUpMethod === 'snippe'
+                      ? 'Inasubiri PIN ya Snippe...'
                       : topUpMethod === 'clickpesa'
                       ? 'Inasubiri PIN ya ClickPesa...'
                       : 'Inasubiri PIN ya Mongike...'
                     : topUpMethod === 'lipanamba'
                     ? `Nimelipa TZS ${Number(topUpAmount || 0).toLocaleString()} (${PAPO_LIPA_NAMBA})`
+                    : topUpMethod === 'snippe'
+                    ? `Tuma Snippe Push (TZS ${depositFeePreview.totalPayable.toLocaleString()})`
                     : topUpMethod === 'clickpesa'
                     ? `Tuma ClickPesa Push (TZS ${depositFeePreview.totalPayable.toLocaleString()})`
                     : `Tuma Push ya TZS ${Number(topUpAmount || 0).toLocaleString()}`}

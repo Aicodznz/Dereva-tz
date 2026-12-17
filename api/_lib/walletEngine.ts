@@ -30,6 +30,13 @@ import {
   findAllLinkedWalletUsers,
   findOrEnsureWalletUser,
 } from './papoWalletSettlement.js';
+import { checkSnippePayoutStatus, getSnippeConfig } from './snippe.js';
+
+function resolvePublicSnippeWebhookUrl(): string | undefined {
+  const base = String(process.env.APP_PUBLIC_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (!base || base.includes('localhost') || base.includes('127.0.0.1')) return undefined;
+  return `${base}/webhooks/snippe`;
+}
 
 export type WalletTransactionType =
   | 'MONEY_RECEIVED'
@@ -1560,6 +1567,7 @@ export async function executeSecureMobileWithdrawal(
     recipientName: senderDisplayName,
     payerUid: sender.uid,
     reason: noteText,
+    webhookUrl: resolvePublicSnippeWebhookUrl(),
   });
 
   if (dispatch.outcome === 'completed') {
@@ -1599,6 +1607,7 @@ export async function executeSecureMobileWithdrawal(
           status: 'processing',
           provider: dispatch.provider,
           gatewayRef: dispatch.gatewayRef,
+          processingStartedAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         }),
         { merge: true }
@@ -1631,6 +1640,7 @@ export async function executeSecureMobileWithdrawal(
       reason: dispatch.message,
       actorUid: 'system_b2c',
       actorEmail: dispatch.provider,
+      stuckOnProvider: true,
     });
     return {
       ok: false,
@@ -1683,6 +1693,8 @@ export async function releaseReservedPayoutFunds(
     actorUid: string;
     actorEmail?: string;
     externalReference?: string;
+    blockedByAdmin?: boolean;
+    stuckOnProvider?: boolean;
   }
 ): Promise<{
   ok: boolean;
@@ -1708,11 +1720,26 @@ export async function releaseReservedPayoutFunds(
         throw new Error('DISBURSEMENT_NOT_FOUND');
       }
       const d = disbSnap.data() || {};
-      if (d.refundedOnFailure === true || d.status === 'failed' || d.status === 'rejected') {
-        return { ok: true, alreadyResolved: true, refundedAmount: Number(d.refundedAmount || 0) };
-      }
       if (d.settledOnCompletion === true || d.status === 'completed') {
         throw new Error('ALREADY_COMPLETED');
+      }
+      if (d.refundedOnFailure === true || d.status === 'failed' || d.status === 'rejected') {
+        if (params.blockedByAdmin && !d.blockedByAdmin) {
+          tx.set(
+            disbRef,
+            cleanUndefined({
+              blockedByAdmin: true,
+              stuckOnProvider: false,
+              blockedAt: nowIso,
+              blockedByUid: params.actorUid,
+              blockedByEmail: params.actorEmail || undefined,
+              failureReason: cleanReason || d.failureReason,
+              updatedAt: nowIso,
+            }),
+            { merge: true }
+          );
+        }
+        return { ok: true, alreadyResolved: true, refundedAmount: Number(d.refundedAmount || 0) };
       }
 
       const payerUid = String(d.payerUid || '').trim();
@@ -1749,6 +1776,16 @@ export async function releaseReservedPayoutFunds(
           status: 'failed',
           refundedOnFailure: true,
           refundedAmount: holdAmt,
+          stuckOnProvider:
+            typeof params.stuckOnProvider === 'boolean' ? params.stuckOnProvider : false,
+          ...(params.blockedByAdmin
+            ? {
+                blockedByAdmin: true,
+                blockedAt: nowIso,
+                blockedByUid: params.actorUid,
+                blockedByEmail: params.actorEmail || undefined,
+              }
+            : {}),
           failureReason: cleanReason,
           externalReference: params.externalReference || d.externalReference || undefined,
           resolvedByUid: params.actorUid,
@@ -1925,6 +1962,9 @@ export async function finalizeCompletedPayout(
       if (!disbSnap?.exists) throw new Error('DISBURSEMENT_NOT_FOUND');
 
       const d = disbSnap.data() || {};
+      if (d.blockedByAdmin === true) {
+        throw new Error('BLOCKED_BY_ADMIN');
+      }
       if (d.settledOnCompletion === true || d.status === 'completed') {
         return { ok: true, alreadyResolved: true, newReservedBalance: 0 };
       }
@@ -1955,6 +1995,7 @@ export async function finalizeCompletedPayout(
         cleanUndefined({
           status: 'completed',
           settledOnCompletion: true,
+          stuckOnProvider: false,
           externalReference: cleanExtRef,
           settlementNote: params.note || undefined,
           resolvedByUid: params.actorUid,
@@ -2094,6 +2135,7 @@ export async function finalizeCompletedPayout(
   } catch (err: any) {
     const code = String(err?.message || '');
     if (code === 'DISBURSEMENT_NOT_FOUND') return { ok: false, error: 'Ombi la malipo halikupatikana.' };
+    if (code === 'BLOCKED_BY_ADMIN') return { ok: false, error: 'Muamala huu umezuiwa kabisa na Admin usitoke.' };
     if (code === 'ALREADY_FAILED_REVERSED') return { ok: false, error: 'Malipo haya tayari yalishafutwa na fedha zikarudishwa.' };
     return { ok: false, error: 'Imeshindikana kukamilisha malipo.' };
   }
@@ -2103,13 +2145,29 @@ export async function adminProcessPayoutAction(
   dbAdmin: any,
   params: {
     refCode: string;
-    action: 'mark_processing' | 'approve_complete' | 'reject_or_fail';
+    action:
+      | 'mark_processing'
+      | 'approve_complete'
+      | 'reject_or_fail'
+      | 'retry_auto_payout'
+      | 'sync_provider_status'
+      | 'block_and_refund';
     externalReference?: string;
     reason?: string;
+    providerOverride?: 'snippe_api' | 'clickpesa_api';
     actorUid: string;
     actorEmail?: string;
   }
-) {
+): Promise<{
+  ok: boolean;
+  error?: string;
+  status?: string;
+  alreadyResolved?: boolean;
+  refundedAmount?: number;
+  autoRefunded?: boolean;
+  gatewayRef?: string;
+  message?: string;
+}> {
   if (!dbAdmin || !params.refCode) {
     return { ok: false, error: 'Reference code is required.' };
   }
@@ -2134,6 +2192,288 @@ export async function adminProcessPayoutAction(
     });
   }
 
+  if (params.action === 'block_and_refund') {
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const res = await releaseReservedPayoutFunds(dbAdmin, {
+      refCode: params.refCode,
+      reason: String(params.reason || 'Yamezuiwa na Admin — pesa hazitatoka'),
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      externalReference: params.externalReference,
+      blockedByAdmin: true,
+      stuckOnProvider: false,
+    });
+    if (!res.ok) return res;
+    await dbAdmin
+      .collection('admin_audit_logs')
+      .doc(`AUD-${params.refCode}-BLK-${nowMs}`)
+      .set(
+        cleanUndefined({
+          action: 'PAYOUT_BLOCKED_BY_ADMIN',
+          refCode: params.refCode,
+          actorUid: params.actorUid,
+          actorEmail: params.actorEmail || null,
+          reason: params.reason || 'Blocked by admin',
+          createdAt: nowIso,
+          createdAtMs: nowMs,
+        })
+      )
+      .catch(() => {});
+    return {
+      ok: true,
+      status: 'failed',
+      alreadyResolved: res.alreadyResolved,
+      refundedAmount: res.refundedAmount,
+      message: 'Muamala umezuiwa kabisa usitoke na salio limerudishwa/kulindwa kwenye PapoWallet.',
+    };
+  }
+
+  if (params.action === 'sync_provider_status') {
+    const disbRef = dbAdmin.collection('disbursements').doc(params.refCode);
+    const snap = await disbRef.get().catch(() => null);
+    if (!snap?.exists) return { ok: false, error: 'Ombi la malipo halikupatikana.' };
+    const d = snap.data() || {};
+    if (d.blockedByAdmin) {
+      return { ok: false, error: 'Muamala huu umezuiwa kabisa na Admin.' };
+    }
+    if (d.status === 'completed') {
+      return { ok: true, status: 'completed', alreadyResolved: true, message: 'Tayari imekamilika.' };
+    }
+
+    const gatewayRef = String(d.gatewayRef || params.refCode).trim();
+    const check = await checkSnippePayoutStatus(gatewayRef);
+    if (!check.configured) {
+      return { ok: false, error: check.message || 'Snippe API haijaunganishwa.' };
+    }
+    if (!check.ok) {
+      return { ok: false, error: check.message || 'Imeshindwa kuangalia hali kwenye Snippe.' };
+    }
+
+    if (check.status === 'completed') {
+      const done = await finalizeCompletedPayout(dbAdmin, {
+        refCode: params.refCode,
+        externalReference: gatewayRef,
+        actorUid: params.actorUid,
+        actorEmail: params.actorEmail,
+        note: 'Confirmed via Snippe status sync',
+      });
+      return done.ok
+        ? { ok: true, status: 'completed', gatewayRef, message: 'Imethibitishwa imelipwa kupitia Snippe!' }
+        : { ok: false, error: done.error };
+    }
+
+    if (check.status === 'failed') {
+      const rel = await releaseReservedPayoutFunds(dbAdmin, {
+        refCode: params.refCode,
+        reason: check.message || 'Snippe imethibitisha muamala ulishindwa',
+        actorUid: params.actorUid,
+        actorEmail: params.actorEmail,
+        stuckOnProvider: true,
+      });
+      return rel.ok
+        ? {
+            ok: true,
+            status: 'failed',
+            autoRefunded: !rel.alreadyResolved,
+            refundedAmount: rel.refundedAmount,
+            message: 'Snippe imeripoti kufeli — salio limerudishwa kwa mteja.',
+          }
+        : { ok: false, error: rel.error };
+    }
+
+    await disbRef.set({ lastStatusCheckAt: new Date().toISOString() }, { merge: true }).catch(() => {});
+    return {
+      ok: true,
+      status: 'processing',
+      gatewayRef,
+      message: 'Bado inachakatwa kwenye mtandao (Snippe Processing).',
+    };
+  }
+
+  if (params.action === 'retry_auto_payout') {
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const settings = await getPapoPayTreasurySettings(dbAdmin);
+    const chosenProvider =
+      params.providerOverride ||
+      (getSnippeConfig().configured
+        ? 'snippe_api'
+        : settings.b2cProvider !== 'manual_settlement'
+        ? settings.b2cProvider
+        : 'snippe_api');
+
+    let prep: {
+      attemptRef: string;
+      retryCount: number;
+      amount: number;
+      fee: number;
+      holdAmt: number;
+      network: MobileMoneyNetwork;
+      recipientPhone: string;
+      payerName: string;
+      payerUid: string;
+      note: string;
+    };
+
+    try {
+      prep = await dbAdmin.runTransaction(async (tx: any) => {
+        const disbRef = dbAdmin.collection('disbursements').doc(params.refCode);
+        const disbSnap = await tx.get(disbRef);
+        if (!disbSnap?.exists) throw new Error('NOT_FOUND');
+        const d = disbSnap.data() || {};
+        if (d.blockedByAdmin === true) throw new Error('BLOCKED_BY_ADMIN');
+        if (d.status === 'completed' || d.settledOnCompletion === true) throw new Error('ALREADY_COMPLETED');
+
+        const payerUid = String(d.payerUid || '').trim();
+        const holdAmt = Number(d.holdAmount ?? d.totalDebit ?? d.amount ?? 0);
+        if (!payerUid || holdAmt <= 0) throw new Error('INVALID_RECORD');
+
+        // Re-reserve funds safely if previous failure had already auto-refunded the wallet
+        if (d.refundedOnFailure === true) {
+          const userRef = dbAdmin.collection('users').doc(payerUid);
+          const uSnap = await tx.get(userRef);
+          if (!uSnap?.exists) throw new Error('USER_NOT_FOUND');
+          const ud = uSnap.data() || {};
+          const curBal = Number(ud.walletBalance || 0);
+          if (curBal < holdAmt) {
+            throw new Error(`INSUFFICIENT:${curBal}`);
+          }
+          tx.set(
+            userRef,
+            {
+              walletBalance: curBal - holdAmt,
+              reservedBalance: Number(ud.reservedBalance || 0) + holdAmt,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        }
+
+        const retryCount = Number(d.retryCount || 0) + 1;
+        const attemptRef = `${params.refCode}-R${retryCount}`;
+
+        tx.set(
+          disbRef,
+          cleanUndefined({
+            status: 'processing',
+            provider: chosenProvider,
+            retryCount,
+            lastAttemptRef: attemptRef,
+            refundedOnFailure: false,
+            stuckOnProvider: false,
+            processingStartedAt: nowIso,
+            retriedByUid: params.actorUid,
+            retriedByEmail: params.actorEmail || undefined,
+            updatedAt: nowIso,
+          }),
+          { merge: true }
+        );
+
+        const net = (normalizeMobileMoneyNetwork(d.network, d.recipientPhone) || 'MPESA') as MobileMoneyNetwork;
+        return {
+          attemptRef,
+          retryCount,
+          amount: Number(d.amount || holdAmt),
+          fee: Number(d.fee || 0),
+          holdAmt,
+          network: net,
+          recipientPhone: String(d.recipientPhone || ''),
+          payerName: String(d.payerName || 'PapoPay Customer'),
+          payerUid,
+          note: String(d.note || `Retry withdrawal #${params.refCode}`),
+        };
+      });
+    } catch (err: any) {
+      const m = String(err?.message || '');
+      if (m === 'NOT_FOUND') return { ok: false, error: 'Ombi la malipo halikupatikana.' };
+      if (m === 'BLOCKED_BY_ADMIN') return { ok: false, error: 'Muamala huu umezuiwa kabisa na Admin usitoke.' };
+      if (m === 'ALREADY_COMPLETED') return { ok: false, error: 'Muamala huu tayari umekamilishwa.' };
+      if (m.startsWith('INSUFFICIENT:')) {
+        const bal = Number(m.split(':')[1] || 0);
+        return {
+          ok: false,
+          error: `Salio la mteja halitoshi kutuma tena (Ana TZS ${bal.toLocaleString()}, inahitajika salio lililotengwa).`,
+        };
+      }
+      return { ok: false, error: 'Imeshindikana kuanzisha jaribio jipya la malipo.' };
+    }
+
+    const effectiveSettings: PapoPayTreasurySettings = {
+      ...settings,
+      b2cProvider: chosenProvider,
+    };
+    const dispatch = await dispatchModularMobileMoneyPayout(dbAdmin, effectiveSettings, {
+      reference: params.refCode,
+      attemptReference: prep.attemptRef,
+      amount: prep.amount,
+      fee: prep.fee,
+      totalDebit: prep.holdAmt,
+      network: prep.network,
+      recipientPhone: normalizePhoneForDaliPay(prep.recipientPhone),
+      recipientName: prep.payerName,
+      payerUid: prep.payerUid,
+      reason: prep.note,
+      webhookUrl: resolvePublicSnippeWebhookUrl(),
+    });
+
+    if (dispatch.outcome === 'completed') {
+      const done = await finalizeCompletedPayout(dbAdmin, {
+        refCode: params.refCode,
+        externalReference: dispatch.gatewayRef || prep.attemptRef,
+        actorUid: params.actorUid,
+        actorEmail: params.actorEmail,
+        note: `Retry auto-payout completed (${dispatch.provider})`,
+      });
+      return done.ok
+        ? {
+            ok: true,
+            status: 'completed',
+            gatewayRef: dispatch.gatewayRef || prep.attemptRef,
+            message: dispatch.message,
+          }
+        : { ok: false, error: done.error };
+    }
+
+    if (dispatch.outcome === 'pending_provider_webhook') {
+      await dbAdmin
+        .collection('disbursements')
+        .doc(params.refCode)
+        .set(
+          cleanUndefined({
+            status: 'processing',
+            provider: dispatch.provider,
+            gatewayRef: dispatch.gatewayRef || prep.attemptRef,
+            updatedAt: new Date().toISOString(),
+          }),
+          { merge: true }
+        )
+        .catch(() => {});
+      return {
+        ok: true,
+        status: 'processing',
+        gatewayRef: dispatch.gatewayRef || prep.attemptRef,
+        message: dispatch.message,
+      };
+    }
+
+    // Either definitive_failure or provider API not configured -> refund safely & mark stuck
+    const rel = await releaseReservedPayoutFunds(dbAdmin, {
+      refCode: params.refCode,
+      reason: dispatch.message,
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      stuckOnProvider: true,
+    });
+    return {
+      ok: false,
+      status: 'failed',
+      autoRefunded: rel.ok && !rel.alreadyResolved,
+      refundedAmount: rel.refundedAmount,
+      error: `${dispatch.message}${rel.ok ? ' (Salio limerudishwa kwa mteja kiotomatiki).' : ''}`,
+    };
+  }
+
   if (params.action === 'mark_processing') {
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
@@ -2141,6 +2481,7 @@ export async function adminProcessPayoutAction(
     const snap = await disbRef.get().catch(() => null);
     if (!snap?.exists) return { ok: false, error: 'Ombi la malipo halikupatikana.' };
     const d = snap.data() || {};
+    if (d.blockedByAdmin) return { ok: false, error: 'Muamala huu umezuiwa kabisa na Admin.' };
     if (d.status === 'completed' || d.status === 'failed' || d.refundedOnFailure) {
       return { ok: false, error: 'Muamala huu tayari umeshafungwa.' };
     }
@@ -2148,6 +2489,7 @@ export async function adminProcessPayoutAction(
       disbRef.set(
         {
           status: 'processing',
+          processingStartedAt: d.processingStartedAt || nowIso,
           processingByUid: params.actorUid,
           processingByEmail: params.actorEmail || null,
           updatedAt: nowIso,

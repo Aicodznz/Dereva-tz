@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -36,13 +37,22 @@ async function run() {
     '../api/_lib/papoWalletSettlement.js'
   );
   const {
+    assertWalletOnboardingUnlocked,
     updateWalletSecurityProfile,
     verifyAndConsumePinAttempt,
     executeSecureP2PTransfer,
     executeSecureMobileWithdrawal,
     releaseReservedPayoutFunds,
+    adminProcessPayoutAction,
   } = await import('../api/_lib/walletEngine.js');
-  const { computeMobileWithdrawalBreakdown } = await import('../src/lib/papopayFees.js');
+  const { verifySnippeWebhookSignature, processSnippeWebhookEvent } = await import(
+    '../api/_lib/snippe.js'
+  );
+  const {
+    computeMobileWithdrawalBreakdown,
+    computeWakalaCashInBreakdown,
+    computeWakalaCashOutBreakdown,
+  } = await import('../src/lib/papopayFees.js');
 
   // ---------------------------------------------------------------------------
   // 1. PIN Security, Change Flow & 5-Attempt Lockout
@@ -382,6 +392,8 @@ async function run() {
       'FIREBASE_SERVICE_ACCOUNT_JSON',
       'GEMINI_API_KEY',
       'CLICKPESA_API_KEY',
+      'SNIPPE_API_KEY',
+      'SNIPPE_WEBHOOK_SECRET',
       'PAPOPAY_WA_TOKEN_SECRET',
       'DALIPAY_CALLBACK_SECRET',
       'DALIPAY_SECRET_KEY',
@@ -412,9 +424,203 @@ async function run() {
   });
 
   // ---------------------------------------------------------------------------
-  // 6. Live Server Auth Guard Verification (runs automatically if localhost:3000 is up)
+  // 6. Snippe Webhook HMAC Security, Auto-Refund, Retry & Admin Block Controls
   // ---------------------------------------------------------------------------
-  test('Live protected wallet & AI API routes reject unauthenticated requests with HTTP 401', async () => {
+  test('Snippe webhook HMAC verification fails closed when secret missing, forged, or replayed outside 5m', () => {
+    const prevSecret = process.env.SNIPPE_WEBHOOK_SECRET;
+    try {
+      const payload = JSON.stringify({ event: 'payment.completed', data: { reference: 'SNDEP-1' } });
+      delete process.env.SNIPPE_WEBHOOK_SECRET;
+      assert.equal(verifySnippeWebhookSignature(payload, 'deadbeef'), false);
+
+      process.env.SNIPPE_WEBHOOK_SECRET = 'test_snippe_wh_secret_12345';
+      const validHex = crypto
+        .createHmac('sha256', process.env.SNIPPE_WEBHOOK_SECRET)
+        .update(payload)
+        .digest('hex');
+
+      assert.equal(verifySnippeWebhookSignature(payload, validHex), true);
+      assert.equal(verifySnippeWebhookSignature(payload, `sha256=${validHex}`), true);
+      assert.equal(verifySnippeWebhookSignature(payload, 'deadbeefdeadbeef'), false);
+
+      const staleTs = String(Math.floor((Date.now() - 10 * 60 * 1000) / 1000));
+      assert.equal(verifySnippeWebhookSignature(payload, validHex, staleTs), false);
+    } finally {
+      if (prevSecret === undefined) delete process.env.SNIPPE_WEBHOOK_SECRET;
+      else process.env.SNIPPE_WEBHOOK_SECRET = prevSecret;
+    }
+  });
+
+  test('Snippe payout.failed (-R1) auto-refunds balance and Admin retry_auto_payout & block_and_refund enforce strict guards', async () => {
+    const prevApiKey = process.env.SNIPPE_API_KEY;
+    const prevFetch = globalThis.fetch;
+    try {
+      const db = createIsolatedMemoryDb();
+      await db.collection('config').doc('papopay_settings').set({
+        b2cProvider: 'manual_settlement',
+        daliPayDisbursementApiDisabled: true,
+        withdrawalMinAmount: 2500,
+        withdrawalMaxAmount: 5000000,
+      });
+      await db.collection('users').doc('uid-sn-user').set({
+        uid: 'uid-sn-user',
+        displayName: 'Salma Snippe',
+        phoneNumber: '+255715000222',
+        phone: '+255715000222',
+        normalizedPhone: '255715000222',
+        walletBalance: 40000,
+        reservedBalance: 0,
+        walletActivated: true,
+        hasFaceEnrolled: true,
+      });
+      await updateWalletSecurityProfile(db, { uid: 'uid-sn-user', newPin: '5190' });
+
+      const wth1 = await executeSecureMobileWithdrawal(db, {
+        senderUid: 'uid-sn-user',
+        network: 'MPESA',
+        recipientPhone: '0715000222',
+        amount: 10000,
+        pin: '5190',
+        idempotencyKey: 'sn-retry-001',
+      });
+      assert.equal(wth1.ok, true, wth1.reason);
+      const ref1 = wth1.refCode!;
+      const holdAmt = Number(wth1.totalDebit || 0);
+      assert.equal(wth1.newAvailableBalance, 40000 - holdAmt);
+      assert.equal(wth1.newReservedBalance, holdAmt);
+
+      // Simulate Snippe webhook payout.failed carrying retry suffix -R1
+      const failEvt = await processSnippeWebhookEvent(db, {
+        event: 'payout.failed',
+        data: {
+          reference: `${ref1}-R1`,
+          status: 'failed',
+          failure_reason: 'Network timeout at operator',
+        },
+      });
+      assert.equal(failEvt.ok, true);
+      assert.equal(failEvt.status, 'failed');
+      assert.equal(failEvt.reference, ref1);
+
+      const userAfterFail = (await db.collection('users').doc('uid-sn-user').get()).data();
+      assert.equal(userAfterFail.walletBalance, 40000, 'Customer balance must auto-refund on payout.failed');
+      assert.equal(userAfterFail.reservedBalance, 0, 'Reserved balance must clear on payout.failed');
+
+      // Insufficient balance guard when customer spent refunded funds before retry
+      await db.collection('users').doc('uid-sn-user').set({ walletBalance: 100 }, { merge: true });
+      process.env.SNIPPE_API_KEY = 'snk_test_live_mock';
+      const insufficientRetry = await adminProcessPayoutAction(db, {
+        refCode: ref1,
+        action: 'retry_auto_payout',
+        providerOverride: 'snippe_api',
+        actorUid: 'admin-1',
+      });
+      assert.equal(insufficientRetry.ok, false);
+
+      // Restore balance and mock Snippe API returning completed payout
+      await db.collection('users').doc('uid-sn-user').set({ walletBalance: 40000 }, { merge: true });
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            status: 'completed',
+            data: { reference: `${ref1}-R1`, status: 'completed', fee: 350 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+
+      const okRetry = await adminProcessPayoutAction(db, {
+        refCode: ref1,
+        action: 'retry_auto_payout',
+        providerOverride: 'snippe_api',
+        actorUid: 'admin-1',
+      });
+      assert.equal(okRetry.ok, true, okRetry.error);
+      assert.equal(okRetry.status, 'completed');
+
+      const userAfterRetry = (await db.collection('users').doc('uid-sn-user').get()).data();
+      assert.equal(userAfterRetry.walletBalance, 40000 - holdAmt);
+      assert.equal(userAfterRetry.reservedBalance, 0);
+
+      // Test block_and_refund locks disbursement permanently against retry or completion
+      const wth2 = await executeSecureMobileWithdrawal(db, {
+        senderUid: 'uid-sn-user',
+        network: 'TIGO',
+        recipientPhone: '0715000222',
+        amount: 5000,
+        pin: '5190',
+        idempotencyKey: 'sn-block-002',
+      });
+      assert.equal(wth2.ok, true, wth2.reason);
+      const ref2 = wth2.refCode!;
+
+      const blk = await adminProcessPayoutAction(db, {
+        refCode: ref2,
+        action: 'block_and_refund',
+        reason: 'Suspected duplicate claim',
+        actorUid: 'admin-1',
+      });
+      assert.equal(blk.ok, true, blk.error);
+
+      const disb2 = (await db.collection('disbursements').doc(ref2).get()).data();
+      assert.equal(disb2.blockedByAdmin, true);
+
+      const retryBlocked = await adminProcessPayoutAction(db, {
+        refCode: ref2,
+        action: 'retry_auto_payout',
+        providerOverride: 'snippe_api',
+        actorUid: 'admin-1',
+      });
+      assert.equal(retryBlocked.ok, false);
+
+      const completeBlocked = await adminProcessPayoutAction(db, {
+        refCode: ref2,
+        action: 'approve_complete',
+        actorUid: 'admin-1',
+      });
+      assert.equal(completeBlocked.ok, false);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevApiKey === undefined) delete process.env.SNIPPE_API_KEY;
+      else process.env.SNIPPE_API_KEY = prevApiKey;
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 7. Wakala Zero-Loss Fee Math & Onboarding Lock Gate
+  // ---------------------------------------------------------------------------
+  test('Wakala cash-in/cash-out fee math prevents platform loss and onboarding gate enforces 10,500 TZS / biometric lock', () => {
+    const cashIn = computeWakalaCashInBreakdown(20000);
+    assert.ok(cashIn.customerFee >= cashIn.wakalaCommission, 'Cash-in fee must cover Wakala commission');
+    assert.ok(cashIn.platformProfit >= 0, 'Cash-in platform profit cannot be negative');
+    assert.equal(cashIn.netCreditedToCustomer, 20000 - cashIn.customerFee);
+
+    const cashOut = computeWakalaCashOutBreakdown(20000);
+    assert.ok(cashOut.customerFee >= cashOut.wakalaCommission, 'Cash-out fee must cover Wakala commission');
+    assert.ok(cashOut.platformProfit >= 0, 'Cash-out platform profit cannot be negative');
+    assert.equal(cashOut.totalCustomerDebit, 20000 + cashOut.customerFee);
+
+    const lockedRes = assertWalletOnboardingUnlocked({
+      walletBalance: 0,
+      activationDepositedTotalTzs: 0,
+      walletActivated: false,
+      hasFaceEnrolled: false,
+      hasPalmEnrolled: false,
+    });
+    assert.equal(lockedRes.ok, false);
+
+    const unlockedRes = assertWalletOnboardingUnlocked({
+      walletBalance: 15000,
+      activationDepositedTotalTzs: 15000,
+      walletActivated: true,
+      hasFaceEnrolled: true,
+    });
+    assert.equal(unlockedRes.ok, true);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 8. Live Server Auth & Webhook Signature Guard Verification
+  // ---------------------------------------------------------------------------
+  test('Live protected wallet, Snippe webhook & AI routes reject unauthenticated/forged requests with HTTP 401', async () => {
     const baseUrl = process.env.VERIFY_BASE_URL || 'http://127.0.0.1:3000';
     let serverUp = false;
     try {
@@ -422,6 +628,11 @@ async function run() {
       if (res.ok) {
         const json = (await res.json()) as any;
         assert.equal(json.ok, true);
+        assert.equal(
+          typeof json.settings?.snippeConfigured,
+          'boolean',
+          '/api/wallet/settings must expose boolean snippeConfigured'
+        );
         serverUp = true;
       }
     } catch {
@@ -438,6 +649,16 @@ async function run() {
 
     const getCheck = await fetch(`${baseUrl}/api/payments/papopay-wallet-balance?phone=255764225358`);
     assert.equal(getCheck.status, 401, 'Unauthenticated wallet balance lookup must return 401');
+
+    const forgedWebhook = await fetch(`${baseUrl}/webhooks/snippe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-snippe-signature': 'deadbeef0000',
+      },
+      body: JSON.stringify({ event: 'payment.completed', data: { reference: 'SNDEP-FAKE' } }),
+    });
+    assert.equal(forgedWebhook.status, 401, 'Forged POST /webhooks/snippe must return 401');
 
     const postRoutes = [
       '/api/wallet/profile',
