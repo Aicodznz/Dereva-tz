@@ -30,6 +30,7 @@ import {
   listWakalaFaceCustomers,
   listPortalTransactions,
   getMyBiometricStatus,
+  checkPhoneOrNidaInBioVault,
   verifyFaceProbeServer,
   verifyPalmProbeServer,
   upsertWakalaFaceCustomer,
@@ -1784,9 +1785,10 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
 
       const result = await verifyFaceProbeServer(dbAdmin, {
         descriptor: body.descriptor,
+        alternateDescriptor: body.alternateDescriptor,
         terminalId: `signup_dup_face_${clientIp}`,
         purpose: "signup_duplicate_check",
-        maxDistance: 0.49,
+        maxDistance: 0.52,
       });
       if (result.statusCode === 429) {
         return res.status(429).json({ ok: false, biometricExists: false, error: result.reason });
@@ -1860,12 +1862,24 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         }
       }
 
+      if ((!phoneExists || !nidaExists) && (digits.length >= 9 || cleanNida.length === 20)) {
+        const vaultCheck = checkPhoneOrNidaInBioVault(rawPhone, cleanNida);
+        if (!phoneExists && vaultCheck.phoneExists) {
+          phoneExists = true;
+          hasBiometric = hasBiometric || vaultCheck.hasBiometric;
+        }
+        if (!nidaExists && vaultCheck.nidaExists) {
+          nidaExists = true;
+        }
+      }
+
       if (Array.isArray(body.faceDescriptor) && body.faceDescriptor.length === 128) {
         const faceRes = await verifyFaceProbeServer(dbAdmin, {
           descriptor: body.faceDescriptor,
+          alternateDescriptor: body.alternateFaceDescriptor,
           terminalId: `signup_reg_face_${clientIp}`,
           purpose: "signup_duplicate_check",
-          maxDistance: 0.49,
+          maxDistance: 0.52,
         }).catch(() => null);
         if (faceRes?.matched && faceRes.customer) {
           biometricExists = true;

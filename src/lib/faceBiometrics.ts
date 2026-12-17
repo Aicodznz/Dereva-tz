@@ -635,13 +635,13 @@ export function enhanceLowLightCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanv
     const img = sCtx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
     const d = img.data;
 
-    // Sample center 70% ROI luminance histogram to stretch dark rooms without blowing out background windows
+    // Sample center face-oval ROI so bright ceilings/windows don't suppress dark face pixels
     const w = sourceCanvas.width;
     const h = sourceCanvas.height;
-    const xStart = Math.floor(w * 0.15);
-    const xEnd = Math.ceil(w * 0.85);
-    const yStart = Math.floor(h * 0.12);
-    const yEnd = Math.ceil(h * 0.88);
+    const xStart = Math.floor(w * 0.24);
+    const xEnd = Math.ceil(w * 0.76);
+    const yStart = Math.floor(h * 0.18);
+    const yEnd = Math.ceil(h * 0.78);
     const hist = new Uint32Array(256);
     let totalSamples = 0;
 
@@ -655,9 +655,11 @@ export function enhanceLowLightCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanv
     }
 
     let pLow = 0;
+    let pMedian = 128;
     let pHigh = 255;
     if (totalSamples > 20) {
       const lowTarget = Math.floor(totalSamples * 0.04);
+      const medTarget = Math.floor(totalSamples * 0.5);
       const highTarget = Math.floor(totalSamples * 0.94);
       let acc = 0;
       for (let v = 0; v < 256; v++) {
@@ -670,15 +672,40 @@ export function enhanceLowLightCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanv
       acc = 0;
       for (let v = 0; v < 256; v++) {
         acc += hist[v];
-        if (acc >= highTarget) {
-          pHigh = v;
+        if (acc >= medTarget) {
+          pMedian = v;
           break;
+        }
+      }
+      // If center face is dim/backlit (< 80), exclude bright clipped background pixels (> 165)
+      if (pMedian < 80) {
+        let darkSamples = 0;
+        for (let v = 0; v <= 165; v++) darkSamples += hist[v];
+        if (darkSamples > 20) {
+          const darkHighTarget = Math.floor(darkSamples * 0.94);
+          let dAcc = 0;
+          for (let v = 0; v <= 165; v++) {
+            dAcc += hist[v];
+            if (dAcc >= darkHighTarget) {
+              pHigh = v;
+              break;
+            }
+          }
+        }
+      } else {
+        acc = 0;
+        for (let v = 0; v < 256; v++) {
+          acc += hist[v];
+          if (acc >= highTarget) {
+            pHigh = v;
+            break;
+          }
         }
       }
     }
 
-    const span = Math.max(36, pHigh - pLow);
-    const gamma = pHigh < 95 ? 0.46 : 0.60;
+    const span = Math.max(32, pHigh - pLow);
+    const gamma = pHigh < 85 ? 0.40 : pHigh < 115 ? 0.48 : 0.60;
     const lut = new Uint8ClampedArray(256);
     for (let v = 0; v < 256; v++) {
       const stretched = Math.max(0, Math.min(1, (v - pLow) / span));
@@ -884,7 +911,7 @@ export async function detectLiveFaceFrame(
         detectCanvas = enhanceLowLightCanvas(workCanvas);
       }
       det = await faceapi
-        .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.17 }))
+        .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.13 }))
         .withFaceLandmarks()
         .withFaceExpressions();
     }

@@ -69,6 +69,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const sessionStartedAtRef = useRef<number>(Date.now());
   const explicitLoginAtRef = useRef<number>(0);
   const isSigningUpRef = useRef<boolean>(false);
+  const hydratedBioUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
@@ -392,6 +393,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user]);
 
+  // Hydrate server biometric vault on login/session load so duplicate & Wakala checks recognize existing users
+  useEffect(() => {
+    if (!user || user.isAnonymous || !profile || isSigningUpRef.current) return;
+    if (hydratedBioUidRef.current === user.uid) return;
+    hydratedBioUidRef.current = user.uid;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const idToken = await user.getIdToken().catch(() => '');
+        if (!idToken || cancelled) return;
+        const resp = await fetch('/api/biometrics/me', {
+          headers: { Authorization: `Bearer ${idToken}` },
+          cache: 'no-store',
+        });
+        if (!resp.ok || cancelled) return;
+        const json = await resp.json().catch(() => null);
+        if (json?.needsVaultHydration && profile.facePhotoUrl && !cancelled) {
+          const { extractFaceBiometrics } = await import('./lib/faceBiometrics');
+          const extracted = await extractFaceBiometrics(profile.facePhotoUrl, { isReferencePortrait: true }).catch(() => null);
+          if (extracted?.ok && extracted.descriptor && !cancelled) {
+            await fetch('/api/wakala/face-enroll', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                uid: user.uid,
+                name: profile.fullName || profile.displayName || 'Mteja wa PapoPay',
+                phone: profile.phoneNumber || profile.phone || '',
+                faceDescriptor: extracted.descriptor,
+                photoUrl: profile.facePhotoUrl,
+                embeddingId: profile.faceEmbeddingId || `EMB-TZ-${user.uid.slice(0, 6)}`,
+                nidaNumber: profile.nidaNumber,
+              }),
+            }).catch(() => {});
+          }
+        }
+      } catch {}
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, profile?.uid, profile?.facePhotoUrl]);
+
   const signIn = async () => {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
@@ -573,8 +621,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'wakalaId', 'wakalaStationId', 'wakalaCode', 'wakalaBusinessName', 'agentName',
         'posTerminalId', 'merchantStationId', 'merchantCategory', 'merchantStoreName',
         'ownerName', 'settlementAccount',
-        'hasFaceEnrolled', 'facePhotoUrl', 'faceEmbeddingId', 'faceRegisteredAt',
-        'hasPalmEnrolled', 'palmPhotoUrl', 'palmEmbeddingId', 'palmRegisteredAt',
+        'facePhotoUrl', 'faceRegisteredAt',
+        'palmPhotoUrl', 'palmRegisteredAt',
         'walletActivated', 'activationDepositedTotalTzs', 'walletBalance'
       ];
       if (extraData) {

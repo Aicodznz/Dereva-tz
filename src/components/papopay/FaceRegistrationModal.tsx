@@ -265,7 +265,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       const generatedId = `EMB-TZ-${Math.floor(1000 + Math.random() * 9000)}-REG`;
       setEmbeddingId(generatedId);
       ensureFaceModelsLoaded().catch(() => {});
-      speak('Karibu kwenye usajili wa uso wa PapoPay. Jaza taarifa zako kisha upige picha 3 za uhakika.');
+      speak('Karibu kwenye usajili wa uso wa PapoPay. Jaza taarifa zako kisha upige picha 5 za uhakika.');
     } else if (!isOpen) {
       stopCamera();
     }
@@ -332,15 +332,16 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
 
       setAnalysisProgress(65);
       const otherRegistered = otherCustomers;
+      const flippedSample =
+        bestSample?.photoUrl?.startsWith('data:')
+          ? await extractFaceBiometrics(bestSample.photoUrl, {
+              mirrored: true,
+              isReferencePortrait: true
+            }).catch(() => null)
+          : null;
       let dupCheck = matchFaceDescriptor(centroid, otherRegistered, 0.52);
-      if (!dupCheck.matched && otherRegistered.length > 0 && bestSample?.photoUrl?.startsWith('data:')) {
-        const flippedSample = await extractFaceBiometrics(bestSample.photoUrl, {
-          mirrored: true,
-          isReferencePortrait: true
-        });
-        if (flippedSample.ok) {
-          dupCheck = matchFaceDescriptor(flippedSample.descriptor, otherRegistered, 0.52);
-        }
+      if (!dupCheck.matched && otherRegistered.length > 0 && flippedSample?.ok) {
+        dupCheck = matchFaceDescriptor(flippedSample.descriptor, otherRegistered, 0.52);
       }
       if (dupCheck.matched && dupCheck.candidate) {
         setStep('camera_capture');
@@ -358,7 +359,11 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         const srvDupRes = await fetch('/api/auth/check-biometric-duplicate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mode: 'face', descriptor: centroid }),
+          body: JSON.stringify({
+            mode: 'face',
+            descriptor: centroid,
+            ...(flippedSample?.ok ? { alternateDescriptor: flippedSample.descriptor } : {}),
+          }),
         });
         const srvDupJson = await srvDupRes.json().catch(() => null);
         if (srvDupJson?.biometricExists) {
@@ -512,7 +517,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         setStageIndex(nextIdx);
         stageBlinkBaseRef.current = liveBlinks;
         speak(CAPTURE_STAGES[nextIdx].instruction);
-        toast.success(`Hatua ${stageIndex + 1}/3 imenaswa ✓`);
+        toast.success(`Hatua ${stageIndex + 1}/5 imenaswa ✓`);
       } else {
         await finalizeBiometricEnrollment(nextTemplates, true);
       }
@@ -668,7 +673,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   : ''
               }
             >
-              2. Sampuli 3 za Uso
+              2. Sampuli 5 za Uso
             </span>
             <span>&bull;</span>
             <span className={step === 'completed' ? 'text-emerald-400 font-bold' : ''}>3. Imekamilika</span>
@@ -682,7 +687,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                 <div className="p-3 rounded-2xl bg-cyan-950/40 border border-cyan-500/20 text-xs text-cyan-200 flex items-start gap-2.5">
                   <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                   <p>
-                    Mfumo utakusanya picha <strong>3 tofauti (kawaida, tabasamu, na pembe)</strong> baada ya kukagua mwanga na uwazi ili usitambuliwe kimakosa.
+                    Mfumo utakusanya hatua <strong>5 za uhai (kutazama kamera, kupepesa macho, kucheka, kulia na kushoto)</strong> ili kuhakikisha usalama wako.
                   </p>
                 </div>
 
@@ -807,7 +812,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                     className="w-full min-h-[44px] py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-cyan-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all cursor-pointer"
                   >
                     <Camera className="w-4 h-4" />
-                    <span>Endelea Kupiga Picha 3 za Uso</span>
+                    <span>Endelea Kupiga Picha 5 za Uso</span>
                   </button>
 
                   {onSwitchToPalm && (
@@ -827,18 +832,18 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
               </div>
             )}
 
-            {/* STEP 2: GUIDED 3-STAGE MULTI-ANGLE CAPTURE */}
+            {/* STEP 2: GUIDED 5-STAGE MULTI-ANGLE CAPTURE */}
             {step === 'camera_capture' && (
               <div className="space-y-3.5 flex flex-col items-center">
                 {/* Stage Progress Bars */}
-                <div className="w-full grid grid-cols-3 gap-2">
+                <div className="w-full grid grid-cols-5 gap-1.5">
                   {CAPTURE_STAGES.map((st, idx) => {
                     const done = idx < capturedTemplates.length;
                     const active = idx === stageIndex;
                     return (
                       <div
                         key={st.id}
-                        className={`p-2 rounded-xl border text-left transition-all ${
+                        className={`p-1.5 rounded-xl border text-center transition-all overflow-hidden ${
                           done
                             ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
                             : active
@@ -846,12 +851,20 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                             : 'bg-white/5 border-white/10 text-neutral-500'
                         }`}
                       >
-                        <div className="flex items-center justify-between text-[10px] font-mono font-bold">
-                          <span>HATUA {idx + 1}/3</span>
-                          {done && <Check className="w-3 h-3 text-emerald-400" />}
+                        <div className="flex items-center justify-center gap-1 text-[9px] font-mono font-bold">
+                          <span>{idx + 1}/5</span>
+                          {done && <Check className="w-2.5 h-2.5 text-emerald-400" />}
                         </div>
-                        <p className="text-[10px] font-bold truncate mt-0.5">
-                          {st.id === 'frontal' ? 'Moja kwa Moja' : st.id === 'smile' ? 'Tabasamu' : 'Pepesa / Pembe'}
+                        <p className="text-[9px] font-bold truncate mt-0.5">
+                          {st.id === 'frontal'
+                            ? 'Uso'
+                            : st.id === 'blink'
+                            ? 'Pepesa'
+                            : st.id === 'smile'
+                            ? 'Cheka'
+                            : st.id === 'turn_right'
+                            ? 'Kulia'
+                            : 'Kushoto'}
                         </p>
                       </div>
                     );
@@ -1014,7 +1027,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   {activeStage.id === 'smile' && liveSmiling && (
                     <p className="text-[11px] font-mono text-emerald-400 font-bold">✓ Tabasamu limeonekana!</p>
                   )}
-                  {activeStage.id === 'angle_blink' && Math.abs(liveYaw) >= 7 && (
+                  {(activeStage.id === 'turn_right' || activeStage.id === 'turn_left') && Math.abs(liveYaw) >= 7 && (
                     <p className="text-[11px] font-mono text-emerald-400 font-bold">✓ Mkao wa pembe umeonekana!</p>
                   )}
                 </div>
@@ -1029,7 +1042,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                     {isStageBusy ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                     <span>
                       {stageIndex + 1 < CAPTURE_STAGES.length
-                        ? `Nasa Hatua ${stageIndex + 1}/3 Sasa`
+                        ? `Nasa Hatua ${stageIndex + 1}/5 Sasa`
                         : 'Kamilisha & Hifadhi Alama 128-D'}
                     </span>
                   </button>

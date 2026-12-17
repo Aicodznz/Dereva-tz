@@ -828,7 +828,24 @@ export async function getMyBiometricStatus(
     if (snap?.exists) data = snap.data() || {};
   } else if (callerIdToken) {
     const restDoc = await fetchFirestoreUserDocWithToken(uid, callerIdToken);
-    if (restDoc) data = restDoc.data;
+    if (restDoc) {
+      data = restDoc.data;
+      // Hydrate server biometric vault from Firestore so duplicate checks & Wakala terminals recognize this user
+      if (!data.biometricDeleted) {
+        const extracted = extractInternalBiometricRecord(uid, data);
+        const key = extracted.dto.normalizedPhone || extracted.dto.id;
+        if (
+          key &&
+          (extracted.faceDescriptor ||
+            (extracted.faceTemplates && extracted.faceTemplates.length > 0) ||
+            extracted.palmDescriptor ||
+            (extracted.palmTemplates && extracted.palmTemplates.length > 0))
+        ) {
+          serverInternalRecords.set(key, extracted);
+          persistBioVaultSnapshot();
+        }
+      }
+    }
   }
 
   // Merge with local encrypted server vault if present
@@ -843,12 +860,21 @@ export async function getMyBiometricStatus(
   const hasFaceFromDoc = Boolean(
     data.hasFaceEnrolled ||
       sanitizeDescriptorServer(data.faceDescriptor) ||
-      sanitizeTemplatesServer(data.faceTemplates)
+      sanitizeTemplatesServer(data.faceTemplates) ||
+      data.encryptedFaceBundle
   );
   const hasPalmFromDoc = Boolean(
     data.hasPalmEnrolled ||
       sanitizePalmDescriptorServer(data.palmDescriptor) ||
-      sanitizePalmTemplatesServer(data.palmTemplates)
+      sanitizePalmTemplatesServer(data.palmTemplates) ||
+      data.encryptedPalmBundle
+  );
+  const serverHasFaceVectors = Boolean(
+    vaultMatch?.faceDescriptor || (vaultMatch?.faceTemplates && vaultMatch.faceTemplates.length > 0)
+  );
+  const needsVaultHydration = Boolean(
+    (hasFaceFromDoc && !serverHasFaceVectors && data.facePhotoUrl) ||
+      vaultMatch?.hasUndecryptableFace
   );
 
   return {
@@ -866,7 +892,34 @@ export async function getMyBiometricStatus(
     hasPinSet: Boolean(data.walletPinHash || data.walletPin || data.pin || vaultMatch?.dto?.hasPinSet),
     faceRegisteredAt: data.faceRegisteredAt ? String(data.faceRegisteredAt) : vaultMatch?.dto?.enrolledAt,
     palmRegisteredAt: data.palmRegisteredAt ? String(data.palmRegisteredAt) : vaultMatch?.dto?.palmRegisteredAt,
+    ...(needsVaultHydration ? { needsVaultHydration: true } : {}),
   };
+}
+
+export function checkPhoneOrNidaInBioVault(
+  rawPhone: string,
+  rawNida: string
+): { phoneExists: boolean; hasBiometric: boolean; nidaExists: boolean } {
+  ensureBioVaultHydrated();
+  const normPhone = normalizeTzPhoneServer(rawPhone);
+  const cleanNida = normalizeNidaDigits(rawNida);
+  let phoneExists = false;
+  let hasBiometric = false;
+  let nidaExists = false;
+
+  for (const rec of serverInternalRecords.values()) {
+    if (normPhone && rec.dto.normalizedPhone === normPhone) {
+      phoneExists = true;
+      if (rec.dto.hasFaceEnrolled || rec.dto.hasPalmEnrolled) {
+        hasBiometric = true;
+      }
+    }
+    if (cleanNida.length === 20 && rec.dto.nidaNumber && normalizeNidaDigits(rec.dto.nidaNumber) === cleanNida) {
+      nidaExists = true;
+    }
+  }
+
+  return { phoneExists, hasBiometric, nidaExists };
 }
 
 function euclideanDistance(a: number[], b: number[]): number {
@@ -915,6 +968,7 @@ export async function verifyFaceProbeServer(
   dbAdmin: any,
   params: {
     descriptor: any;
+    alternateDescriptor?: any;
     customerId?: string;
     targetUid?: string;
     targetPhone?: string;
@@ -943,6 +997,8 @@ export async function verifyFaceProbeServer(
     return { ok: false, matched: false, statusCode: 400, reason: 'Vipimo vya uso (128-d descriptor) si sahihi.' };
   }
   const probe = l2NormalizeServer(rawProbe);
+  const rawAltProbe = sanitizeDescriptorServer(params.alternateDescriptor);
+  const probeVectors = rawAltProbe ? [probe, l2NormalizeServer(rawAltProbe)] : [probe];
 
   const rlKey = `face:${String(params.terminalId || params.customerId || params.targetUid || params.callerUid || 'global')}`;
   if (!checkBioProbeRateLimit(rlKey, 30)) {
@@ -1007,15 +1063,22 @@ export async function verifyFaceProbeServer(
     }
     let bestDist = Infinity;
     let bestCos = -1;
-    for (const v of vectors) {
-      const dist = euclideanDistance(probe, v);
-      const cos = cosineSimilarity(probe, v);
-      if (dist < bestDist || (Math.abs(dist - bestDist) < 0.005 && cos > bestCos)) {
-        bestDist = dist;
-        bestCos = cos;
+    let bestCentroidDist = Infinity;
+    for (const p of probeVectors) {
+      for (const v of vectors) {
+        const dist = euclideanDistance(p, v);
+        const cos = cosineSimilarity(p, v);
+        if (dist < bestDist || (Math.abs(dist - bestDist) < 0.005 && cos > bestCos)) {
+          bestDist = dist;
+          bestCos = cos;
+        }
+      }
+      if (normCentroid) {
+        const cd = euclideanDistance(p, normCentroid);
+        if (cd < bestCentroidDist) bestCentroidDist = cd;
       }
     }
-    const centroidDist = normCentroid ? euclideanDistance(probe, normCentroid) : bestDist;
+    const centroidDist = normCentroid ? bestCentroidDist : bestDist;
     perCandidateBest.push({ rec, bestDist, bestCos, centroidDist });
   }
 
@@ -1024,16 +1087,25 @@ export async function verifyFaceProbeServer(
   const second = perCandidateBest[1];
 
   const reqMax = Number(params.maxDistance);
-  // Strict 1:N ResNet-34 face verification threshold (prevents unregistered strangers from false-matching on warmup/low-contrast frames)
-  const MAX_FACE_DIST = Number.isFinite(reqMax) ? Math.min(0.48, Math.max(0.36, reqMax)) : 0.47;
-  const minCosine = Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
+  const isSignupDupCheck = params.purpose === 'signup_duplicate_check';
+  // Duplicate check allows slightly wider tolerance across lighting/mirrored angles; payment/POS stays strict (0.47-0.48)
+  const MAX_FACE_DIST = isSignupDupCheck
+    ? Number.isFinite(reqMax)
+      ? Math.min(0.54, Math.max(0.40, reqMax))
+      : 0.52
+    : Number.isFinite(reqMax)
+    ? Math.min(0.48, Math.max(0.36, reqMax))
+    : 0.47;
+  const minCosine = isSignupDupCheck
+    ? Math.max(0.85, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2)
+    : Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
   const MIN_AMBIGUITY_GAP = 0.045;
 
   if (
     !top ||
     top.bestDist > MAX_FACE_DIST ||
     top.bestCos < minCosine ||
-    top.centroidDist > MAX_FACE_DIST + 0.055
+    top.centroidDist > MAX_FACE_DIST + 0.065
   ) {
     return {
       ok: true,
@@ -1754,7 +1826,7 @@ export async function upsertWakalaFaceCustomer(
     syncInMemoryFirestoreDoc('users', docId, firestorePayload, true);
     // When owner enrolls themselves without Admin SDK, persist non-protected encrypted biometric bundle
     // & profile fields to Firestore via their verified ID token (allowed by firestore.rules).
-    if (_opts?.callerIdToken && callerUid && docId === callerUid && existingData) {
+    if (_opts?.callerIdToken && callerUid && docId === callerUid) {
       await patchFirestoreUserOwnerSafeRest(docId, _opts.callerIdToken, cleanUndefined({
         fullName: resolvedName,
         displayName: resolvedName,

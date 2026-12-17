@@ -154,6 +154,12 @@ export default function RegisterCustomer() {
   const cameraFacingRef = useRef<'user' | 'environment'>('user');
   const soundEnabledRef = useRef(true);
   const duplicateBioMsgRef = useRef<string | null>(null);
+  const faceRegistryStatusRef = useRef<'idle' | 'checking' | 'new' | 'registered'>('idle');
+  const lastLiveProbeAtRef = useRef(0);
+  const liveFaceStableCountRef = useRef(0);
+  const livePalmStableCountRef = useRef(0);
+  const isBackgroundProbingRef = useRef(false);
+  const localPhotoDescCacheRef = useRef<Map<string, number[]>>(new Map());
 
   faceStageIdxRef.current = faceStageIdx;
   isCameraActiveRef.current = isCameraActive;
@@ -161,6 +167,7 @@ export default function RegisterCustomer() {
   cameraFacingRef.current = cameraFacing;
   soundEnabledRef.current = soundEnabled;
   duplicateBioMsgRef.current = duplicateBioMsg;
+  faceRegistryStatusRef.current = faceRegistryStatus;
 
   const speakPrompt = (text: string) => {
     if (!soundEnabledRef.current || typeof window === 'undefined') return;
@@ -182,25 +189,48 @@ export default function RegisterCustomer() {
     steadyFramesRef.current = 0;
     stageBlinkBaseRef.current = 0;
     isCheckingStageRef.current = false;
+    lastLiveProbeAtRef.current = 0;
+    liveFaceStableCountRef.current = 0;
+    livePalmStableCountRef.current = 0;
+    isBackgroundProbingRef.current = false;
     setDuplicateBioMsg(null);
     setDuplicateBioHint(null);
     setFaceRegistryStatus('idle');
+    faceRegistryStatusRef.current = 'idle';
     setFaceTrackInfo(null);
     setPalmTrackInfo(null);
+  };
+
+  const maskLocalOwnerHint = (name?: string, phone?: string): string => {
+    const cleanName = String(name || '').trim();
+    const maskedName = cleanName
+      ? `${cleanName.slice(0, 1)}${'*'.repeat(Math.min(4, Math.max(2, cleanName.length - 1)))}`
+      : 'Mteja';
+    const digits = String(phone || '').replace(/\D/g, '');
+    const maskedPhone =
+      digits.length >= 6 ? `${digits.slice(0, 4)}***${digits.slice(-2)}` : digits ? `***${digits.slice(-2)}` : '';
+    return maskedPhone ? `${maskedName} (${maskedPhone})` : maskedName;
   };
 
   const checkSignupBiometricDuplicate = async (
     mode: 'face' | 'palm',
     descriptor: number[],
-    handedness?: 'Left' | 'Right' | 'Any'
+    handedness?: 'Left' | 'Right' | 'Any',
+    alternateDescriptor?: number[]
   ): Promise<{ exists: boolean; message?: string; maskedHint?: string }> => {
     setIsCheckingDuplicateBio(true);
     setFaceRegistryStatus('checking');
+    faceRegistryStatusRef.current = 'checking';
     try {
       const res = await fetch('/api/auth/check-biometric-duplicate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, descriptor, handedness }),
+        body: JSON.stringify({
+          mode,
+          descriptor,
+          ...(alternateDescriptor ? { alternateDescriptor } : {}),
+          handedness,
+        }),
       });
       const json = await res.json().catch(() => null);
       if (json?.biometricExists) {
@@ -210,21 +240,167 @@ export default function RegisterCustomer() {
             ? 'Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login).'
             : 'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login).');
         setFaceRegistryStatus('registered');
+        faceRegistryStatusRef.current = 'registered';
         setDuplicateBioMsg(msg);
         setDuplicateBioHint(json.maskedHint ? String(json.maskedHint) : null);
         return { exists: true, message: msg, maskedHint: json.maskedHint };
       }
+
+      // Local-browser fallback: compare against locally stored enrolled customer portraits/palms
+      // so same-device re-registrations are caught even if the server vault restarted cleanly.
+      try {
+        const { readLocalRegisteredCustomers } = await import('../../lib/faceRegistry');
+        const localCustomers = readLocalRegisteredCustomers();
+        if (mode === 'face' && localCustomers.length > 0) {
+          const { extractFaceBiometrics, euclideanDistance } = await import('../../lib/faceBiometrics');
+          const l2 = (v: number[]) => {
+            const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+            return v.map((x) => x / norm);
+          };
+          const probes = [l2(descriptor), ...(alternateDescriptor ? [l2(alternateDescriptor)] : [])];
+          for (const cust of localCustomers) {
+            if (!cust.isRegistered || !cust.photoUrl || cust.photoUrl.includes('unsplash.com')) continue;
+            let candDesc = localPhotoDescCacheRef.current.get(cust.photoUrl);
+            if (!candDesc) {
+              const ext = await extractFaceBiometrics(cust.photoUrl, { isReferencePortrait: true }).catch(() => null);
+              if (ext?.ok && ext.descriptor) {
+                candDesc = ext.descriptor;
+                localPhotoDescCacheRef.current.set(cust.photoUrl, candDesc);
+              }
+            }
+            if (!candDesc) continue;
+            const normCand = l2(candDesc);
+            const bestDist = Math.min(...probes.map((p) => euclideanDistance(p, normCand)));
+            if (bestDist <= 0.51) {
+              const hint = maskLocalOwnerHint(cust.name, cust.phone);
+              const msg =
+                'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) badala ya kufungua akaunti mpya.';
+              setFaceRegistryStatus('registered');
+              faceRegistryStatusRef.current = 'registered';
+              setDuplicateBioMsg(msg);
+              setDuplicateBioHint(hint);
+              return { exists: true, message: msg, maskedHint: hint };
+            }
+          }
+        } else if (mode === 'palm' && localCustomers.length > 0) {
+          const { extractPalmBiometrics, matchPalmDescriptor } = await import('../../lib/palmBiometrics');
+          const palmCandidates: any[] = [];
+          for (const cust of localCustomers) {
+            if (!cust.hasPalmEnrolled || !cust.palmPhotoUrl) continue;
+            const ext = await extractPalmBiometrics(cust.palmPhotoUrl, {
+              enforceQuality: false,
+              strictOpen: false,
+            }).catch(() => null);
+            if (ext?.ok && ext.descriptor) {
+              palmCandidates.push({
+                ...cust,
+                palmDescriptor: ext.descriptor,
+                palmHandedness: cust.palmHandedness || ext.handedness || 'Any',
+              });
+            }
+          }
+          if (palmCandidates.length > 0) {
+            const match = matchPalmDescriptor(descriptor, palmCandidates, handedness, 0.66);
+            if (match.matched && match.candidate) {
+              const hint = maskLocalOwnerHint(match.candidate.name, match.candidate.phone);
+              const msg =
+                'Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login).';
+              setFaceRegistryStatus('registered');
+              faceRegistryStatusRef.current = 'registered';
+              setDuplicateBioMsg(msg);
+              setDuplicateBioHint(hint);
+              return { exists: true, message: msg, maskedHint: hint };
+            }
+          }
+        }
+      } catch {}
+
       if (res.ok) {
         setFaceRegistryStatus('new');
+        faceRegistryStatusRef.current = 'new';
       } else {
         setFaceRegistryStatus('idle');
+        faceRegistryStatusRef.current = 'idle';
       }
       return { exists: false };
     } catch {
       setFaceRegistryStatus('idle');
+      faceRegistryStatusRef.current = 'idle';
       return { exists: false };
     } finally {
       setIsCheckingDuplicateBio(false);
+    }
+  };
+
+  const probeLiveBiometricRegistration = async (mode: 'face' | 'palm') => {
+    if (
+      isBackgroundProbingRef.current ||
+      isCheckingStageRef.current ||
+      duplicateBioMsgRef.current ||
+      !videoRef.current ||
+      videoRef.current.readyState < 2 ||
+      videoRef.current.videoWidth === 0
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastLiveProbeAtRef.current < 3200) return;
+    lastLiveProbeAtRef.current = now;
+    isBackgroundProbingRef.current = true;
+    const isMirrored = cameraFacingRef.current === 'user';
+
+    try {
+      if (mode === 'face') {
+        const { captureFrozenVideoCanvas, extractFaceBiometrics } = await import('../../lib/faceBiometrics');
+        const primaryCanvas = captureFrozenVideoCanvas(videoRef.current, isMirrored, 480);
+        const altCanvas = captureFrozenVideoCanvas(videoRef.current, !isMirrored, 480);
+        if (!primaryCanvas) return;
+
+        const res = await extractFaceBiometrics(primaryCanvas, {
+          mirrored: false,
+          requireSingleFace: true,
+          allowAngledPose: true,
+          enforceQuality: false,
+        });
+        if (!res.ok) return;
+
+        const altRes = altCanvas
+          ? await extractFaceBiometrics(altCanvas, {
+              mirrored: false,
+              requireSingleFace: false,
+              allowAngledPose: true,
+              enforceQuality: false,
+            }).catch(() => null)
+          : null;
+
+        const dup = await checkSignupBiometricDuplicate(
+          'face',
+          res.descriptor,
+          undefined,
+          altRes?.ok ? altRes.descriptor : undefined
+        );
+        if (dup.exists) {
+          toast.error(dup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });
+          speakPrompt('Tahadhari: Uso huu tayari umesajiliwa kwenye PapoPay. Tafadhali ingia kwenye akaunti yako.');
+        }
+      } else {
+        const { extractPalmBiometrics } = await import('../../lib/palmBiometrics');
+        const res = await extractPalmBiometrics(videoRef.current, {
+          mirrored: isMirrored,
+          enforceQuality: false,
+          strictOpen: false,
+        });
+        if (!res.ok) return;
+        const detectedHand =
+          res.handedness === 'Left' || res.handedness === 'Right' ? res.handedness : 'Any';
+        const dup = await checkSignupBiometricDuplicate('palm', res.descriptor, detectedHand);
+        if (dup.exists) {
+          toast.error(dup.message || 'Kiganja hiki tayari kimesajiliwa kwenye PapoPay!', { duration: 7000 });
+          speakPrompt('Tahadhari: Kiganja hiki tayari kimesajiliwa kwenye PapoPay.');
+        }
+      }
+    } finally {
+      isBackgroundProbingRef.current = false;
     }
   };
 
@@ -350,12 +526,15 @@ export default function RegisterCustomer() {
     setCameraError(null);
 
     try {
-      const { extractFaceBiometrics, averageDescriptors, euclideanDistance } = await import(
+      const { captureFrozenVideoCanvas, extractFaceBiometrics, averageDescriptors, euclideanDistance } = await import(
         '../../lib/faceBiometrics'
       );
 
-      const res = await extractFaceBiometrics(videoRef.current, {
-        mirrored: isMirrored,
+      const frozenPrimary = captureFrozenVideoCanvas(videoRef.current, isMirrored, 640);
+      const frozenAlt = idx === 0 ? captureFrozenVideoCanvas(videoRef.current, !isMirrored, 640) : null;
+
+      const res = await extractFaceBiometrics(frozenPrimary || videoRef.current, {
+        mirrored: frozenPrimary ? false : isMirrored,
         requireSingleFace: true,
         allowAngledPose: stage.id === 'turn_right' || stage.id === 'turn_left',
         enforceQuality: !manualTrigger,
@@ -376,9 +555,22 @@ export default function RegisterCustomer() {
         return;
       }
 
-      // First stage: IMMEDIATELY verify if this face is already registered on PapoPay
+      // First stage: IMMEDIATELY verify if this face is already registered on PapoPay (both mirrored & unmirrored)
       if (idx === 0) {
-        const dup = await checkSignupBiometricDuplicate('face', res.descriptor);
+        const altRes = frozenAlt
+          ? await extractFaceBiometrics(frozenAlt, {
+              mirrored: false,
+              requireSingleFace: false,
+              allowAngledPose: true,
+              enforceQuality: false,
+            }).catch(() => null)
+          : null;
+        const dup = await checkSignupBiometricDuplicate(
+          'face',
+          res.descriptor,
+          undefined,
+          altRes?.ok ? altRes.descriptor : undefined
+        );
         if (dup.exists) {
           toast.error(dup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });
           speakPrompt('Tahadhari: Uso huu tayari umesajiliwa kwenye PapoPay. Tafadhali ingia kwenye akaunti yako.');
@@ -459,11 +651,29 @@ export default function RegisterCustomer() {
     if (
       !isCameraActiveRef.current ||
       bioMethodRef.current !== 'face' ||
-      isCheckingStageRef.current ||
       Boolean(duplicateBioMsgRef.current) ||
       !info.detected ||
       info.spoofSuspected
     ) {
+      steadyFramesRef.current = 0;
+      liveFaceStableCountRef.current = 0;
+      return;
+    }
+
+    if (info.usingRealLandmarks) {
+      liveFaceStableCountRef.current += 1;
+      if (
+        liveFaceStableCountRef.current >= 2 &&
+        faceRegistryStatusRef.current === 'idle' &&
+        !isBackgroundProbingRef.current
+      ) {
+        probeLiveBiometricRegistration('face');
+      }
+    } else {
+      liveFaceStableCountRef.current = 0;
+    }
+
+    if (isCheckingStageRef.current) {
       steadyFramesRef.current = 0;
       return;
     }
@@ -503,6 +713,25 @@ export default function RegisterCustomer() {
 
   const handlePalmTracked = (info: PalmTrackResult) => {
     setPalmTrackInfo(info);
+    if (
+      !isCameraActiveRef.current ||
+      bioMethodRef.current !== 'palm' ||
+      Boolean(duplicateBioMsgRef.current) ||
+      !info.detected ||
+      !info.isPalmFacing ||
+      !info.usingRealLandmarks
+    ) {
+      livePalmStableCountRef.current = 0;
+      return;
+    }
+    livePalmStableCountRef.current += 1;
+    if (
+      livePalmStableCountRef.current >= 2 &&
+      faceRegistryStatusRef.current === 'idle' &&
+      !isBackgroundProbingRef.current
+    ) {
+      probeLiveBiometricRegistration('palm');
+    }
   };
 
   const handleCaptureBiometric = async () => {
@@ -636,7 +865,17 @@ export default function RegisterCustomer() {
             toast.error(res.message, { icon: '⚠️' });
             return;
           }
-          const dup = await checkSignupBiometricDuplicate('face', res.descriptor);
+          const altRes = await extractFaceBiometrics(result, {
+            mirrored: true,
+            requireSingleFace: false,
+            enforceQuality: false,
+          }).catch(() => null);
+          const dup = await checkSignupBiometricDuplicate(
+            'face',
+            res.descriptor,
+            undefined,
+            altRes?.ok ? altRes.descriptor : undefined
+          );
           if (dup.exists) {
             toast.error(dup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });
             return;
@@ -1189,11 +1428,18 @@ export default function RegisterCustomer() {
                         <div className="space-y-2.5">
                           {/* Live Viewfinder with Real 68-Landmark Face Mesh / Palm Overlay */}
                           <div
+                            className={`transition-all rounded-2xl ${
+                              screenLightOn && cameraFacing === 'user'
+                                ? 'p-3 bg-white shadow-[0_0_90px_28px_rgba(255,255,255,0.9)]'
+                                : ''
+                            }`}
+                          >
+                          <div
                             className={`relative w-full aspect-[4/3] min-h-[250px] max-h-[310px] rounded-2xl overflow-hidden bg-zinc-950 border-2 transition-all ${
                               duplicateBioMsg
                                 ? 'border-rose-500'
                                 : screenLightOn && cameraFacing === 'user'
-                                ? 'border-white ring-[10px] ring-white/95 shadow-[0_0_75px_24px_rgba(255,255,255,0.85)]'
+                                ? 'border-white'
                                 : bioMethod === 'palm'
                                 ? palmTrackInfo?.detected && palmTrackInfo?.isPalmFacing
                                   ? 'border-emerald-400/80'
@@ -1374,6 +1620,39 @@ export default function RegisterCustomer() {
                                 </button>
                               )}
                           </div>
+                          </div>
+
+                          {/* Immediate Duplicate Alert Right Under Viewfinder (Above Action Buttons) */}
+                          {duplicateBioMsg && (
+                            <div className="p-3.5 rounded-xl bg-rose-500/20 border-2 border-rose-500/60 text-xs text-rose-100 space-y-2.5 shadow-lg shadow-rose-950/40">
+                              <div className="flex items-start gap-2">
+                                <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                                <div className="space-y-1">
+                                  <p className="font-extrabold text-rose-200">{duplicateBioMsg}</p>
+                                  {duplicateBioHint && (
+                                    <p className="text-[11px] text-rose-200/90 font-mono">
+                                      Akaunti inayolingana: {duplicateBioHint}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                <Link
+                                  to="/login"
+                                  className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-bold text-[11px]"
+                                >
+                                  Ingia Kwenye Akaunti (Login)
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={resetFaceLiveness}
+                                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold text-[11px] cursor-pointer"
+                                >
+                                  Jaribu Tena
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
                           {/* Guided 5-Stage Liveness & Registration Status Card (Face Mode) */}
                           {bioMethod === 'face' && !duplicateBioMsg && (
@@ -1577,7 +1856,7 @@ export default function RegisterCustomer() {
                         </div>
                       )}
 
-                      {duplicateBioMsg && (
+                      {duplicateBioMsg && !isCameraActive && (
                         <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/45 text-xs text-rose-100 space-y-2.5">
                           <div className="flex items-start gap-2">
                             <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
