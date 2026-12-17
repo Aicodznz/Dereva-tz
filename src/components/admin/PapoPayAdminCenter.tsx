@@ -9,11 +9,13 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileText,
   KeyRound,
   Link2,
   Loader2,
   Lock,
   Plus,
+  Printer,
   RefreshCw,
   ScanFace,
   Search,
@@ -128,12 +130,14 @@ interface PapoPayAdminCenterProps {
   onConfirmLipaNambaOrder?: (order: any) => Promise<void>;
   confirmingOrderId?: string | null;
   initialSubTab?: SubTabId;
+  onOpenDossier?: (target: { uid?: string; orderId?: string; label?: string }) => void;
 }
 
 export function PapoPayAdminCenter({
   onConfirmLipaNambaOrder,
   confirmingOrderId,
   initialSubTab,
+  onOpenDossier,
 }: PapoPayAdminCenterProps) {
   const [subTab, setSubTab] = useState<SubTabId>(initialSubTab || 'wallets');
   useEffect(() => {
@@ -1058,6 +1062,18 @@ export function PapoPayAdminCenter({
                     </td>
                     <td className="py-3 px-4 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        {onOpenDossier && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onOpenDossier({ uid: w.uid, label: w.displayName || w.phone })}
+                            className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap gap-1 text-orange-600 border-orange-200 hover:bg-orange-50 cursor-pointer"
+                            title="Maelezo Yote & Print"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Dossier</span>
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="outline"
@@ -1222,10 +1238,22 @@ export function PapoPayAdminCenter({
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-neutral-600 dark:text-neutral-300">
-                          Mtumaji: {d.payerName || d.senderName || d.payerPhone || d.payerUid} · Mpokeaji:{' '}
-                          <span className="font-mono font-semibold">{d.recipientPhone}</span>
-                          {d.provider ? ` · Kupitia: ${d.provider}` : ''}
+                        <p className="text-xs text-neutral-600 dark:text-neutral-300 flex items-center flex-wrap gap-1.5">
+                          <span>
+                            Mtumaji: {d.payerName || d.senderName || d.payerPhone || d.payerUid} · Mpokeaji:{' '}
+                            <span className="font-mono font-semibold">{d.recipientPhone}</span>
+                            {d.provider ? ` · Kupitia: ${d.provider}` : ''}
+                          </span>
+                          {onOpenDossier && (d.payerUid || d.uid) && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenDossier({ uid: d.payerUid || d.uid, label: d.payerName || d.recipientPhone })}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-100 text-orange-700 hover:bg-orange-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              <Printer className="w-3 h-3" />
+                              <span>Dossier &amp; Print</span>
+                            </button>
+                          )}
                         </p>
                         <p className="text-[11px] text-neutral-500 font-mono">
                           {d.createdAt ? new Date(d.createdAt).toLocaleString() : '-'}
@@ -1517,6 +1545,18 @@ export function PapoPayAdminCenter({
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                            {onOpenDossier && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => onOpenDossier({ uid: wk.uid, label: wk.businessName || wk.displayName })}
+                                className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap gap-1 text-orange-600 border-orange-200 hover:bg-orange-50 cursor-pointer"
+                                title="Maelezo Yote & Print"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>Dossier</span>
+                              </Button>
+                            )}
                             <Button
                               size="sm"
                               variant="outline"
@@ -1773,6 +1813,18 @@ export function PapoPayAdminCenter({
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                            {onOpenDossier && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => onOpenDossier({ uid: mc.uid, label: mc.businessName || mc.displayName })}
+                                className="h-8 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap gap-1 text-orange-600 border-orange-200 hover:bg-orange-50 cursor-pointer"
+                                title="Maelezo Yote & Print"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>Dossier</span>
+                              </Button>
+                            )}
                             <Button
                               size="sm"
                               variant="outline"

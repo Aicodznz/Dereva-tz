@@ -22,6 +22,7 @@ import {
   Clock,
   Compass,
   Eye,
+  FileText,
   Globe,
   History,
   LogIn,
@@ -83,6 +84,7 @@ interface LiveUsersMonitorProps {
   pricingRules?: Record<string, any>;
   initialSelectedUserId?: string | null;
   onSelectDriver?: (driver: any) => void;
+  onOpenDossier?: (target: { uid?: string; label?: string }) => void;
 }
 
 interface UnifiedUserMonitorRow {
@@ -199,6 +201,7 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
   pricingRules = {},
   initialSelectedUserId = null,
   onSelectDriver,
+  onOpenDossier,
 }) => {
   const [presenceDocs, setPresenceDocs] = useState<any[]>([]);
   const [globalLogs, setGlobalLogs] = useState<any[]>([]);
@@ -2043,17 +2046,30 @@ export const LiveUsersMonitor: React.FC<LiveUsersMonitorProps> = ({
                       </div>
                     </div>
 
-                    {selectedUser.role === 'rider' && onSelectDriver && selectedUser.userDoc && (
-                      <Button
-                        size="sm"
-                        type="button"
-                        variant="outline"
-                        onClick={() => onSelectDriver(selectedUser.userDoc)}
-                        className="rounded-xl text-xs font-bold shrink-0"
-                      >
-                        Fungua Wasifu wa Dereva
-                      </Button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {onOpenDossier && (
+                        <Button
+                          size="sm"
+                          type="button"
+                          onClick={() => onOpenDossier({ uid: selectedUser.uid, label: selectedUser.displayName })}
+                          className="rounded-xl text-xs font-bold bg-orange-600 hover:bg-orange-700 text-white gap-1.5 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Dossier &amp; Print</span>
+                        </Button>
+                      )}
+                      {selectedUser.role === 'rider' && onSelectDriver && selectedUser.userDoc && (
+                        <Button
+                          size="sm"
+                          type="button"
+                          variant="outline"
+                          onClick={() => onSelectDriver(selectedUser.userDoc)}
+                          className="rounded-xl text-xs font-bold shrink-0"
+                        >
+                          Fungua Wasifu wa Dereva
+                        </Button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Admin Remote Control Deck */}

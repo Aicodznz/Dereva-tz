@@ -4,7 +4,7 @@ import {
   ArrowLeft, Edit, Trash2, Ban, UserCheck, ShieldAlert, FileText, 
   Car, MessageSquare, Wallet, BarChart3, Bell, Star, Clock, 
   Check, X, DollarSign, ArrowUpRight, ArrowDownLeft, Shield, MapPin, Send, MessageCircle,
-  User, Camera
+  User, Camera, Printer
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -68,6 +68,7 @@ interface DriverProfileDetailsProps {
   driverLocations: any[];
   payouts: any[];
   trips: any[];
+  onOpenFullDossier?: () => void;
 }
 
 const getNormalizedCoords = (coords: any): [number, number][] => {
@@ -172,7 +173,8 @@ export function DriverProfileDetails({
   db, 
   driverLocations, 
   payouts,
-  trips
+  trips,
+  onOpenFullDossier
 }: DriverProfileDetailsProps) {
   const [subTab, setSubTab] = useState<'profile' | 'documents' | 'vehicle' | 'trips' | 'wallet' | 'performance' | 'notifications'>('profile');
   
@@ -497,7 +499,17 @@ export function DriverProfileDetails({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 self-end md:self-auto">
+        <div className="flex items-center gap-2 flex-wrap self-end md:self-auto">
+          {onOpenFullDossier && (
+            <Button
+              type="button"
+              onClick={onOpenFullDossier}
+              className="bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold text-[10px] h-9 px-4 uppercase flex items-center gap-2 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Dossier &amp; Print
+            </Button>
+          )}
           <Button 
             onClick={() => setIsEditModalOpen(true)}
             className="bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:hover:bg-neutral-100 text-white dark:text-neutral-900 rounded-xl font-bold text-[10px] h-9 px-4 uppercase flex items-center gap-2"

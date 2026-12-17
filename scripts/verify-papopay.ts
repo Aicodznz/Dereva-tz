@@ -48,6 +48,7 @@ async function run() {
   const { verifySnippeWebhookSignature, processSnippeWebhookEvent } = await import(
     '../api/_lib/snippe.js'
   );
+  const { getAdminParticipantDossier } = await import('../api/_lib/participantDossier.js');
   const {
     computeMobileWithdrawalBreakdown,
     computeWakalaCashInBreakdown,
@@ -618,6 +619,72 @@ async function run() {
   });
 
   // ---------------------------------------------------------------------------
+  // 7b. Admin Participant Dossier Aggregation & Secret Redaction
+  // ---------------------------------------------------------------------------
+  test('Admin participant dossier resolves order parties & records while redacting credential hashes', async () => {
+    const db = createIsolatedMemoryDb();
+    await db.collection('users').doc('cust-dossier-1').set({
+      uid: 'cust-dossier-1',
+      displayName: 'Neema Hassan',
+      phone: '+255711223344',
+      role: 'customer',
+      walletBalance: 45000,
+      reservedBalance: 5000,
+      walletPinHash: 'secret-scrypt-hash',
+      walletPinSalt: 'secret-salt',
+      faceDescriptor: [0.11, 0.22, 0.33],
+      hasFaceEnrolled: true,
+      nidaNumber: '19940101-12345-00001-11',
+    });
+    await db.collection('users').doc('vend-owner-1').set({
+      uid: 'vend-owner-1',
+      displayName: 'Musa Kariakoo',
+      phone: '+255722334455',
+      role: 'vendor',
+    });
+    await db.collection('vendors').doc('vend-1').set({
+      ownerUid: 'vend-owner-1',
+      businessName: 'Kariakoo Electronics',
+      category: 'ecommerce',
+      tin: '123-456-789',
+      status: 'active',
+    });
+    await db.collection('orders').doc('ord-dossier-1').set({
+      bookingCode: 'ORD-901',
+      customerId: 'cust-dossier-1',
+      customerName: 'Neema Hassan',
+      vendorId: 'vend-1',
+      totalAmount: 25000,
+      status: 'pending',
+      paymentStatus: 'paid',
+    });
+    await db.collection('wallet_transactions').doc('tx-dossier-1').set({
+      uid: 'cust-dossier-1',
+      type: 'order_payment',
+      amount: 25000,
+      status: 'completed',
+    });
+
+    const userDossier = await getAdminParticipantDossier(db, { uid: 'cust-dossier-1' });
+    assert.equal(userDossier.ok, true, userDossier.error);
+    assert.equal(userDossier.participant?.displayName, 'Neema Hassan');
+    assert.equal(userDossier.participant?.walletPinHash, undefined, 'PIN hash must never leak');
+    assert.equal(userDossier.participant?.walletPinSalt, undefined, 'PIN salt must never leak');
+    assert.equal(userDossier.participant?.faceDescriptor, undefined, 'Face vector must never leak');
+    assert.equal(userDossier.participant?.walletPinSet, true);
+    assert.equal(userDossier.walletSummary.availableBalance, 40000);
+    assert.equal(userDossier.orders.length, 1);
+    assert.equal(userDossier.walletTransactions.length, 1);
+
+    const orderDossier = await getAdminParticipantDossier(db, { orderId: 'ord-dossier-1' });
+    assert.equal(orderDossier.ok, true, orderDossier.error);
+    assert.equal(orderDossier.mode, 'order');
+    assert.equal(orderDossier.orderParties?.customer?.displayName, 'Neema Hassan');
+    assert.equal(orderDossier.orderParties?.vendor?.businessName, 'Kariakoo Electronics');
+    assert.equal(orderDossier.orderParties?.vendorOwner?.displayName, 'Musa Kariakoo');
+  });
+
+  // ---------------------------------------------------------------------------
   // 8. Live Server Auth & Webhook Signature Guard Verification
   // ---------------------------------------------------------------------------
   test('Live protected wallet, Snippe webhook & AI routes reject unauthenticated/forged requests with HTTP 401', async () => {
@@ -649,6 +716,9 @@ async function run() {
 
     const getCheck = await fetch(`${baseUrl}/api/payments/papopay-wallet-balance?phone=255764225358`);
     assert.equal(getCheck.status, 401, 'Unauthenticated wallet balance lookup must return 401');
+
+    const adminDossierCheck = await fetch(`${baseUrl}/api/admin/participant-dossier?uid=cust-dossier-1`);
+    assert.equal(adminDossierCheck.status, 401, 'Unauthenticated admin dossier lookup must return 401');
 
     const forgedWebhook = await fetch(`${baseUrl}/webhooks/snippe`, {
       method: 'POST',

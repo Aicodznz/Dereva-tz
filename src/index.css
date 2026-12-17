@@ -1152,5 +1152,57 @@ body.driver-active {
   filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.35));
 }
 
+/* ============================================================ */
+/* ADMIN PRINTABLE PARTICIPANT / ORDER DOSSIER (A4 CLEAN PRINT) */
+/* ============================================================ */
+@media screen {
+  #admin-printable-dossier-portal {
+    display: none !important;
+  }
+}
 
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm 12mm;
+  }
 
+  body.printing-admin-dossier {
+    background: #ffffff !important;
+    color: #111827 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-admin-dossier > *:not(#admin-printable-dossier-portal) {
+    display: none !important;
+  }
+
+  body.printing-admin-dossier #admin-printable-dossier-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    font-size: 11px !important;
+    line-height: 1.4 !important;
+  }
+
+  body.printing-admin-dossier .print-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  body.printing-admin-dossier table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  body.printing-admin-dossier tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}

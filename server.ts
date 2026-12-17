@@ -102,6 +102,7 @@ import {
 } from "./api/_lib/whatsappFlows";
 import { renderPapoPayVisualReceiptPngBuffer } from "./api/_lib/papoPngRenderer";
 import { lookupPublicRideByIdOrCode, pingPublicRideViewer } from "./api/_lib/publicRideTracker";
+import { getAdminParticipantDossier } from "./api/_lib/participantDossier";
 import {
   adminManageFaceProfile,
   adminManagePaymentLink,
@@ -4198,6 +4199,30 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       return res.json({ ok: true, ...data });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to load PapoPay admin data" });
+    }
+  });
+
+  // Full Admin Participant / Order Dossier (all details for inspection & printing)
+  app.get("/api/admin/participant-dossier", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const uid = String(req.query.uid || '').trim();
+      const vendorId = String(req.query.vendorId || '').trim();
+      const orderId = String(req.query.orderId || '').trim();
+      const phone = String(req.query.phone || '').trim();
+      if (!uid && !vendorId && !orderId && !phone) {
+        return res.status(400).json({ ok: false, error: "Tafadhali taja uid, vendorId, orderId au phone." });
+      }
+      const dossier = await getAdminParticipantDossier(dbAdmin, { uid, vendorId, orderId, phone });
+      if (!dossier.ok) {
+        return res.status(404).json(dossier);
+      }
+      return res.json(dossier);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindikana kupakia maelezo ya mhusika" });
     }
   });
 

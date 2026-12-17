@@ -24,7 +24,7 @@ import {
   Package, Undo2, Bike, Trophy, Wallet, MessageSquare, Globe, Clock, Coins, Moon, Loader2, Zap,
   Bed, Wifi, Wind, Monitor, Car, Waves, MapPin, Mail, Phone, PhoneCall, FileText, User, Camera,
   Menu, MoreHorizontal, MoreVertical, LayoutGrid, LogOut, ArrowUp, ArrowDown,
-  Volume2, Play, Upload, Smartphone, Sparkles, Activity
+  Volume2, Play, Upload, Smartphone, Sparkles, Activity, Printer
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -43,6 +43,7 @@ import { AppModulesStudio } from './admin/AppModulesStudio';
 import { CssAnimatedTextStudio } from './admin/CssAnimatedTextStudio';
 import AdminPapoShareStendi from './admin/AdminPapoShareStendi';
 import { PapoPayAdminCenter } from './admin/PapoPayAdminCenter';
+import { AdminParticipantDossierModal, DossierTarget } from './admin/AdminParticipantDossierModal';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { GeoLibreZoneEditor, GeoLibreSpatialAnalyticsPanel, GeoEditorMode } from './admin/GeoLibreAdminStudio';
 import { normalizeLatLngList, toFirestoreLatLngList } from '../lib/geoLibreEngine';
@@ -420,6 +421,7 @@ export default function AdminDashboard() {
   const [searchQuery, setSearchQuery] = useState('');
   const [monitorSelectedUserId, setMonitorSelectedUserId] = useState<string | null>(null);
   const [selectedVendorForReview, setSelectedVendorForReview] = useState<VendorProfile | null>(null);
+  const [dossierTarget, setDossierTarget] = useState<DossierTarget | null>(null);
   
   // Modals
   const [isAddBannerOpen, setIsAddBannerOpen] = useState(false);
@@ -2105,6 +2107,21 @@ export default function AdminDashboard() {
                                 </a>
                              )}
                              <Button
+                               onClick={() =>
+                                 setDossierTarget({
+                                   uid: user.id,
+                                   label: user.displayName || (user as any).name || user.phone,
+                                 })
+                               }
+                               size="sm"
+                               variant="outline"
+                               className="rounded-xl text-orange-600 border-orange-200 hover:bg-orange-50 font-black uppercase text-[10px] gap-1 cursor-pointer"
+                               title="Ona Maelezo Yote & Print (A4)"
+                             >
+                               <Printer className="w-3.5 h-3.5" />
+                               <span className="hidden sm:inline">Dossier</span>
+                             </Button>
+                             <Button
                                onClick={() => {
                                  setMonitorSelectedUserId(user.id);
                                  setActiveTab('live_map');
@@ -2212,6 +2229,7 @@ export default function AdminDashboard() {
                 setActiveTab('drivers');
                 setDriverSubTab('profile');
               }}
+              onOpenDossier={(t) => setDossierTarget(t)}
             />
           </motion.div>
         )}
@@ -2228,6 +2246,7 @@ export default function AdminDashboard() {
               }
               onConfirmLipaNambaOrder={confirmOrderPaymentViaServer}
               confirmingOrderId={confirmingOrderId}
+              onOpenDossier={(t) => setDossierTarget(t)}
             />
           </motion.div>
         )}
@@ -2842,6 +2861,12 @@ export default function AdminDashboard() {
               driverLocations={driverLocations}
               payouts={payouts}
               trips={selectedDriverTrips}
+              onOpenFullDossier={() =>
+                setDossierTarget({
+                  uid: activeDriverDetail.id,
+                  label: activeDriverDetail.displayName,
+                })
+              }
             />
           ) : (
             <motion.div key="drivers" className="space-y-8">
@@ -3075,7 +3100,22 @@ export default function AdminDashboard() {
                                  </Badge>
                               </td>
                               <td className="px-8 py-6 text-right">
-                                 <div className="flex justify-end items-center gap-2">
+                                 <div className="flex justify-end items-center gap-2 flex-wrap">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() =>
+                                        setDossierTarget({
+                                          orderId: order.id,
+                                          label: `#${order.bookingCode || order.id?.slice(-8)}`,
+                                        })
+                                      }
+                                      className="rounded-xl font-bold text-[10px] gap-1 text-orange-600 border-orange-200 hover:bg-orange-50 cursor-pointer"
+                                      title="Ona Wahusika Wote wa Oda & Print"
+                                    >
+                                      <Printer className="w-3.5 h-3.5" />
+                                      <span>Wahusika &amp; Print</span>
+                                    </Button>
                                     {order.paymentStatus !== 'paid' && (
                                       <Button 
                                         size="sm" 
@@ -6698,12 +6738,29 @@ export default function AdminDashboard() {
                     </p>
                   </div>
                 </div>
-                <button 
-                  onClick={() => setSelectedVendorForReview(null)}
-                  className="p-3 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded-2xl transition-colors"
-                >
-                  <X className="w-6 h-6 text-neutral-400" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      setDossierTarget({
+                        vendorId: selectedVendorForReview.id,
+                        uid: selectedVendorForReview.ownerUid,
+                        label: selectedVendorForReview.businessName,
+                      })
+                    }
+                    className="rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Dossier Kamili &amp; Print</span>
+                  </Button>
+                  <button 
+                    onClick={() => setSelectedVendorForReview(null)}
+                    className="p-3 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded-2xl transition-colors"
+                  >
+                    <X className="w-6 h-6 text-neutral-400" />
+                  </button>
+                </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-8 space-y-12">
@@ -7060,6 +7117,13 @@ export default function AdminDashboard() {
       </motion.nav>
         </main>
       </div>
+
+      <AdminParticipantDossierModal
+        target={dossierTarget}
+        onClose={() => setDossierTarget(null)}
+        onSelectTarget={(next) => setDossierTarget(next)}
+        getAuthHeaders={getAuthHeaders}
+      />
     </div>
   );
 }
