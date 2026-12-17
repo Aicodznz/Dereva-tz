@@ -1125,8 +1125,8 @@ export default function RegisterCustomer() {
     <AuthLayout
       wide
       accent="orange"
-      title={t('sign_up') || 'Fungua Akaunti ya PapoPay'}
-      subtitle="Namba 1 = Akaunti 1 • NIDA Lazima • Sajili Uso au Kiganja kisha weka TZS 10,500+ kufungua pochi."
+      title="Fungua Akaunti"
+      subtitle="Namba 1 = Akaunti 1 · NIDA Lazima · Uso au Kiganja"
       topLink={{ to: '/login', label: 'Ingia' }}
       highlights={[
         {
@@ -1159,7 +1159,7 @@ export default function RegisterCustomer() {
             <Input
               required
               placeholder="Mfano: Juma Hassan"
-              className="pl-10 h-12 bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl"
+              className="pl-10 h-12 bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-xl"
               value={formData.fullName}
               onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
             />
@@ -1177,7 +1177,7 @@ export default function RegisterCustomer() {
                 type="email"
                 required
                 placeholder="jina@papohapo.co.tz"
-                className="pl-10 h-12 bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl"
+                className="pl-10 h-12 bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-xl"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
               />
@@ -1194,7 +1194,7 @@ export default function RegisterCustomer() {
                 type="tel"
                 required
                 placeholder="0754 000 000"
-                className="pl-10 h-12 bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl"
+                className="pl-10 h-12 bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-xl tabular-nums"
                 value={formData.phone}
                 onChange={(e) => {
                   setPhoneCollisionMsg(null);
@@ -1227,7 +1227,7 @@ export default function RegisterCustomer() {
               Namba ya NIDA (Tarakimu 20) <span className="text-rose-400">*</span>
             </label>
             <span
-              className={`text-[11px] font-mono font-bold ${
+              className={`text-[11px] font-mono font-bold tabular-nums ${
                 formData.nidaNumber.replace(/\D/g, '').length === 20 ? 'text-emerald-400' : 'text-amber-300'
               }`}
             >
@@ -1240,8 +1240,8 @@ export default function RegisterCustomer() {
               required
               inputMode="numeric"
               maxLength={24}
-              placeholder="Mfano: 19950512123450000123"
-              className="pl-10 h-12 bg-[#16171d] border border-white/10 text-white font-mono placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl"
+              placeholder="Weka tarakimu 20 za NIDA"
+              className="pl-10 h-12 bg-[#14151a] border border-white/10 text-white font-mono tabular-nums placeholder:font-sans placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-xl"
               value={formData.nidaNumber}
               onChange={(e) =>
                 setFormData({ ...formData, nidaNumber: e.target.value.replace(/\D/g, '').slice(0, 20) })
@@ -1259,10 +1259,10 @@ export default function RegisterCustomer() {
             <button
               type="button"
               onClick={() => setFormData({ ...formData, gender: 'male' })}
-              className={`min-h-[46px] rounded-2xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
+              className={`min-h-[46px] rounded-xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
                 formData.gender === 'male'
                   ? 'bg-orange-500/15 border-orange-500 text-orange-200'
-                  : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25 hover:text-zinc-200'
+                  : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25 hover:text-zinc-200'
               }`}
             >
               <span>Mwanaume</span>
@@ -1271,10 +1271,10 @@ export default function RegisterCustomer() {
             <button
               type="button"
               onClick={() => setFormData({ ...formData, gender: 'female' })}
-              className={`min-h-[46px] rounded-2xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
+              className={`min-h-[46px] rounded-xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
                 formData.gender === 'female'
                   ? 'bg-orange-500/15 border-orange-500 text-orange-200'
-                  : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25 hover:text-zinc-200'
+                  : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25 hover:text-zinc-200'
               }`}
             >
               <span>Mwanamke</span>
@@ -1282,106 +1282,105 @@ export default function RegisterCustomer() {
           </div>
         </div>
 
-        {/* Mandatory Biometric Enrollment Section (Face ID / Palm Pay / Wakala Assist) */}
-        <div className="pt-1">
-          <div className="p-4 rounded-2xl bg-[#181b22] border border-cyan-500/25 space-y-3">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center shrink-0">
-                {bioMethod === 'palm' ? (
-                  <Hand className="w-4 h-4 text-teal-300" />
-                ) : bioMethod === 'wakala_assist' ? (
-                  <MapPin className="w-4 h-4 text-amber-400" />
-                ) : (
-                  <ScanFace className="w-4 h-4" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <h4 className="text-sm font-bold text-white">Sajili Uso au Kiganja (Lazima)</h4>
-                  <span className="text-[11px] font-bold text-emerald-300 shrink-0">Lazima</span>
-                </div>
-                <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-                  PapoPay inahitaji Uso au Kiganja ili huduma zifanye kazi. Kama kamera ya uso ni hafifu, chagua Kiganja au tembelea Wakala aliye karibu.
-                </p>
-              </div>
+        {/* Mandatory Biometric Enrollment Section (Hairline-separated instead of nested card-in-card) */}
+        <div className="pt-4 mt-2 border-t border-white/[0.08] space-y-3.5">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/25 text-cyan-400 flex items-center justify-center shrink-0">
+              {bioMethod === 'palm' ? (
+                <Hand className="w-4 h-4 text-teal-300" />
+              ) : bioMethod === 'wakala_assist' ? (
+                <MapPin className="w-4 h-4 text-amber-400" />
+              ) : (
+                <ScanFace className="w-4 h-4" />
+              )}
             </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setBioMethod('face');
-                  setCameraError(null);
-                  resetFaceLiveness();
-                  stopCamera();
-                  if (capturedMode !== 'face') {
-                    setCapturedPhoto(null);
-                    setCapturedDescriptor(null);
-                    setCapturedFaceTemplates(null);
-                    setCapturedMode(null);
-                  }
-                }}
-                className={`p-2 sm:p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[58px] ${
-                  bioMethod === 'face'
-                    ? 'bg-cyan-500/15 border-cyan-500 text-cyan-200'
-                    : 'bg-[#14161c] border-white/10 text-zinc-400 hover:border-white/25'
-                }`}
-              >
-                <span className="text-[11px] sm:text-xs font-bold flex items-center gap-1 text-white whitespace-nowrap">
-                  <ScanFace className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                  Uso
-                </span>
-                <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Face ID</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setBioMethod('palm');
-                  setCameraError(null);
-                  resetFaceLiveness();
-                  stopCamera();
-                  if (capturedMode !== 'palm') {
-                    setCapturedPhoto(null);
-                    setCapturedDescriptor(null);
-                    setCapturedFaceTemplates(null);
-                    setCapturedMode(null);
-                  }
-                }}
-                className={`p-2 sm:p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[58px] ${
-                  bioMethod === 'palm'
-                    ? 'bg-teal-500/15 border-teal-400 text-teal-200'
-                    : 'bg-[#14161c] border-white/10 text-zinc-400 hover:border-white/25'
-                }`}
-              >
-                <span className="text-[11px] sm:text-xs font-bold flex items-center gap-1 text-white whitespace-nowrap">
-                  <Hand className="w-3.5 h-3.5 text-teal-300 shrink-0" />
-                  Kiganja
-                </span>
-                <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Palm Pay</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setBioMethod('wakala_assist');
-                  setCameraError(null);
-                  resetFaceLiveness();
-                  stopCamera();
-                }}
-                className={`p-2 sm:p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[58px] ${
-                  bioMethod === 'wakala_assist'
-                    ? 'bg-amber-500/15 border-amber-500/70 text-amber-200'
-                    : 'bg-[#14161c] border-white/10 text-zinc-400 hover:border-white/25'
-                }`}
-              >
-                <span className="text-[11px] sm:text-xs font-bold flex items-center gap-1 text-white leading-tight">
-                  <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span>Kwa Wakala</span>
-                </span>
-                <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Kamera hafifu</span>
-              </button>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-white leading-tight">Sajili Uso au Kiganja</h4>
+                <span className="text-[11px] font-semibold text-emerald-400 shrink-0">Lazima</span>
+              </div>
+              <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                Chagua Uso (Face ID), Kiganja (Palm Pay) kwenye mwanga mdogo, au kamilisha kwa Wakala.
+              </p>
             </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBioMethod('face');
+                setCameraError(null);
+                resetFaceLiveness();
+                stopCamera();
+                if (capturedMode !== 'face') {
+                  setCapturedPhoto(null);
+                  setCapturedDescriptor(null);
+                  setCapturedFaceTemplates(null);
+                  setCapturedMode(null);
+                }
+              }}
+              className={`px-2.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-center min-h-[54px] ${
+                bioMethod === 'face'
+                  ? 'bg-cyan-500/15 border-cyan-400 text-cyan-100'
+                  : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25'
+              }`}
+            >
+              <span className="text-xs font-bold flex items-center gap-1.5 text-white whitespace-nowrap">
+                <ScanFace className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span>Uso</span>
+              </span>
+              <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Face ID</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setBioMethod('palm');
+                setCameraError(null);
+                resetFaceLiveness();
+                stopCamera();
+                if (capturedMode !== 'palm') {
+                  setCapturedPhoto(null);
+                  setCapturedDescriptor(null);
+                  setCapturedFaceTemplates(null);
+                  setCapturedMode(null);
+                }
+              }}
+              className={`px-2.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-center min-h-[54px] ${
+                bioMethod === 'palm'
+                  ? 'bg-teal-500/15 border-teal-400 text-teal-100'
+                  : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25'
+              }`}
+            >
+              <span className="text-xs font-bold flex items-center gap-1.5 text-white whitespace-nowrap">
+                <Hand className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                <span>Kiganja</span>
+              </span>
+              <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Palm Pay</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setBioMethod('wakala_assist');
+                setCameraError(null);
+                resetFaceLiveness();
+                stopCamera();
+              }}
+              className={`px-2.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-center min-h-[54px] ${
+                bioMethod === 'wakala_assist'
+                  ? 'bg-amber-500/15 border-amber-500/70 text-amber-100'
+                  : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25'
+              }`}
+            >
+              <span className="text-xs font-bold flex items-center gap-1.5 text-white whitespace-nowrap">
+                <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Wakala</span>
+              </span>
+              <span className="text-[10px] text-zinc-400 mt-0.5 truncate">Karibu nawe</span>
+            </button>
+          </div>
 
             <AnimatePresence mode="wait">
               {bioMethod !== 'wakala_assist' ? (
@@ -1820,22 +1819,22 @@ export default function RegisterCustomer() {
                             type="button"
                             disabled={isExtractingBio || isOpeningCamera}
                             onClick={() => startCamera(bioMethod)}
-                            className={`min-h-[44px] py-2.5 px-3 rounded-xl ${
+                            className={`min-h-[46px] py-2.5 px-3 rounded-xl ${
                               bioMethod === 'palm'
                                 ? 'bg-teal-400 hover:bg-teal-300'
                                 : 'bg-cyan-500 hover:bg-cyan-400'
-                            } disabled:opacity-60 text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer`}
+                            } disabled:opacity-60 text-zinc-950 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer`}
                           >
                             {isOpeningCamera ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                             ) : (
-                              <Camera className="w-4 h-4" />
+                              <Camera className="w-4 h-4 shrink-0" />
                             )}
                             <span>
                               {isOpeningCamera
                                 ? 'Inawasha...'
                                 : bioMethod === 'palm'
-                                ? 'Kamera ya Kiganja'
+                                ? 'Kamera Kiganja'
                                 : 'Kamera ya Uso'}
                             </span>
                           </button>
@@ -1844,12 +1843,12 @@ export default function RegisterCustomer() {
                             type="button"
                             disabled={isExtractingBio}
                             onClick={() => fileInputRef.current?.click()}
-                            className="min-h-[44px] py-2.5 px-3 rounded-xl bg-[#26272e] hover:bg-[#30323b] border border-white/10 text-zinc-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                            className="min-h-[46px] py-2.5 px-3 rounded-xl bg-[#14151a] hover:bg-[#23252f] border border-white/10 text-zinc-200 text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
                           >
                             {isExtractingBio ? (
-                              <Loader2 className="w-4 h-4 animate-spin" />
+                              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                             ) : (
-                              <Upload className="w-4 h-4" />
+                              <Upload className="w-4 h-4 shrink-0" />
                             )}
                             <span>{isExtractingBio ? 'Inahakiki...' : 'Pakia Picha'}</span>
                           </button>
@@ -1965,7 +1964,7 @@ export default function RegisterCustomer() {
               )}
             </AnimatePresence>
 
-            <div className="space-y-1.5 pt-1">
+            <div className="space-y-1.5">
               <label className="text-xs font-semibold text-zinc-300 block">
                 PIN ya Siri ya PapoPay (Tarakimu 4) <span className="text-rose-400">*</span>
               </label>
@@ -1974,17 +1973,16 @@ export default function RegisterCustomer() {
                 required
                 inputMode="numeric"
                 maxLength={4}
-                placeholder="Weka PIN ya siri (mfano: 4829)"
+                placeholder="Mfano: 4829"
                 value={facePin}
                 onChange={(e) => setFacePin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                className="h-11 bg-[#14161c] border border-white/10 text-white placeholder:text-zinc-500 rounded-xl font-mono tracking-widest text-sm"
+                className="h-12 bg-[#14151a] border border-white/10 text-white placeholder:font-sans placeholder:text-zinc-500 rounded-xl font-mono tracking-widest text-sm"
               />
             </div>
-          </div>
         </div>
 
         {/* Password & Confirm Password */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div className="pt-3 border-t border-white/[0.08] grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-zinc-300 block">
               Nenosiri <span className="text-rose-400">*</span>
@@ -1995,7 +1993,7 @@ export default function RegisterCustomer() {
                 type={showPassword ? 'text' : 'password'}
                 required
                 placeholder="Weka nenosiri"
-                className="pl-10 pr-12 h-12 bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl"
+                className="pl-10 pr-12 h-12 bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-xl"
                 value={formData.password}
                 onChange={(e) => setFormData({ ...formData, password: e.target.value })}
               />
@@ -2020,7 +2018,7 @@ export default function RegisterCustomer() {
                 type={showConfirmPassword ? 'text' : 'password'}
                 required
                 placeholder="Rudia nenosiri"
-                className="pl-10 pr-12 h-12 bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl"
+                className="pl-10 pr-12 h-12 bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-xl"
                 value={formData.confirmPassword}
                 onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
               />
@@ -2036,22 +2034,24 @@ export default function RegisterCustomer() {
           </div>
         </div>
 
-        <Button
-          type="submit"
-          disabled={loading}
-          className="w-full h-13 bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white rounded-2xl text-sm font-bold mt-2 shadow-lg shadow-orange-600/25 active:scale-[0.99] transition-all cursor-pointer"
-        >
-          {loading ? (
-            <span className="flex items-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Inakagua &amp; Inatengeneza Akaunti...</span>
-            </span>
-          ) : capturedPhoto && capturedMode ? (
-            `Fungua Akaunti & Hifadhi ${capturedMode === 'palm' ? 'Kiganja' : 'Uso'}`
-          ) : (
-            'Fungua Akaunti & Endelea Kwenye Pochi'
-          )}
-        </Button>
+        <div className="pt-3">
+          <Button
+            type="submit"
+            disabled={loading}
+            className="w-full h-13 bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white rounded-xl text-xs sm:text-sm font-bold shadow-lg shadow-orange-600/25 active:scale-[0.99] transition-all cursor-pointer whitespace-nowrap"
+          >
+            {loading ? (
+              <span className="flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>Inakagua &amp; Inatengeneza Akaunti...</span>
+              </span>
+            ) : capturedPhoto && capturedMode ? (
+              `Fungua Akaunti & Hifadhi ${capturedMode === 'palm' ? 'Kiganja' : 'Uso'}`
+            ) : (
+              'Fungua Akaunti & Endelea'
+            )}
+          </Button>
+        </div>
 
         <p className="text-center text-xs text-zinc-400 pt-3 border-t border-white/[0.08]">
           Tayari una akaunti?{' '}
