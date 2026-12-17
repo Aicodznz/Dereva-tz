@@ -1731,7 +1731,90 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
-  // Pre-registration Uniqueness Check (1 Phone = 1 Account, Unique NIDA; Duplicate Full Names ARE allowed)
+  const maskBiometricOwnerHint = (name?: string, phone?: string): string => {
+    const cleanName = String(name || "").trim();
+    const maskedName = cleanName
+      ? `${cleanName.slice(0, 1)}${"*".repeat(Math.min(4, Math.max(2, cleanName.length - 1)))}`
+      : "Mteja";
+    const digits = String(phone || "").replace(/\D/g, "");
+    const maskedPhone =
+      digits.length >= 6 ? `${digits.slice(0, 4)}***${digits.slice(-2)}` : digits ? `***${digits.slice(-2)}` : "";
+    return maskedPhone ? `${maskedName} (${maskedPhone})` : maskedName;
+  };
+
+  // Pre-registration Duplicate Face / Palm Check (Rate-limited, never exposes full PII)
+  app.post("/api/auth/check-biometric-duplicate", async (req, res) => {
+    try {
+      const body = req.body || {};
+      const mode: "face" | "palm" = body.mode === "palm" ? "palm" : "face";
+      const clientIp =
+        String(req.headers["x-forwarded-for"] || req.ip || "signup")
+          .split(",")[0]
+          .trim() || "signup";
+
+      if (mode === "palm") {
+        const result = await verifyPalmProbeServer(dbAdmin, {
+          descriptor: body.descriptor,
+          handedness:
+            body.handedness === "Left" || body.handedness === "Right" || body.handedness === "Any"
+              ? body.handedness
+              : undefined,
+          terminalId: `signup_dup_palm_${clientIp}`,
+          purpose: "signup_duplicate_check",
+          maxDistance: 0.68,
+        });
+        if (result.statusCode === 429) {
+          return res.status(429).json({ ok: false, biometricExists: false, error: result.reason });
+        }
+        if (result.statusCode === 400) {
+          return res.status(400).json({ ok: false, biometricExists: false, error: result.reason });
+        }
+        const matched = Boolean(result.matched && result.customer);
+        return res.json({
+          ok: true,
+          mode: "palm",
+          biometricExists: matched,
+          confidencePct: matched ? result.confidencePct : 0,
+          maskedHint: matched ? maskBiometricOwnerHint(result.customer?.name, result.customer?.phone) : "",
+          message: matched
+            ? "Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) au tumia akaunti yako iliyopo."
+            : "",
+        });
+      }
+
+      const result = await verifyFaceProbeServer(dbAdmin, {
+        descriptor: body.descriptor,
+        terminalId: `signup_dup_face_${clientIp}`,
+        purpose: "signup_duplicate_check",
+        maxDistance: 0.49,
+      });
+      if (result.statusCode === 429) {
+        return res.status(429).json({ ok: false, biometricExists: false, error: result.reason });
+      }
+      if (result.statusCode === 400) {
+        return res.status(400).json({ ok: false, biometricExists: false, error: result.reason });
+      }
+      const matched = Boolean(result.matched && result.customer);
+      return res.json({
+        ok: true,
+        mode: "face",
+        biometricExists: matched,
+        confidencePct: matched ? result.confidencePct : 0,
+        maskedHint: matched ? maskBiometricOwnerHint(result.customer?.name, result.customer?.phone) : "",
+        message: matched
+          ? "Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) badala ya kufungua akaunti mpya."
+          : "",
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        biometricExists: false,
+        error: err?.message || "Imeshindwa kukagua bayometriki.",
+      });
+    }
+  });
+
+  // Pre-registration Uniqueness Check (1 Phone = 1 Account, Unique NIDA, Unique Face/Palm; Duplicate Full Names ARE allowed)
   app.post("/api/auth/check-registration", async (req, res) => {
     try {
       const body = req.body || {};
@@ -1739,10 +1822,18 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const rawNida = String(body.nidaNumber || "").trim();
       const digits = rawPhone.replace(/\D/g, "");
       const cleanNida = normalizeNidaDigits(rawNida);
+      const clientIp =
+        String(req.headers["x-forwarded-for"] || req.ip || "signup")
+          .split(",")[0]
+          .trim() || "signup";
 
       let phoneExists = false;
       let hasBiometric = false;
       let nidaExists = false;
+      let biometricExists = false;
+      let biometricMode: "face" | "palm" | null = null;
+      let biometricMessage = "";
+      let maskedHint = "";
 
       if (dbAdmin && digits.length >= 9) {
         const last9 = digits.slice(-9);
@@ -1769,15 +1860,54 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         }
       }
 
+      if (Array.isArray(body.faceDescriptor) && body.faceDescriptor.length === 128) {
+        const faceRes = await verifyFaceProbeServer(dbAdmin, {
+          descriptor: body.faceDescriptor,
+          terminalId: `signup_reg_face_${clientIp}`,
+          purpose: "signup_duplicate_check",
+          maxDistance: 0.49,
+        }).catch(() => null);
+        if (faceRes?.matched && faceRes.customer) {
+          biometricExists = true;
+          biometricMode = "face";
+          maskedHint = maskBiometricOwnerHint(faceRes.customer.name, faceRes.customer.phone);
+          biometricMessage =
+            "Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) kwenye akaunti yako.";
+        }
+      } else if (Array.isArray(body.palmDescriptor) && body.palmDescriptor.length === 96) {
+        const palmRes = await verifyPalmProbeServer(dbAdmin, {
+          descriptor: body.palmDescriptor,
+          handedness:
+            body.palmHandedness === "Left" || body.palmHandedness === "Right" || body.palmHandedness === "Any"
+              ? body.palmHandedness
+              : undefined,
+          terminalId: `signup_reg_palm_${clientIp}`,
+          purpose: "signup_duplicate_check",
+          maxDistance: 0.68,
+        }).catch(() => null);
+        if (palmRes?.matched && palmRes.customer) {
+          biometricExists = true;
+          biometricMode = "palm";
+          maskedHint = maskBiometricOwnerHint(palmRes.customer.name, palmRes.customer.phone);
+          biometricMessage =
+            "Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) kwenye akaunti yako.";
+        }
+      }
+
       return res.json({
         ok: true,
         phoneExists,
         nidaExists,
         hasBiometric,
+        biometricExists,
+        biometricMode,
+        maskedHint,
         message: phoneExists
           ? "Namba hii tayari imesajiliwa kwenye PapoPay, tafadhali ingia (Login) au weka namba nyingine."
           : nidaExists
           ? "Namba hii ya NIDA tayari imesajiliwa kwenye akaunti nyingine ya PapoPay."
+          : biometricExists
+          ? biometricMessage
           : "",
       });
     } catch (err: any) {

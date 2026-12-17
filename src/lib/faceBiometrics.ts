@@ -379,24 +379,24 @@ export function evaluateFaceRoiQuality(
   const interOcularPx = pose.interOcularPx || Math.round(box.width * 0.42);
   const relWidth = box.width / Math.max(1, canvas.width);
   const distanceCm = Math.max(22, Math.min(95, Math.round(14.5 / Math.max(0.14, relWidth))));
-  const maxYaw = options?.allowAngledPose ? 38 : 26;
+  const maxYaw = options?.allowAngledPose ? 42 : 26;
 
   let hint = 'Uso uko tayari';
   let ok = true;
 
-  if (brightness < 18) {
+  if (brightness < 12) {
     ok = false;
     hint = 'Mwanga ni mdogo sana';
-  } else if (brightness > 94) {
+  } else if (brightness > 95) {
     ok = false;
     hint = 'Mwanga mkali mno (punguza mwanga nyuma)';
-  } else if (relWidth < 0.14 || box.width < 44 || (pose.interOcularPx > 0 && pose.interOcularPx < 22)) {
+  } else if (relWidth < 0.14 || box.width < 44 || (pose.interOcularPx > 0 && pose.interOcularPx < 20)) {
     ok = false;
     hint = 'Sogea karibu na kamera';
-  } else if (relWidth > 0.80) {
+  } else if (relWidth > 0.82) {
     ok = false;
     hint = 'Rudi nyuma kidogo';
-  } else if (sharpness < 18) {
+  } else if (sharpness < 11) {
     ok = false;
     hint = 'Picha ina ukungu — tulia sekunde 1';
   } else if (Math.abs(pose.yawDeg) > maxYaw) {
@@ -828,7 +828,7 @@ export async function detectLiveFaceFrame(
 
   try {
     let det = await faceapi
-      .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 256, scoreThreshold: 0.28 }))
+      .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 256, scoreThreshold: 0.24 }))
       .withFaceLandmarks()
       .withFaceExpressions();
 
@@ -836,7 +836,7 @@ export async function detectLiveFaceFrame(
       lowLightEnhanced = true;
       detectCanvas = enhanceLowLightCanvas(workCanvas);
       det = await faceapi
-        .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.24 }))
+        .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.20 }))
         .withFaceLandmarks()
         .withFaceExpressions();
     }

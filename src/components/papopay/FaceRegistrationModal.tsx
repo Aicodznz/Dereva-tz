@@ -79,7 +79,7 @@ interface FaceRegistrationModalProps {
 type Step = 'info_form' | 'camera_capture' | 'analyzing_mesh' | 'completed';
 
 interface CaptureStageDef {
-  id: 'frontal' | 'smile' | 'angle_blink';
+  id: 'frontal' | 'blink' | 'smile' | 'turn_right' | 'turn_left';
   title: string;
   instruction: string;
 }
@@ -91,14 +91,24 @@ const CAPTURE_STAGES: CaptureStageDef[] = [
     instruction: 'Weka uso wako katikati kwenye mwanga mzuri'
   },
   {
-    id: 'smile',
-    title: '2. Tabasamu Kidogo',
-    instruction: 'Tabasamu kuonesha uhai (Smile Liveness)'
+    id: 'blink',
+    title: '2. Pepesa Macho',
+    instruction: 'Pepesa macho yako mara moja au mbili'
   },
   {
-    id: 'angle_blink',
-    title: '3. Pepesa au Geuza Kidogo',
-    instruction: 'Pepesa macho au geuza uso kidogo kwa uimara wa 1:N'
+    id: 'smile',
+    title: '3. Tabasamu / Cheka Kidogo',
+    instruction: 'Tabasamu au cheka kidogo kuonesha uhai'
+  },
+  {
+    id: 'turn_right',
+    title: '4. Geuza Kichwa Kulia →',
+    instruction: 'Geuza kichwa chako upande wa kulia kidogo'
+  },
+  {
+    id: 'turn_left',
+    title: '5. Geuza Kichwa Kushoto ←',
+    instruction: 'Geuza kichwa chako upande wa kushoto kidogo'
   }
 ];
 
@@ -343,6 +353,31 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         return;
       }
 
+      // Server-side authoritative duplicate check (covers encrypted records not in local cache)
+      try {
+        const srvDupRes = await fetch('/api/auth/check-biometric-duplicate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'face', descriptor: centroid }),
+        });
+        const srvDupJson = await srvDupRes.json().catch(() => null);
+        if (srvDupJson?.biometricExists) {
+          const ownNorm = normalizeTzPhone(phone);
+          const hintNorm = String(srvDupJson.maskedHint || '');
+          const likelySamePhone = ownNorm.length >= 6 && hintNorm.includes(ownNorm.slice(0, 4)) && hintNorm.includes(ownNorm.slice(-2));
+          if (!likelySamePhone) {
+            setStep('camera_capture');
+            setStageIndex(0);
+            setCapturedTemplates([]);
+            const msg = String(srvDupJson.message || 'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay.');
+            setCaptureError(msg);
+            toast.error(msg, { duration: 6000 });
+            speak('Uso huu tayari umesajiliwa kwenye akaunti nyingine.');
+            return;
+          }
+        }
+      } catch {}
+
       setAnalysisProgress(85);
       const avgQuality = Math.round(templates.reduce((s, t) => s + t.qualityScore, 0) / templates.length);
       const cleanNida = nidaNumber.replace(/\D/g, '');
@@ -425,7 +460,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       const extraction = await extractFaceBiometrics(videoRef.current, {
         mirrored: cameraFacing === 'user',
         requireSingleFace: true,
-        allowAngledPose: stage.id === 'angle_blink',
+        allowAngledPose: stage.id === 'turn_right' || stage.id === 'turn_left',
         enforceQuality: !manualTrigger
       });
 
@@ -446,11 +481,11 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         return;
       }
 
-      // Consistency guard: verify stages 2 & 3 belong to the SAME person as stage 1
+      // Consistency guard: verify stages 2..5 belong to the SAME person as stage 1
       if (capturedTemplates.length > 0) {
         const dist = euclideanDistance(capturedTemplates[0].descriptor, extraction.descriptor);
-        if (dist > 0.48) {
-          setCaptureError('Mtu mwingine ameonekana mbele ya kamera. Tafadhali kamilisha hatua zote 3 na uso ule ule.');
+        if (dist > 0.56) {
+          setCaptureError('Mtu mwingine ameonekana mbele ya kamera. Tafadhali kamilisha hatua zote na uso ule ule.');
           toast.error('Uso haufanani na hatua ya 1! Anza upya.');
           setIsStageBusy(false);
           return;
@@ -499,7 +534,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
     setLiveBlinks(info.blinkCount);
     setLiveYaw(info.headYaw);
 
-    if (step !== 'camera_capture' || !autoCaptureEnabled || isStageBusy || !info.detected || !info.qualityOk || info.spoofSuspected) {
+    if (step !== 'camera_capture' || !autoCaptureEnabled || isStageBusy || !info.detected || info.spoofSuspected) {
       steadyFramesRef.current = 0;
       return;
     }
@@ -508,20 +543,27 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
     if (!stage) return;
 
     let stageConditionMet = false;
+    let requiredSteady = 2;
     if (stage.id === 'frontal') {
-      stageConditionMet = Math.abs(info.headYaw) <= 14 && info.usingRealLandmarks;
-    } else if (stage.id === 'smile') {
-      stageConditionMet = info.isSmiling || info.smileScore >= 0.40;
-    } else if (stage.id === 'angle_blink') {
+      stageConditionMet = info.qualityOk && Math.abs(info.headYaw) <= 13 && info.usingRealLandmarks;
+    } else if (stage.id === 'blink') {
       stageConditionMet =
-        info.blinkCount > stageBlinkBaseRef.current ||
-        info.isBlinking ||
-        Math.abs(info.headYaw) >= 7;
+        info.usingRealLandmarks &&
+        (info.blinkCount > stageBlinkBaseRef.current || info.isBlinking || info.ear < 0.228);
+      requiredSteady = 1;
+    } else if (stage.id === 'smile') {
+      stageConditionMet = info.usingRealLandmarks && (info.isSmiling || info.smileScore >= 0.38);
+    } else if (stage.id === 'turn_right') {
+      stageConditionMet =
+        info.usingRealLandmarks && (cameraFacing === 'user' ? info.headYaw >= 9 : info.headYaw <= -9);
+    } else if (stage.id === 'turn_left') {
+      stageConditionMet =
+        info.usingRealLandmarks && (cameraFacing === 'user' ? info.headYaw <= -9 : info.headYaw >= 9);
     }
 
     if (stageConditionMet) {
       steadyFramesRef.current += 1;
-      if (steadyFramesRef.current >= 3) {
+      if (steadyFramesRef.current >= requiredSteady) {
         steadyFramesRef.current = 0;
         captureCurrentStage(false);
       }
@@ -860,7 +902,17 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                     videoRef={videoRef}
                     onFaceTracked={handleFaceTracked}
                     mirrored={cameraFacing === 'user'}
-                    phase={activeStage.id === 'smile' ? 'smile_confirm' : activeStage.id === 'angle_blink' ? 'blink_detect' : 'align_center'}
+                    phase={
+                      activeStage.id === 'smile'
+                        ? 'smile_confirm'
+                        : activeStage.id === 'blink'
+                        ? 'blink_detect'
+                        : activeStage.id === 'turn_right'
+                        ? 'turn_right'
+                        : activeStage.id === 'turn_left'
+                        ? 'turn_left'
+                        : 'align_center'
+                    }
                     isUnregistered={false}
                     hudMode="mesh"
                     faceConfidence={liveConfidence}
@@ -951,7 +1003,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   <div className="flex items-center justify-center gap-1.5 text-sm font-black text-white">
                     {activeStage.id === 'smile' ? (
                       <Smile className="w-4 h-4 text-emerald-400" />
-                    ) : activeStage.id === 'angle_blink' ? (
+                    ) : activeStage.id === 'blink' ? (
                       <Eye className="w-4 h-4 text-cyan-400" />
                     ) : (
                       <ScanFace className="w-4 h-4 text-cyan-400" />

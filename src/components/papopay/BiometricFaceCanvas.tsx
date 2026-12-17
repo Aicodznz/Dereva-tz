@@ -41,6 +41,8 @@ interface BiometricFaceCanvasProps {
     | 'align_center'
     | 'blink_detect'
     | 'smile_confirm'
+    | 'turn_right'
+    | 'turn_left'
     | 'verifying'
     | 'success'
     | 'spoof_rejected'
@@ -177,8 +179,8 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
 
   // Smoothed 68 landmark coordinates (in canvas pixel space)
   const smoothLandmarksRef = useRef<Array<{ x: number; y: number }>>([]);
-  // Blink hysteresis state
-  const blinkStateRef = useRef({ wasClosed: false, totalBlinks: 0, lastBlinkMs: 0 });
+  // Blink hysteresis state with adaptive open-eye EAR baseline
+  const blinkStateRef = useRef({ wasClosed: false, totalBlinks: 0, lastBlinkMs: 0, baselineEar: 0.29 });
   // Rolling 3D nasal protrusion ratio samples to measure genuine live micro-parallax
   const noseDepthHistoryRef = useRef<number[]>([]);
 
@@ -278,10 +280,15 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
             lastNeuralSuccessTime = Date.now();
 
             const bs = blinkStateRef.current;
-            if (result.ear < 0.215) {
+            if (!bs.wasClosed && result.ear >= 0.24 && result.ear <= 0.42) {
+              bs.baselineEar = bs.baselineEar * 0.85 + result.ear * 0.15;
+            }
+            const blinkCloseThreshold = Math.max(0.215, Math.min(0.245, bs.baselineEar * 0.80));
+            const blinkOpenThreshold = blinkCloseThreshold + 0.018;
+            if (result.ear < blinkCloseThreshold) {
               bs.wasClosed = true;
-            } else if (bs.wasClosed && result.ear >= 0.235) {
-              if (lastNeuralSuccessTime - bs.lastBlinkMs > 320) {
+            } else if (bs.wasClosed && result.ear >= blinkOpenThreshold) {
+              if (lastNeuralSuccessTime - bs.lastBlinkMs > 280) {
                 bs.totalBlinks += 1;
                 bs.lastBlinkMs = lastNeuralSuccessTime;
               }
