@@ -29,6 +29,7 @@ import {
   Smile,
   ArrowRight,
   ArrowLeft,
+  Sun,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
@@ -69,7 +70,7 @@ const SIGNUP_FACE_STAGES: Array<{
   },
   {
     id: 'smile',
-    short: 'Tabasamu',
+    short: 'Cheka',
     title: '3/5: Tabasamu / Cheka Kidogo',
     instruction: 'Tabasamu au cheka kidogo kuonesha uhai',
   },
@@ -129,6 +130,8 @@ export default function RegisterCustomer() {
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [isOpeningCamera, setIsOpeningCamera] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [screenLightOn, setScreenLightOn] = useState(false);
+  const [faceRegistryStatus, setFaceRegistryStatus] = useState<'idle' | 'checking' | 'new' | 'registered'>('idle');
 
   // Live Biometric Detection & 5-Stage Liveness State
   const [faceStageIdx, setFaceStageIdx] = useState(0);
@@ -181,6 +184,7 @@ export default function RegisterCustomer() {
     isCheckingStageRef.current = false;
     setDuplicateBioMsg(null);
     setDuplicateBioHint(null);
+    setFaceRegistryStatus('idle');
     setFaceTrackInfo(null);
     setPalmTrackInfo(null);
   };
@@ -191,6 +195,7 @@ export default function RegisterCustomer() {
     handedness?: 'Left' | 'Right' | 'Any'
   ): Promise<{ exists: boolean; message?: string; maskedHint?: string }> => {
     setIsCheckingDuplicateBio(true);
+    setFaceRegistryStatus('checking');
     try {
       const res = await fetch('/api/auth/check-biometric-duplicate', {
         method: 'POST',
@@ -204,12 +209,19 @@ export default function RegisterCustomer() {
           (mode === 'palm'
             ? 'Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login).'
             : 'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login).');
+        setFaceRegistryStatus('registered');
         setDuplicateBioMsg(msg);
         setDuplicateBioHint(json.maskedHint ? String(json.maskedHint) : null);
         return { exists: true, message: msg, maskedHint: json.maskedHint };
       }
+      if (res.ok) {
+        setFaceRegistryStatus('new');
+      } else {
+        setFaceRegistryStatus('idle');
+      }
       return { exists: false };
     } catch {
+      setFaceRegistryStatus('idle');
       return { exists: false };
     } finally {
       setIsCheckingDuplicateBio(false);
@@ -1177,9 +1189,11 @@ export default function RegisterCustomer() {
                         <div className="space-y-2.5">
                           {/* Live Viewfinder with Real 68-Landmark Face Mesh / Palm Overlay */}
                           <div
-                            className={`relative w-full aspect-[4/3] min-h-[250px] max-h-[310px] rounded-2xl overflow-hidden bg-zinc-950 border-2 transition-colors ${
+                            className={`relative w-full aspect-[4/3] min-h-[250px] max-h-[310px] rounded-2xl overflow-hidden bg-zinc-950 border-2 transition-all ${
                               duplicateBioMsg
                                 ? 'border-rose-500'
+                                : screenLightOn && cameraFacing === 'user'
+                                ? 'border-white ring-[10px] ring-white/95 shadow-[0_0_75px_24px_rgba(255,255,255,0.85)]'
                                 : bioMethod === 'palm'
                                 ? palmTrackInfo?.detected && palmTrackInfo?.isPalmFacing
                                   ? 'border-emerald-400/80'
@@ -1254,13 +1268,15 @@ export default function RegisterCustomer() {
                                 <span>{cameraFacing === 'user' ? 'Mbele' : 'Nyuma'}</span>
                               </button>
 
-                              {/* Live Detection Status Pill */}
+                              {/* Live Detection & Registration Status Pill */}
                               <div
                                 className={`min-w-0 flex-1 text-center px-2 py-1 rounded-full text-[9px] sm:text-[10px] font-mono font-bold border truncate ${
-                                  duplicateBioMsg
+                                  duplicateBioMsg || faceRegistryStatus === 'registered'
                                     ? 'bg-rose-950/90 text-rose-200 border-rose-400/50'
-                                    : isCheckingDuplicateBio
+                                    : isCheckingDuplicateBio || faceRegistryStatus === 'checking'
                                     ? 'bg-cyan-950/90 text-cyan-200 border-cyan-400/40'
+                                    : faceRegistryStatus === 'new'
+                                    ? 'bg-emerald-950/90 text-emerald-300 border-emerald-400/50'
                                     : bioMethod === 'palm'
                                     ? palmTrackInfo?.detected && palmTrackInfo?.isPalmFacing
                                       ? 'bg-emerald-950/90 text-emerald-300 border-emerald-400/40'
@@ -1272,10 +1288,12 @@ export default function RegisterCustomer() {
                                     : 'bg-black/80 text-amber-300 border-white/15'
                                 }`}
                               >
-                                {duplicateBioMsg
+                                {duplicateBioMsg || faceRegistryStatus === 'registered'
                                   ? 'IMESAJILIWA TAYARI!'
-                                  : isCheckingDuplicateBio
+                                  : isCheckingDuplicateBio || faceRegistryStatus === 'checking'
                                   ? 'INAKAGUA USAJILI...'
+                                  : faceRegistryStatus === 'new'
+                                  ? 'HAUJASAJILIWA (USO MPYA ✓)'
                                   : bioMethod === 'palm'
                                   ? palmTrackInfo?.detected
                                     ? palmTrackInfo.isPalmFacing
@@ -1290,6 +1308,19 @@ export default function RegisterCustomer() {
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0">
+                                {cameraFacing === 'user' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setScreenLightOn((v) => !v)}
+                                    aria-label="Mwanga wa skrini"
+                                    title="Washa mwanga wa skrini kumulika uso"
+                                    className={`w-8 h-8 rounded-full flex items-center justify-center border border-white/15 cursor-pointer ${
+                                      screenLightOn ? 'bg-white text-zinc-950' : 'bg-black/75 text-amber-300'
+                                    }`}
+                                  >
+                                    <Sun className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setSoundEnabled((v) => !v)}
@@ -1316,7 +1347,10 @@ export default function RegisterCustomer() {
                                 )}
                                 <button
                                   type="button"
-                                  onClick={stopCamera}
+                                  onClick={() => {
+                                    setScreenLightOn(false);
+                                    stopCamera();
+                                  }}
                                   aria-label="Funga kamera"
                                   className="w-8 h-8 rounded-full bg-black/75 hover:bg-black text-white flex items-center justify-center border border-white/15 cursor-pointer"
                                 >
@@ -1324,12 +1358,59 @@ export default function RegisterCustomer() {
                                 </button>
                               </div>
                             </div>
+
+                            {/* Low-light quick fill-light helper pill when no face detected yet on front camera */}
+                            {isVideoReady &&
+                              cameraFacing === 'user' &&
+                              !screenLightOn &&
+                              !faceTrackInfo?.detected && (
+                                <button
+                                  type="button"
+                                  onClick={() => setScreenLightOn(true)}
+                                  className="absolute bottom-7 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full bg-white/95 hover:bg-white text-zinc-950 text-[10px] font-extrabold flex items-center gap-1.5 shadow-lg cursor-pointer whitespace-nowrap"
+                                >
+                                  <Sun className="w-3.5 h-3.5 text-amber-500" />
+                                  <span>Giza? Washa Mwanga wa Skrini</span>
+                                </button>
+                              )}
                           </div>
 
-                          {/* Guided 5-Stage Liveness Prompt Card (Face Mode) */}
+                          {/* Guided 5-Stage Liveness & Registration Status Card (Face Mode) */}
                           {bioMethod === 'face' && !duplicateBioMsg && (
                             <div className="p-3 rounded-xl bg-cyan-950/35 border border-cyan-500/30 space-y-2.5">
-                              {/* Progress Stepper */}
+                              {/* Real-time Face Recognition + DB Registration Status Row */}
+                              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                                <div className="px-2 py-1.5 rounded-lg bg-black/35 border border-white/10 flex items-center justify-between gap-1 min-w-0">
+                                  <span className="text-zinc-400 shrink-0">Uso:</span>
+                                  <span
+                                    className={`font-bold truncate ${
+                                      faceTrackInfo?.detected ? 'text-emerald-300' : 'text-amber-300'
+                                    }`}
+                                  >
+                                    {faceTrackInfo?.detected ? 'Umepatikana ✓' : 'Inatafuta...'}
+                                  </span>
+                                </div>
+                                <div className="px-2 py-1.5 rounded-lg bg-black/35 border border-white/10 flex items-center justify-between gap-1 min-w-0">
+                                  <span className="text-zinc-400 shrink-0">Usajili:</span>
+                                  <span
+                                    className={`font-bold truncate ${
+                                      faceRegistryStatus === 'new'
+                                        ? 'text-emerald-300'
+                                        : faceRegistryStatus === 'checking'
+                                        ? 'text-cyan-300'
+                                        : 'text-zinc-300'
+                                    }`}
+                                  >
+                                    {faceRegistryStatus === 'new'
+                                      ? 'Haujasajiliwa ✓'
+                                      : faceRegistryStatus === 'checking'
+                                      ? 'Inakagua...'
+                                      : 'Unasubiri uso'}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Progress Stepper (Crisp short labels that never clip or overlap) */}
                               <div className="grid grid-cols-5 gap-1">
                                 {SIGNUP_FACE_STAGES.map((st, idx) => {
                                   const done = idx < faceStageIdx;
@@ -1337,7 +1418,7 @@ export default function RegisterCustomer() {
                                   return (
                                     <div
                                       key={st.id}
-                                      className={`px-1 py-1 rounded-lg text-center text-[10px] font-bold border transition-all ${
+                                      className={`px-1 py-1 rounded-lg text-center text-[9px] sm:text-[10px] font-bold border transition-all truncate overflow-hidden ${
                                         done
                                           ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
                                           : active

@@ -384,19 +384,19 @@ export function evaluateFaceRoiQuality(
   let hint = 'Uso uko tayari';
   let ok = true;
 
-  if (brightness < 12) {
+  if (brightness < 10) {
     ok = false;
-    hint = 'Mwanga ni mdogo sana';
-  } else if (brightness > 95) {
+    hint = 'Mwanga ni mdogo sana — washa mwanga';
+  } else if (brightness > 96) {
     ok = false;
     hint = 'Mwanga mkali mno (punguza mwanga nyuma)';
-  } else if (relWidth < 0.14 || box.width < 44 || (pose.interOcularPx > 0 && pose.interOcularPx < 20)) {
+  } else if (relWidth < 0.13 || box.width < 40 || (pose.interOcularPx > 0 && pose.interOcularPx < 18)) {
     ok = false;
     hint = 'Sogea karibu na kamera';
-  } else if (relWidth > 0.82) {
+  } else if (relWidth > 0.84) {
     ok = false;
     hint = 'Rudi nyuma kidogo';
-  } else if (sharpness < 11) {
+  } else if (sharpness < 8) {
     ok = false;
     hint = 'Picha ina ukungu — tulia sekunde 1';
   } else if (Math.abs(pose.yawDeg) > maxYaw) {
@@ -634,11 +634,57 @@ export function enhanceLowLightCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanv
   try {
     const img = sCtx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
     const d = img.data;
+
+    // Sample center 70% ROI luminance histogram to stretch dark rooms without blowing out background windows
+    const w = sourceCanvas.width;
+    const h = sourceCanvas.height;
+    const xStart = Math.floor(w * 0.15);
+    const xEnd = Math.ceil(w * 0.85);
+    const yStart = Math.floor(h * 0.12);
+    const yEnd = Math.ceil(h * 0.88);
+    const hist = new Uint32Array(256);
+    let totalSamples = 0;
+
+    for (let y = yStart; y < yEnd; y += 2) {
+      for (let x = xStart; x < xEnd; x += 2) {
+        const idx = (y * w + x) * 4;
+        const lum = Math.min(255, Math.max(0, Math.round(0.299 * d[idx] + 0.587 * d[idx + 1] + 0.114 * d[idx + 2])));
+        hist[lum]++;
+        totalSamples++;
+      }
+    }
+
+    let pLow = 0;
+    let pHigh = 255;
+    if (totalSamples > 20) {
+      const lowTarget = Math.floor(totalSamples * 0.04);
+      const highTarget = Math.floor(totalSamples * 0.94);
+      let acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= lowTarget) {
+          pLow = v;
+          break;
+        }
+      }
+      acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= highTarget) {
+          pHigh = v;
+          break;
+        }
+      }
+    }
+
+    const span = Math.max(36, pHigh - pLow);
+    const gamma = pHigh < 95 ? 0.46 : 0.60;
     const lut = new Uint8ClampedArray(256);
     for (let v = 0; v < 256; v++) {
-      const normalized = Math.min(1, (v * 1.15) / 255);
-      lut[v] = Math.round(Math.pow(normalized, 0.62) * 255);
+      const stretched = Math.max(0, Math.min(1, (v - pLow) / span));
+      lut[v] = Math.min(255, Math.round(Math.pow(stretched, gamma) * 242 + 8));
     }
+
     for (let i = 0; i < d.length; i += 4) {
       d[i] = lut[d[i]];
       d[i + 1] = lut[d[i + 1]];
@@ -823,20 +869,22 @@ export async function detectLiveFaceFrame(
   if (!workCanvas) return null;
 
   const rawBrightness = computeCanvasBrightness(workCanvas);
-  let lowLightEnhanced = rawBrightness < 48;
+  let lowLightEnhanced = rawBrightness < 58;
   let detectCanvas = lowLightEnhanced ? enhanceLowLightCanvas(workCanvas) : workCanvas;
 
   try {
     let det = await faceapi
-      .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 256, scoreThreshold: 0.24 }))
+      .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 256, scoreThreshold: 0.22 }))
       .withFaceLandmarks()
       .withFaceExpressions();
 
-    if (!det && !lowLightEnhanced) {
-      lowLightEnhanced = true;
-      detectCanvas = enhanceLowLightCanvas(workCanvas);
+    if (!det) {
+      if (!lowLightEnhanced) {
+        lowLightEnhanced = true;
+        detectCanvas = enhanceLowLightCanvas(workCanvas);
+      }
       det = await faceapi
-        .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.20 }))
+        .detectSingleFace(detectCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.17 }))
         .withFaceLandmarks()
         .withFaceExpressions();
     }
@@ -979,11 +1027,11 @@ export async function extractFaceBiometrics(
 
   try {
     const rawBrightness = computeCanvasBrightness(workCanvas);
-    let lowLightEnhanced = rawBrightness < 36;
+    let lowLightEnhanced = rawBrightness < 56;
     let activeCanvas = lowLightEnhanced ? enhanceLowLightCanvas(workCanvas) : workCanvas;
 
     let detections = await faceapi
-      .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: options?.isReferencePortrait ? 0.30 : 0.45 }))
+      .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: options?.isReferencePortrait ? 0.28 : 0.34 }))
       .withFaceLandmarks()
       .withFaceExpressions()
       .withFaceDescriptors();
@@ -994,7 +1042,7 @@ export async function extractFaceBiometrics(
         activeCanvas = enhanceLowLightCanvas(workCanvas);
       }
       detections = await faceapi
-        .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: options?.isReferencePortrait ? 0.28 : 0.36 }))
+        .detectAllFaces(activeCanvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: options?.isReferencePortrait ? 0.24 : 0.24 }))
         .withFaceLandmarks()
         .withFaceExpressions()
         .withFaceDescriptors();
