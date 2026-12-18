@@ -66,7 +66,7 @@ const AMENITIES_OPTIONS = [
 ];
 
 const darkInputClass =
-  'h-12 bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl';
+  'h-12 bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-xl';
 
 export default function RegisterVendor() {
   const { t } = useLanguage();
@@ -332,7 +332,7 @@ export default function RegisterVendor() {
       case 1:
         return (
           <motion.div initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <h3 className="text-xs font-bold uppercase text-orange-300 tracking-wider bg-orange-500/10 border border-orange-500/20 p-3 rounded-xl">
+            <h3 className="text-sm font-bold text-orange-300 pb-2 border-b border-white/[0.08]">
               Sehemu 1: Taarifa za Hoteli
             </h3>
             <div className="space-y-1.5">
@@ -370,10 +370,10 @@ export default function RegisterVendor() {
                 value={formData.hotelDescription}
                 onChange={(e) => setFormData({ ...formData, hotelDescription: e.target.value })}
                 placeholder="Elezea hoteli na huduma zinazopatikana..."
-                className="bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 rounded-2xl min-h-[100px] focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
+                className="bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 rounded-xl min-h-[100px] focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-zinc-300 block">Logo (URL)</label>
                 <Input
@@ -393,7 +393,7 @@ export default function RegisterVendor() {
                 />
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-zinc-300 block">Simu *</label>
                 <Input
@@ -402,7 +402,7 @@ export default function RegisterVendor() {
                   value={formData.phone}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                   placeholder="Namba ya simu"
-                  className={darkInputClass}
+                  className={`${darkInputClass} tabular-nums`}
                 />
               </div>
               <div className="space-y-1.5">
@@ -411,19 +411,19 @@ export default function RegisterVendor() {
                   value={formData.whatsAppNumber}
                   onChange={(e) => setFormData({ ...formData, whatsAppNumber: e.target.value })}
                   placeholder="Namba ya WhatsApp"
-                  className={darkInputClass}
+                  className={`${darkInputClass} tabular-nums`}
                 />
               </div>
             </div>
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-zinc-300 block">Mahali kwenye Ramani *</label>
               <div className="flex gap-2">
-                <div className="relative flex-1">
+                <div className="relative flex-1 min-w-0">
                   <MapPin className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
                   <Input
                     readOnly
                     value={`${formData.location.lat.toFixed(4)}, ${formData.location.lng.toFixed(4)}`}
-                    className={`pl-10 ${darkInputClass} w-full`}
+                    className={`pl-10 ${darkInputClass} w-full tabular-nums`}
                   />
                 </div>
                 <Button
@@ -446,9 +446,9 @@ export default function RegisterVendor() {
                       }
                     );
                   }}
-                  className="h-12 px-4 bg-[#ff5a00] hover:bg-[#ff6814] text-white rounded-2xl font-semibold text-xs shrink-0"
+                  className="h-12 px-3.5 bg-[#ff5a00] hover:bg-[#ff6814] text-white rounded-xl font-semibold text-xs whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <MapPin className="w-4 h-4 mr-1.5" /> Weka Alama
+                  <MapPin className="w-4 h-4 mr-1 shrink-0" /> Weka Alama
                 </Button>
               </div>
             </div>
@@ -457,12 +457,12 @@ export default function RegisterVendor() {
 
       case 2:
         return (
-          <motion.div initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="space-y-5">
-            <h3 className="text-xs font-bold uppercase text-orange-300 tracking-wider bg-orange-500/10 border border-orange-500/20 p-3 rounded-xl flex items-center gap-2">
-              <Star className="w-4 h-4" /> Sehemu 2: Huduma &amp; Vyumba
+          <motion.div initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
+            <h3 className="text-sm font-bold text-orange-300 pb-2 border-b border-white/[0.08] flex items-center gap-2">
+              <Star className="w-4 h-4 shrink-0" /> Sehemu 2: Huduma &amp; Vyumba
             </h3>
 
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               <label className="text-xs font-semibold text-zinc-300 block">Huduma Zinazopatikana</label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {AMENITIES_OPTIONS.map((amenity) => {
@@ -472,10 +472,10 @@ export default function RegisterVendor() {
                       key={amenity.id}
                       type="button"
                       onClick={() => toggleAmenity(amenity.id)}
-                      className={`flex items-center gap-2 p-2.5 rounded-xl text-xs font-semibold transition-all border cursor-pointer ${
+                      className={`min-h-[42px] flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-semibold transition-all border cursor-pointer ${
                         selected
                           ? 'bg-orange-500/20 text-orange-200 border-orange-500'
-                          : 'bg-[#16171d] text-zinc-400 border-white/10 hover:border-white/25'
+                          : 'bg-[#14151a] text-zinc-400 border-white/10 hover:border-white/25'
                       }`}
                     >
                       <amenity.icon className="w-3.5 h-3.5 shrink-0" />
@@ -495,7 +495,7 @@ export default function RegisterVendor() {
                   onChange={(e) =>
                     setFormData({ ...formData, numberOfRooms: parseInt(e.target.value) || 0 })
                   }
-                  className={darkInputClass}
+                  className={`${darkInputClass} tabular-nums`}
                 />
               </div>
               <div className="space-y-1.5">
@@ -508,9 +508,9 @@ export default function RegisterVendor() {
               </div>
             </div>
 
-            <div className="space-y-2.5 bg-[#18191e] border border-white/[0.08] p-4 rounded-2xl">
+            <div className="space-y-2.5 pt-3 border-t border-white/[0.08]">
               <label className="text-xs font-semibold text-zinc-300 block">Bei za Vyumba (TZS)</label>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-3 gap-2">
                 <div className="space-y-1">
                   <span className="text-[11px] font-medium text-zinc-400">Single</span>
                   <Input
@@ -525,7 +525,7 @@ export default function RegisterVendor() {
                         },
                       })
                     }
-                    className="h-10 border border-white/10 bg-[#121318] text-white rounded-xl"
+                    className="h-11 border border-white/10 bg-[#14151a] text-white rounded-xl tabular-nums"
                   />
                 </div>
                 <div className="space-y-1">
@@ -542,7 +542,7 @@ export default function RegisterVendor() {
                         },
                       })
                     }
-                    className="h-10 border border-white/10 bg-[#121318] text-white rounded-xl"
+                    className="h-11 border border-white/10 bg-[#14151a] text-white rounded-xl tabular-nums"
                   />
                 </div>
                 <div className="space-y-1">
@@ -559,7 +559,7 @@ export default function RegisterVendor() {
                         },
                       })
                     }
-                    className="h-10 border border-white/10 bg-[#121318] text-white rounded-xl"
+                    className="h-11 border border-white/10 bg-[#14151a] text-white rounded-xl tabular-nums"
                   />
                 </div>
               </div>
@@ -570,10 +570,10 @@ export default function RegisterVendor() {
       case 3:
         return (
           <motion.div initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <h3 className="text-xs font-bold uppercase text-orange-300 tracking-wider bg-orange-500/10 border border-orange-500/20 p-3 rounded-xl flex items-center gap-2">
-              <User className="w-4 h-4" /> Sehemu 3: Taarifa za Mmiliki
+            <h3 className="text-sm font-bold text-orange-300 pb-2 border-b border-white/[0.08] flex items-center gap-2">
+              <User className="w-4 h-4 shrink-0" /> Sehemu 3: Taarifa za Mmiliki
             </h3>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-zinc-300 block">Jina la Kwanza *</label>
                 <Input
@@ -602,7 +602,7 @@ export default function RegisterVendor() {
                   type="tel"
                   value={formData.ownerPhone}
                   onChange={(e) => setFormData({ ...formData, ownerPhone: e.target.value })}
-                  className={`pl-10 ${darkInputClass}`}
+                  className={`pl-10 ${darkInputClass} tabular-nums`}
                 />
               </div>
             </div>
@@ -614,7 +614,7 @@ export default function RegisterVendor() {
                   value={formData.ownerWhatsApp}
                   onChange={(e) => setFormData({ ...formData, ownerWhatsApp: e.target.value })}
                   placeholder="WhatsApp"
-                  className={`pl-10 ${darkInputClass}`}
+                  className={`pl-10 ${darkInputClass} tabular-nums`}
                 />
               </div>
             </div>
@@ -624,7 +624,7 @@ export default function RegisterVendor() {
                 value={formData.nationalId}
                 onChange={(e) => setFormData({ ...formData, nationalId: e.target.value })}
                 placeholder="Namba ya Kitambulisho"
-                className={darkInputClass}
+                className={`${darkInputClass} tabular-nums`}
               />
             </div>
           </motion.div>
@@ -633,8 +633,8 @@ export default function RegisterVendor() {
       case 4:
         return (
           <motion.div initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <h3 className="text-xs font-bold uppercase text-orange-300 tracking-wider bg-orange-500/10 border border-orange-500/20 p-3 rounded-xl flex items-center gap-2">
-              <FileText className="w-4 h-4" /> Sehemu 4: Nyaraka za Biashara
+            <h3 className="text-sm font-bold text-orange-300 pb-2 border-b border-white/[0.08] flex items-center gap-2">
+              <FileText className="w-4 h-4 shrink-0" /> Sehemu 4: Nyaraka za Biashara
             </h3>
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-zinc-300 block">Namba ya TIN *</label>
@@ -642,7 +642,7 @@ export default function RegisterVendor() {
                 required
                 value={formData.tinNumber}
                 onChange={(e) => setFormData({ ...formData, tinNumber: e.target.value })}
-                className={darkInputClass}
+                className={`${darkInputClass} tabular-nums`}
               />
             </div>
 
@@ -743,8 +743,8 @@ export default function RegisterVendor() {
       case 5:
         return (
           <motion.div initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <h3 className="text-xs font-bold uppercase text-orange-300 tracking-wider bg-orange-500/10 border border-orange-500/20 p-3 rounded-xl flex items-center gap-2">
-              <Lock className="w-4 h-4" /> Sehemu 5: Usalama wa Akaunti
+            <h3 className="text-sm font-bold text-orange-300 pb-2 border-b border-white/[0.08] flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0" /> Sehemu 5: Usalama wa Akaunti
             </h3>
             <div className="relative">
               <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
@@ -771,7 +771,7 @@ export default function RegisterVendor() {
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 aria-label={showPassword ? 'Ficha nenosiri' : 'Onyesha nenosiri'}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white cursor-pointer"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -787,23 +787,21 @@ export default function RegisterVendor() {
                 onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
               />
             </div>
-            <div className="bg-orange-500/10 border border-orange-500/20 p-3.5 rounded-2xl">
-              <p className="text-xs text-orange-200 leading-relaxed">
-                Kidokezo: Tumia angalau herufi 8, namba na alama kwa usalama imara.
-              </p>
-            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed pt-1">
+              Kidokezo: Tumia angalau herufi 8, namba na alama kwa usalama imara.
+            </p>
           </motion.div>
         );
 
       case 6:
         return (
           <motion.div initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
-            <h3 className="text-xs font-bold uppercase text-orange-300 tracking-wider bg-orange-500/10 border border-orange-500/20 p-3 rounded-xl flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4" /> Sehemu 6: Uthibitisho &amp; Masharti
+            <h3 className="text-sm font-bold text-orange-300 pb-2 border-b border-white/[0.08] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" /> Sehemu 6: Uthibitisho &amp; Masharti
             </h3>
 
-            <div className="space-y-3">
-              <div className="flex items-start space-x-3 bg-[#18191e] border border-white/10 p-4 rounded-2xl">
+            <div className="divide-y divide-white/[0.08]">
+              <div className="flex items-start space-x-3 py-3.5">
                 <Checkbox
                   id="confirm-correct"
                   checked={formData.confirmCorrect}
@@ -814,7 +812,7 @@ export default function RegisterVendor() {
                   Nathibitisha kuwa taarifa zote nilizojaza ni sahihi na za kweli.
                 </label>
               </div>
-              <div className="flex items-start space-x-3 bg-[#18191e] border border-white/10 p-4 rounded-2xl">
+              <div className="flex items-start space-x-3 py-3.5">
                 <Checkbox
                   id="agree-terms"
                   checked={formData.agreeTerms}
@@ -825,7 +823,7 @@ export default function RegisterVendor() {
                   Nakubaliana na Vigezo na Masharti ya washirika wa Papo Hapo.
                 </label>
               </div>
-              <div className="flex items-start space-x-3 bg-[#18191e] border border-white/10 p-4 rounded-2xl">
+              <div className="flex items-start space-x-3 py-3.5">
                 <Checkbox
                   id="agree-verify"
                   checked={formData.agreeVerification}
@@ -912,9 +910,9 @@ export default function RegisterVendor() {
 
         {selectedCategory && selectedCategory !== 'hotel' && (
           <>
-            <div className="bg-orange-500/10 border border-orange-500/25 p-3.5 rounded-2xl">
-              <p className="text-xs font-bold text-orange-300 uppercase tracking-wide">
-                Usajili wa {selectedCategory.toUpperCase()}
+            <div className="pt-2 pb-2 border-b border-white/[0.08]">
+              <p className="text-xs font-bold text-orange-300">
+                Usajili wa {selectedCategory}
               </p>
               <p className="text-xs text-zinc-400 mt-0.5">
                 Jaza taarifa za msingi za biashara yako kuanza kuuza.
@@ -940,10 +938,10 @@ export default function RegisterVendor() {
                 <button
                   type="button"
                   onClick={() => setFormData({ ...formData, gender: 'male' })}
-                  className={`min-h-[44px] rounded-2xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
+                  className={`min-h-[44px] rounded-xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
                     formData.gender === 'male'
                       ? 'bg-orange-500/15 border-orange-500 text-orange-200'
-                      : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25'
+                      : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25'
                   }`}
                 >
                   <span>Mwanaume</span>
@@ -952,10 +950,10 @@ export default function RegisterVendor() {
                 <button
                   type="button"
                   onClick={() => setFormData({ ...formData, gender: 'female' })}
-                  className={`min-h-[44px] rounded-2xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
+                  className={`min-h-[44px] rounded-xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
                     formData.gender === 'female'
                       ? 'bg-orange-500/15 border-orange-500 text-orange-200'
-                      : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25'
+                      : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25'
                   }`}
                 >
                   <span>Mwanamke</span>
@@ -979,7 +977,7 @@ export default function RegisterVendor() {
                 <Input
                   required
                   placeholder="Namba ya TIN"
-                  className={`pl-10 ${darkInputClass}`}
+                  className={`pl-10 ${darkInputClass} tabular-nums`}
                   value={formData.tinNumber}
                   onChange={(e) => setFormData({ ...formData, tinNumber: e.target.value })}
                 />
@@ -1001,7 +999,7 @@ export default function RegisterVendor() {
               <Info className="absolute left-3.5 top-3.5 w-4 h-4 text-zinc-400" />
               <Textarea
                 placeholder="Elezea kwa kifupi huduma au bidhaa zako"
-                className="pl-10 min-h-[84px] bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 rounded-2xl focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
+                className="pl-10 min-h-[84px] bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 rounded-xl focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
                 value={formData.hotelDescription}
                 onChange={(e) => setFormData({ ...formData, hotelDescription: e.target.value })}
               />
@@ -1111,13 +1109,13 @@ export default function RegisterVendor() {
           </>
         )}
 
-        <div className="flex gap-3 pt-2">
+        <div className="flex gap-2.5 pt-2">
           {selectedCategory === 'hotel' && step > 1 && (
             <Button
               type="button"
               variant="outline"
               onClick={prevStep}
-              className="h-12 px-5 rounded-2xl bg-[#16171d] border border-white/10 text-zinc-200 hover:bg-[#1e2029] hover:text-white cursor-pointer"
+              className="h-12 px-4 rounded-xl bg-[#14151a] border border-white/10 text-zinc-200 hover:bg-[#1e2029] hover:text-white whitespace-nowrap cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
             </Button>
@@ -1125,7 +1123,7 @@ export default function RegisterVendor() {
           <Button
             type="submit"
             disabled={loading}
-            className="flex-1 h-12 bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white rounded-2xl text-sm font-bold shadow-lg shadow-orange-600/25 cursor-pointer"
+            className="flex-1 h-12 bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white rounded-xl text-sm font-bold shadow-lg shadow-orange-600/25 whitespace-nowrap cursor-pointer"
           >
             {loading ? (
               <Loader2 className="w-5 h-5 animate-spin" />

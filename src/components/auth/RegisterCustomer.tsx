@@ -46,6 +46,12 @@ import {
 import { BiometricFaceCanvas, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
 import { BiometricPalmCanvas, PalmTrackResult } from '../papopay/BiometricPalmCanvas';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
+import {
+  prefetchAllBiometricModels,
+  prefetchFaceModels,
+  prefetchPalmModels,
+} from '../../lib/biometricPreload';
+import { fetchWithRetry, formatNetworkErrorSw } from '../../lib/networkResilience';
 
 type BiometricEnrollMethod = 'face' | 'palm' | 'wakala_assist';
 type SignupFaceStageId = 'frontal' | 'blink' | 'smile' | 'turn_right' | 'turn_left';
@@ -222,16 +228,20 @@ export default function RegisterCustomer() {
     setFaceRegistryStatus('checking');
     faceRegistryStatusRef.current = 'checking';
     try {
-      const res = await fetch('/api/auth/check-biometric-duplicate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode,
-          descriptor,
-          ...(alternateDescriptor ? { alternateDescriptor } : {}),
-          handedness,
-        }),
-      });
+      const res = await fetchWithRetry(
+        '/api/auth/check-biometric-duplicate',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode,
+            descriptor,
+            ...(alternateDescriptor ? { alternateDescriptor } : {}),
+            handedness,
+          }),
+        },
+        { retries: 2, timeoutMs: 11000, retryUnsafe: true }
+      );
       const json = await res.json().catch(() => null);
       if (json?.biometricExists) {
         const msg =
@@ -411,6 +421,7 @@ export default function RegisterCustomer() {
   }, [user, authLoading, navigate]);
 
   useEffect(() => {
+    void prefetchAllBiometricModels({ includePalm: true, force: true });
     return () => {
       stopCamera();
     };
@@ -442,20 +453,19 @@ export default function RegisterCustomer() {
     setIsVideoReady(false);
     setIsOpeningCamera(true);
     try {
-      if (activeMode === 'palm') {
-        const { ensurePalmModelsLoaded } = await import('../../lib/palmBiometrics');
-        ensurePalmModelsLoaded().catch(() => {});
-      } else {
-        const { ensureFaceModelsLoaded } = await import('../../lib/faceBiometrics');
-        await ensureFaceModelsLoaded().catch(() => {});
-      }
       stopMediaStream(streamRef.current, videoRef.current);
       streamRef.current = null;
-      const { stream, torchSupported: hasTorch } = await openMobileCameraStream({
-        facingMode: desiredFacing,
-        idealWidth: 720,
-        idealHeight: 720,
-      });
+      const modelWarmPromise =
+        activeMode === 'palm' ? prefetchPalmModels(true) : prefetchFaceModels(true);
+      const [cameraResult] = await Promise.all([
+        openMobileCameraStream({
+          facingMode: desiredFacing,
+          idealWidth: 720,
+          idealHeight: 720,
+        }),
+        modelWarmPromise.catch(() => false),
+      ]);
+      const { stream, torchSupported: hasTorch } = cameraResult;
       streamRef.current = stream;
       setTorchSupported(hasTorch);
       setTorchEnabled(false);
@@ -957,17 +967,32 @@ export default function RegisterCustomer() {
     setLoading(true);
     try {
       // Pre-check 1 Phone = 1 Account, Unique NIDA & Unique Face/Palm Biometrics
-      const checkRes = await fetch('/api/auth/check-registration', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: formData.phone.trim(),
-          nidaNumber: cleanNida,
-          ...(capturedMode === 'face' && capturedDescriptor ? { faceDescriptor: capturedDescriptor } : {}),
-          ...(capturedMode === 'palm' && capturedDescriptor
-            ? { palmDescriptor: capturedDescriptor, palmHandedness: capturedHandedness }
-            : {}),
-        }),
+      const checkRes = await fetchWithRetry(
+        '/api/auth/check-registration',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phone: formData.phone.trim(),
+            nidaNumber: cleanNida,
+            ...(capturedMode === 'face' && capturedDescriptor ? { faceDescriptor: capturedDescriptor } : {}),
+            ...(capturedMode === 'palm' && capturedDescriptor
+              ? { palmDescriptor: capturedDescriptor, palmHandedness: capturedHandedness }
+              : {}),
+          }),
+        },
+        {
+          retries: 2,
+          timeoutMs: 12000,
+          retryUnsafe: true,
+          onRetry: (attempt) => {
+            if (attempt === 1) {
+              toast.info('Mtandao uko polepole, tunajaribu kuhakiki tena...');
+            }
+          },
+        }
+      ).catch((err) => {
+        throw new Error(formatNetworkErrorSw(err, 'Mtandao umekatika wakati wa kuhakiki usajili.'));
       });
       const checkJson = await checkRes.json().catch(() => ({}));
       if (checkJson?.phoneExists) {
@@ -1025,20 +1050,24 @@ export default function RegisterCustomer() {
 
       // Persist hashed PIN + NIDA + canonical Wallet ID securely on server
       if (cred?.user?.uid && idToken) {
-        await fetch('/api/wallet/profile', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
+        await fetchWithRetry(
+          '/api/wallet/profile',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              uid: cred.user.uid,
+              phone: formData.phone.trim(),
+              displayName: formData.fullName.trim(),
+              nidaNumber: cleanNida,
+              newPin: facePin,
+            }),
           },
-          body: JSON.stringify({
-            uid: cred.user.uid,
-            phone: formData.phone.trim(),
-            displayName: formData.fullName.trim(),
-            nidaNumber: cleanNida,
-            newPin: facePin,
-          }),
-        }).catch(() => {});
+          { retries: 2, timeoutMs: 12000, retryUnsafe: true }
+        ).catch(() => {});
       }
 
       if (hasFace && capturedPhoto && capturedDescriptor) {
@@ -1818,6 +1847,15 @@ export default function RegisterCustomer() {
                           <button
                             type="button"
                             disabled={isExtractingBio || isOpeningCamera}
+                            onMouseEnter={() =>
+                              void (bioMethod === 'palm' ? prefetchPalmModels(true) : prefetchFaceModels(true))
+                            }
+                            onTouchStart={() =>
+                              void (bioMethod === 'palm' ? prefetchPalmModels(true) : prefetchFaceModels(true))
+                            }
+                            onFocus={() =>
+                              void (bioMethod === 'palm' ? prefetchPalmModels(true) : prefetchFaceModels(true))
+                            }
                             onClick={() => startCamera(bioMethod)}
                             className={`min-h-[46px] py-2.5 px-3 rounded-xl ${
                               bioMethod === 'palm'

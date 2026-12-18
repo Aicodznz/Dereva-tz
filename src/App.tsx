@@ -13,6 +13,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { OfflineIndicatorBanner } from './components/map/OfflineIndicatorBanner';
 import { PresenceAndActivityMonitor } from './components/PresenceAndActivityMonitor';
 import { lazyWithRetry } from './lib/lazyWithRetry';
+import { prefetchAllBiometricModels, scheduleIdleBiometricPrefetch } from './lib/biometricPreload';
 
 const RoleSelection = lazyWithRetry(() => import('./components/RoleSelection'));
 const Profile = lazyWithRetry(() => import('./components/Profile'));
@@ -165,6 +166,7 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
 function AppContent() {
   const { user, profile, loading } = useAuth();
   const { config, loading: configLoading } = useBusinessConfig();
+  const location = useLocation();
 
   React.useEffect(() => {
     const isDarkMode = document.documentElement.classList.contains('dark');
@@ -182,6 +184,25 @@ function AppContent() {
       document.head.appendChild(meta);
     }
   }, []);
+
+  React.useEffect(() => {
+    scheduleIdleBiometricPrefetch({ includePalm: true });
+  }, []);
+
+  React.useEffect(() => {
+    const p = location.pathname.toLowerCase();
+    if (
+      p.startsWith('/register/customer') ||
+      p.startsWith('/papopay') ||
+      p.startsWith('/service/papopay') ||
+      p.startsWith('/pay') ||
+      p.startsWith('/wakala') ||
+      p.startsWith('/merchant') ||
+      p.startsWith('/pos')
+    ) {
+      void prefetchAllBiometricModels({ includePalm: true, force: true });
+    }
+  }, [location.pathname]);
 
   return (
     <>

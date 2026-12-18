@@ -85,38 +85,38 @@ export default function RegisterChoice() {
       ]}
     >
       <div className="space-y-3">
-        {options.map((opt, i) => (
-          <motion.div
-            key={opt.path}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.04 }}
-          >
-            <Link
-              to={opt.path}
-              className={`flex items-center gap-3.5 p-3.5 sm:p-4 rounded-2xl border transition-all group ${
-                opt.featured
-                  ? 'bg-[#ff5a00]/10 border-[#ff5a00]/35 hover:bg-[#ff5a00]/18 hover:border-[#ff5a00]/55'
-                  : 'bg-[#1a1b21] border-white/[0.08] hover:border-white/20 hover:bg-[#1f2129]'
-              }`}
+        <div className="divide-y divide-white/[0.08]">
+          {options.map((opt, i) => (
+            <motion.div
+              key={opt.path}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: i * 0.04 }}
             >
-              <div
-                className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${opt.accent}`}
+              <Link
+                to={opt.path}
+                className={`flex items-center gap-3 min-h-[60px] py-3 px-2 -mx-2 rounded-xl transition-colors group ${
+                  opt.featured
+                    ? 'bg-[#ff5a00]/10 hover:bg-[#ff5a00]/16'
+                    : 'hover:bg-white/[0.04]'
+                }`}
               >
-                <opt.icon className="w-5 h-5" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <h3 className="text-sm sm:text-base font-bold text-white truncate">
-                  {opt.title}
-                </h3>
-                <p className="text-xs text-zinc-400 truncate mt-0.5">{opt.subtitle}</p>
-              </div>
-              <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.06] flex items-center justify-center text-zinc-400 group-hover:text-white group-hover:bg-white/[0.08] transition-all shrink-0">
-                <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
-              </div>
-            </Link>
-          </motion.div>
-        ))}
+                <div
+                  className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${opt.accent}`}
+                >
+                  <opt.icon className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                    {opt.title}
+                  </h3>
+                  <p className="text-xs text-zinc-400 truncate mt-0.5">{opt.subtitle}</p>
+                </div>
+                <ChevronRight className="w-4 h-4 text-zinc-500 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
+              </Link>
+            </motion.div>
+          ))}
+        </div>
 
         <p className="text-center text-xs text-zinc-400 pt-3 border-t border-white/[0.08]">
           Tayari una akaunti?{' '}

@@ -159,10 +159,10 @@ export default function RegisterWakala() {
       ]}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 flex items-start gap-2.5">
+        <div className="pb-3.5 border-b border-white/[0.08] text-xs text-zinc-300 flex items-start gap-2.5">
           <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
-            Pata <strong className="text-white">kamisheni ya 1.2% papo hapo</strong> kwa kila muamala wa kuweka (Cash-In) na kutoa pesa (Cash-Out) kwa utambuzi wa uso.
+            Pata <strong className="text-white">kamisheni ya 1.2% papo hapo</strong> kwa kila muamala wa Cash-In na Cash-Out kituoni kwako.
           </p>
         </div>
 
@@ -176,10 +176,10 @@ export default function RegisterWakala() {
               <Input
                 type="text"
                 required
-                placeholder="Mf. Wakala wa PapoPay - Dar Express"
+                placeholder="Mf. Wakala Dar Express"
                 value={formData.businessName}
                 onChange={(e) => setFormData({ ...formData, businessName: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20"
               />
             </div>
           </div>
@@ -196,7 +196,7 @@ export default function RegisterWakala() {
                 placeholder="Mf. Baraka Juma Mrema"
                 value={formData.fullName}
                 onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20"
               />
             </div>
           </div>
@@ -215,7 +215,7 @@ export default function RegisterWakala() {
                 placeholder="0754 000 111"
                 value={formData.phone}
                 onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono tabular-nums"
               />
             </div>
           </div>
@@ -229,7 +229,7 @@ export default function RegisterWakala() {
                 placeholder="wakala@papo.tz"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20"
               />
             </div>
           </div>
@@ -248,7 +248,7 @@ export default function RegisterWakala() {
                 placeholder="Dar es Salaam, Kinondoni"
                 value={formData.location}
                 onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20"
               />
             </div>
           </div>
@@ -261,10 +261,10 @@ export default function RegisterWakala() {
               <ShieldCheck className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
               <Input
                 type="text"
-                placeholder="19900101-12345-00001-20"
+                placeholder="19900101123450000120"
                 value={formData.nidaNumber}
                 onChange={(e) => setFormData({ ...formData, nidaNumber: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono text-xs"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono tabular-nums text-xs"
               />
             </div>
           </div>
@@ -281,7 +281,7 @@ export default function RegisterWakala() {
               required
               value={formData.initialFloat}
               onChange={(e) => setFormData({ ...formData, initialFloat: e.target.value })}
-              className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-emerald-300 placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono font-bold text-base"
+              className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-emerald-300 placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono tabular-nums font-bold text-base"
             />
           </div>
           <span className="text-[11px] text-zinc-400 block">
@@ -302,13 +302,13 @@ export default function RegisterWakala() {
                 placeholder="PIN tarakimu 4 au 6"
                 value={formData.pin}
                 onChange={(e) => setFormData({ ...formData, pin: e.target.value })}
-                className="pl-10 pr-12 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono"
+                className="pl-10 pr-12 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono tabular-nums"
               />
               <button
                 type="button"
                 onClick={() => setShowPin(!showPin)}
                 aria-label={showPin ? 'Ficha PIN' : 'Onyesha PIN'}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
               >
                 {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -325,7 +325,7 @@ export default function RegisterWakala() {
                 placeholder="Rudia PIN"
                 value={formData.confirmPin}
                 onChange={(e) => setFormData({ ...formData, confirmPin: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono tabular-nums"
               />
             </div>
           </div>
@@ -334,21 +334,21 @@ export default function RegisterWakala() {
         <Button
           type="submit"
           disabled={loading}
-          className="w-full h-13 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-bold text-sm shadow-lg shadow-emerald-500/25 active:scale-[0.99] transition-all mt-2 cursor-pointer"
+          className="w-full h-12 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-bold text-sm shadow-lg shadow-emerald-500/25 active:scale-[0.99] transition-all mt-2 whitespace-nowrap cursor-pointer"
         >
           {loading ? (
-            <Loader2 className="w-5 h-5 animate-spin mr-2" />
+            <Loader2 className="w-5 h-5 animate-spin mr-2 shrink-0" />
           ) : (
-            <CheckCircle2 className="w-5 h-5 mr-2" />
+            <CheckCircle2 className="w-5 h-5 mr-2 shrink-0" />
           )}
-          <span>{loading ? 'Inasajili kituo cha Wakala...' : 'Kamilisha Usajili wa Wakala'}</span>
+          <span>{loading ? 'Inasajili kituo...' : 'Sajili Kituo cha Wakala'}</span>
         </Button>
 
         <div className="pt-4 border-t border-white/[0.08] text-center text-xs text-zinc-400 space-y-2">
           <p>
             Tayari una akaunti ya Wakala?{' '}
             <Link to="/wakala/login" className="text-emerald-400 font-semibold hover:underline">
-              Ingia kwenye Portal ya Wakala
+              Ingia Portal ya Wakala
             </Link>
           </p>
           <p>

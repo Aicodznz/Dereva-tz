@@ -40,7 +40,7 @@ import { storageService } from '../../services/storageService';
 type DriverType = 'taxi' | 'delivery' | null;
 
 const darkInputClass =
-  'h-12 bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-2xl';
+  'h-12 bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 rounded-xl';
 
 export default function RegisterDriver() {
   const { config } = useBusinessConfig();
@@ -235,54 +235,56 @@ export default function RegisterDriver() {
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.98 }}
-      className="space-y-4"
+      className="space-y-3"
     >
-      <div className="mb-4">
-        <h3 className="text-lg font-bold text-white">Chagua Aina ya Kazi</h3>
+      <div className="pb-2 border-b border-white/[0.08]">
+        <h3 className="text-base sm:text-lg font-bold text-white">Chagua Aina ya Kazi</h3>
         <p className="text-zinc-400 text-xs mt-0.5">
           Chagua kama utasafirisha abiria au vifurushi na chakula.
         </p>
       </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          setDriverType('taxi');
-          setStep(1);
-        }}
-        className="w-full flex items-center gap-4 p-4 rounded-2xl border border-white/10 bg-[#1a1b21] hover:border-orange-500/60 hover:bg-[#ff5a00]/10 transition-all group text-left cursor-pointer"
-      >
-        <div className="w-13 h-13 rounded-xl bg-orange-500/15 border border-orange-500/30 text-orange-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-          <Car className="w-6 h-6" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <h4 className="font-bold text-base text-white">Dereva wa Taxi / Safari</h4>
-          <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-            Huduma ya usafiri wa abiria kwa gari, bajaji au bodaboda.
-          </p>
-        </div>
-        <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-orange-400 shrink-0" />
-      </button>
+      <div className="divide-y divide-white/[0.08]">
+        <button
+          type="button"
+          onClick={() => {
+            setDriverType('taxi');
+            setStep(1);
+          }}
+          className="w-full flex items-center gap-3 py-3.5 px-2 -mx-2 rounded-xl hover:bg-[#ff5a00]/10 transition-colors group text-left cursor-pointer"
+        >
+          <div className="w-11 h-11 rounded-xl bg-orange-500/15 border border-orange-500/30 text-orange-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+            <Car className="w-5 h-5" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <h4 className="font-bold text-sm sm:text-base text-white">Dereva Taxi / Safari</h4>
+            <p className="text-xs text-zinc-400 mt-0.5 leading-snug">
+              Usafiri wa abiria kwa gari, bajaji au bodaboda.
+            </p>
+          </div>
+          <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-orange-400 shrink-0" />
+        </button>
 
-      <button
-        type="button"
-        onClick={() => {
-          setDriverType('delivery');
-          setStep(1);
-        }}
-        className="w-full flex items-center gap-4 p-4 rounded-2xl border border-white/10 bg-[#1a1b21] hover:border-cyan-500/60 hover:bg-cyan-500/10 transition-all group text-left cursor-pointer"
-      >
-        <div className="w-13 h-13 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-          <Package className="w-6 h-6" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <h4 className="font-bold text-base text-white">Delivery (Vifurushi &amp; Chakula)</h4>
-          <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-            Safirisha oda za chakula, bidhaa za madukani na vifurushi kwa haraka.
-          </p>
-        </div>
-        <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-cyan-400 shrink-0" />
-      </button>
+        <button
+          type="button"
+          onClick={() => {
+            setDriverType('delivery');
+            setStep(1);
+          }}
+          className="w-full flex items-center gap-3 py-3.5 px-2 -mx-2 rounded-xl hover:bg-cyan-500/10 transition-colors group text-left cursor-pointer"
+        >
+          <div className="w-11 h-11 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+            <Package className="w-5 h-5" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <h4 className="font-bold text-sm sm:text-base text-white">Delivery &amp; Vifurushi</h4>
+            <p className="text-xs text-zinc-400 mt-0.5 leading-snug">
+              Safirisha oda za chakula, maduka na vifurushi.
+            </p>
+          </div>
+          <ChevronRight className="w-5 h-5 text-zinc-500 group-hover:text-cyan-400 shrink-0" />
+        </button>
+      </div>
     </motion.div>
   );
 
@@ -296,7 +298,7 @@ export default function RegisterDriver() {
             animate={{ opacity: 1, x: 0 }}
             className="space-y-4"
           >
-            <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+            <h4 className="text-sm font-bold text-zinc-200 pb-2 border-b border-white/[0.08]">
               1. Taarifa Binafsi
             </h4>
 
@@ -329,7 +331,7 @@ export default function RegisterDriver() {
                   type="tel"
                   required
                   placeholder="Namba ya Simu"
-                  className={`pl-10 ${darkInputClass}`}
+                  className={`pl-10 ${darkInputClass} tabular-nums`}
                   value={formData.phone}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                 />
@@ -345,10 +347,10 @@ export default function RegisterDriver() {
                 <button
                   type="button"
                   onClick={() => setFormData({ ...formData, gender: 'male' })}
-                  className={`min-h-[46px] rounded-2xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
+                  className={`min-h-[46px] rounded-xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
                     formData.gender === 'male'
                       ? 'bg-orange-500/15 border-orange-500 text-orange-200'
-                      : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25'
+                      : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25'
                   }`}
                 >
                   <span>Mwanaume</span>
@@ -357,10 +359,10 @@ export default function RegisterDriver() {
                 <button
                   type="button"
                   onClick={() => setFormData({ ...formData, gender: 'female' })}
-                  className={`min-h-[46px] rounded-2xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
+                  className={`min-h-[46px] rounded-xl border flex items-center justify-center gap-2 font-semibold text-sm transition-all cursor-pointer ${
                     formData.gender === 'female'
                       ? 'bg-orange-500/15 border-orange-500 text-orange-200'
-                      : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25'
+                      : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25'
                   }`}
                 >
                   <span>Mwanamke</span>
@@ -439,7 +441,7 @@ export default function RegisterDriver() {
             animate={{ opacity: 1, x: 0 }}
             className="space-y-4"
           >
-            <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+            <h4 className="text-sm font-bold text-zinc-200 pb-2 border-b border-white/[0.08]">
               2. Taarifa za Chombo cha Usafiri
             </h4>
             <div className="grid grid-cols-1 gap-3.5">
@@ -470,7 +472,7 @@ export default function RegisterDriver() {
                 </SelectContent>
               </Select>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Input
                   placeholder="Aina / Brand (mf. Toyota)"
                   className={darkInputClass}
@@ -485,7 +487,7 @@ export default function RegisterDriver() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Input
                   placeholder="Rangi"
                   className={darkInputClass}
@@ -494,7 +496,7 @@ export default function RegisterDriver() {
                 />
                 <Input
                   placeholder="Namba ya Usajili (Plate)"
-                  className={darkInputClass}
+                  className={`${darkInputClass} tabular-nums`}
                   value={formData.licensePlate}
                   onChange={(e) => setFormData({ ...formData, licensePlate: e.target.value })}
                 />
@@ -538,7 +540,7 @@ export default function RegisterDriver() {
             animate={{ opacity: 1, x: 0 }}
             className="space-y-4"
           >
-            <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+            <h4 className="text-sm font-bold text-zinc-200 pb-2 border-b border-white/[0.08]">
               3. Nyaraka &amp; Uthibitisho
             </h4>
             <div className="space-y-3">
@@ -546,7 +548,7 @@ export default function RegisterDriver() {
                 <CreditCard className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
                 <Input
                   placeholder="Namba ya Leseni ya Udereva"
-                  className={`pl-10 ${darkInputClass}`}
+                  className={`pl-10 ${darkInputClass} tabular-nums`}
                   value={formData.licenseNumber}
                   onChange={(e) => setFormData({ ...formData, licenseNumber: e.target.value })}
                 />
@@ -555,7 +557,7 @@ export default function RegisterDriver() {
                 <Calendar className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
                 <Input
                   placeholder="Tarehe ya Mwisho wa Leseni"
-                  className={`pl-10 ${darkInputClass}`}
+                  className={`pl-10 ${darkInputClass} tabular-nums`}
                   value={formData.licenseExpiry}
                   onChange={(e) => setFormData({ ...formData, licenseExpiry: e.target.value })}
                 />
@@ -565,13 +567,13 @@ export default function RegisterDriver() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Input
                     placeholder="Namba ya LATRA"
-                    className={darkInputClass}
+                    className={`${darkInputClass} tabular-nums`}
                     value={formData.latraNumber}
                     onChange={(e) => setFormData({ ...formData, latraNumber: e.target.value })}
                   />
                   <Input
                     placeholder="Mwisho wa LATRA"
-                    className={darkInputClass}
+                    className={`${darkInputClass} tabular-nums`}
                     value={formData.latraExpiry}
                     onChange={(e) => setFormData({ ...formData, latraExpiry: e.target.value })}
                   />
@@ -580,18 +582,18 @@ export default function RegisterDriver() {
 
               <Input
                 placeholder="Namba ya NIDA"
-                className={darkInputClass}
+                className={`${darkInputClass} tabular-nums`}
                 value={formData.nidaNumber}
                 onChange={(e) => setFormData({ ...formData, nidaNumber: e.target.value })}
               />
 
-              <div className="grid grid-cols-2 gap-3 pt-1">
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <div
                   onClick={() => document.getElementById('licenseFront-input')?.click()}
-                  className={`border border-dashed rounded-2xl p-3 text-center text-xs font-semibold cursor-pointer transition-all flex flex-col justify-center items-center h-24 ${
+                  className={`border border-dashed rounded-xl p-3 text-center text-xs font-semibold cursor-pointer transition-all flex flex-col justify-center items-center h-24 ${
                     formData.licenseFrontUrl
                       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                      : 'border-white/15 bg-[#16171d] text-zinc-300 hover:border-orange-500/50'
+                      : 'border-white/15 bg-[#14151a] text-zinc-300 hover:border-orange-500/50'
                   }`}
                 >
                   <input
@@ -726,7 +728,7 @@ export default function RegisterDriver() {
             animate={{ opacity: 1, x: 0 }}
             className="space-y-4"
           >
-            <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+            <h4 className="text-sm font-bold text-zinc-200 pb-2 border-b border-white/[0.08]">
               4. Malipo &amp; Eneo la Kazi
             </h4>
 
@@ -763,7 +765,7 @@ export default function RegisterDriver() {
                 <Wallet className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
                 <Input
                   placeholder="Namba ya Kupokea Malipo (Mobile Money)"
-                  className={`pl-10 ${darkInputClass}`}
+                  className={`pl-10 ${darkInputClass} tabular-nums`}
                   value={formData.mobileMoneyNumber}
                   onChange={(e) => setFormData({ ...formData, mobileMoneyNumber: e.target.value })}
                 />
@@ -771,12 +773,12 @@ export default function RegisterDriver() {
 
               <label
                 htmlFor="terms"
-                className="flex items-start gap-3 p-4 bg-orange-500/10 rounded-2xl border border-orange-500/25 cursor-pointer"
+                className="flex items-start gap-3 py-3 border-t border-white/[0.08] cursor-pointer"
               >
                 <input
                   type="checkbox"
                   id="terms"
-                  className="w-5 h-5 mt-0.5 rounded border-white/20 bg-[#16171d] accent-[#ff5a00] cursor-pointer shrink-0"
+                  className="w-5 h-5 mt-0.5 rounded border-white/20 bg-[#14151a] accent-[#ff5a00] cursor-pointer shrink-0"
                   checked={formData.commissionAccepted}
                   onChange={(e) =>
                     setFormData({ ...formData, commissionAccepted: e.target.checked })
@@ -865,20 +867,20 @@ export default function RegisterDriver() {
           </AnimatePresence>
 
           {step > 0 && (
-            <div className="flex gap-3 pt-4">
+            <div className="flex gap-2.5 pt-3">
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setStep((prev) => prev - 1)}
-                className="flex-1 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-zinc-200 hover:bg-[#1e2029] hover:text-white font-semibold cursor-pointer"
+                className="flex-1 h-12 rounded-xl bg-[#14151a] border border-white/10 text-zinc-200 hover:bg-[#1e2029] hover:text-white font-semibold whitespace-nowrap cursor-pointer"
               >
-                <ChevronLeft className="w-4 h-4 mr-1.5" />
+                <ChevronLeft className="w-4 h-4 mr-1 shrink-0" />
                 <span>Rudi</span>
               </Button>
               <Button
                 type="submit"
                 disabled={loading}
-                className="flex-[2] h-12 bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white rounded-2xl text-sm font-bold shadow-lg shadow-orange-600/25 cursor-pointer"
+                className="flex-[2] h-12 bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white rounded-xl text-sm font-bold shadow-lg shadow-orange-600/25 whitespace-nowrap cursor-pointer"
               >
                 {loading ? (
                   <Loader2 className="w-5 h-5 animate-spin" />

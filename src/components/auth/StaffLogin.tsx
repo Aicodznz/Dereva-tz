@@ -68,7 +68,7 @@ export default function StaffLogin() {
         },
       ]}
     >
-      <form onSubmit={handleLogin} className="space-y-5">
+      <form onSubmit={handleLogin} className="space-y-4">
         <div className="space-y-4">
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-zinc-300 block">
@@ -80,7 +80,7 @@ export default function StaffLogin() {
                 type="tel"
                 required
                 placeholder="Mfano: 0754 000 000"
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20 tabular-nums"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
               />
@@ -97,7 +97,7 @@ export default function StaffLogin() {
                 type={showPassword ? 'text' : 'password'}
                 required
                 placeholder={t('password') || 'Weka nenosiri'}
-                className="pl-10 pr-12 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
+                className="pl-10 pr-12 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-orange-500 focus-visible:ring-orange-500/20"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
@@ -105,7 +105,7 @@ export default function StaffLogin() {
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 aria-label={showPassword ? 'Ficha nenosiri' : 'Onyesha nenosiri'}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -116,12 +116,12 @@ export default function StaffLogin() {
         <Button
           type="submit"
           disabled={loading}
-          className="w-full h-13 rounded-2xl bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white font-bold text-sm shadow-lg shadow-orange-600/25 active:scale-[0.99] transition-all cursor-pointer"
+          className="w-full h-12 rounded-xl bg-gradient-to-r from-[#ff5a00] to-[#ff7b00] hover:from-[#ff6814] hover:to-[#ff8a1c] text-white font-bold text-sm shadow-lg shadow-orange-600/25 active:scale-[0.99] transition-all whitespace-nowrap cursor-pointer"
         >
           {loading ? (
-            <Loader2 className="w-5 h-5 animate-spin mr-2" />
+            <Loader2 className="w-5 h-5 animate-spin mr-2 shrink-0" />
           ) : (
-            <LogIn className="w-4 h-4 mr-2" />
+            <LogIn className="w-4 h-4 mr-2 shrink-0" />
           )}
           <span>{loading ? 'Inaingia...' : 'Ingia Kazini'}</span>
         </Button>

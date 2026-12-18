@@ -25,6 +25,11 @@ import {
   PalmTemplateEntry
 } from '../../lib/palmBiometrics';
 import {
+  prefetchFaceModels,
+  prefetchPalmModels,
+  triggerSwModelPrecache
+} from '../../lib/biometricPreload';
+import {
   subscribeEnrolledFaceCustomers,
   identifyCustomerFromCamera,
   identifyCustomerByPalm,
@@ -230,25 +235,34 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   const startCamera = async (): Promise<boolean> => {
     try {
       stopCamera();
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false
-        });
-      } catch {
+      const warmModelPromise = (
+        biometricMode === 'palm'
+          ? prefetchPalmModels(true)
+          : prefetchFaceModels(true)
+      ).catch(() => {});
+
+      const getStreamPromise = (async () => {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user' },
+          return await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
             audio: false
           });
         } catch {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false
-          });
+          try {
+            return await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: 'user' },
+              audio: false
+            });
+          } catch {
+            return await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false
+            });
+          }
         }
-      }
+      })();
+
+      const [stream] = await Promise.all([getStreamPromise, warmModelPromise]);
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -272,8 +286,9 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   // Subscribe to real Firestore + localStorage face & palm registered customers
   useEffect(() => {
     if (!isOpen) return;
-    ensureFaceModelsLoaded().catch(() => {});
-    ensurePalmModelsLoaded().catch(() => {});
+    triggerSwModelPrecache(true);
+    prefetchFaceModels(true).catch(() => ensureFaceModelsLoaded().catch(() => {}));
+    prefetchPalmModels(true).catch(() => ensurePalmModelsLoaded().catch(() => {}));
     const unsub = subscribeEnrolledFaceCustomers((loaded) => {
       setRegisteredPool(loaded);
     });
@@ -1336,8 +1351,17 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onMouseEnter={() =>
+                    (biometricMode === 'palm' ? prefetchPalmModels(true) : prefetchFaceModels(true)).catch(() => {})
+                  }
+                  onTouchStart={() =>
+                    (biometricMode === 'palm' ? prefetchPalmModels(true) : prefetchFaceModels(true)).catch(() => {})
+                  }
+                  onFocus={() =>
+                    (biometricMode === 'palm' ? prefetchPalmModels(true) : prefetchFaceModels(true)).catch(() => {})
+                  }
                   onClick={() => (isCameraOpen ? executeLiveSystemSearch() : startCamera())}
-                  className="px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isCameraOpen ? <RefreshCw className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
                   <span>

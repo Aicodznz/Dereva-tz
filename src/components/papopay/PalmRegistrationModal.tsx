@@ -46,6 +46,7 @@ import {
   setVideoTorchEnabled,
   stopMediaStream,
 } from '../../lib/mobileCamera';
+import { prefetchPalmModels, triggerSwModelPrecache } from '../../lib/biometricPreload';
 
 interface PalmRegistrationModalProps {
   isOpen: boolean;
@@ -186,7 +187,8 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
       if (initialNida) setNidaNumber(String(initialNida).replace(/\D/g, '').slice(0, 20));
       setEditingPhone(false);
       setPin('');
-      ensurePalmModelsLoaded().catch(() => {});
+      void triggerSwModelPrecache(true);
+      void prefetchPalmModels(true);
     }
   }, [isOpen, initialName, initialPhone, initialNida]);
 

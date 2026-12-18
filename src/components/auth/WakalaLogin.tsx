@@ -169,18 +169,17 @@ export default function WakalaLogin() {
         },
       ]}
     >
-      <form onSubmit={handleLogin} className="space-y-5">
-        <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-3">
+      <form onSubmit={handleLogin} className="space-y-4">
+        <div className="pb-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-300 flex items-center justify-center shrink-0">
               <Banknote className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-bold text-emerald-200 truncate">Kituo cha Wakala</p>
-              <p className="text-[11px] text-emerald-300/80 truncate">Cash-In &amp; Cash-Out Portal</p>
+              <p className="text-xs font-bold text-white truncate">Kituo cha Wakala</p>
+              <p className="text-[11px] text-zinc-400 truncate">Cash-In &amp; Cash-Out &middot; BOT Licenced</p>
             </div>
           </div>
-          <span className="text-[11px] font-semibold text-emerald-300 shrink-0">BOT Licenced</span>
         </div>
 
         <div className="space-y-1.5">
@@ -195,7 +194,7 @@ export default function WakalaLogin() {
               placeholder="0754 000 111 au wakala@papo.tz"
               value={phoneOrEmail}
               onChange={(e) => setPhoneOrEmail(e.target.value)}
-              className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono"
+              className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono tabular-nums"
             />
           </div>
         </div>
@@ -212,13 +211,13 @@ export default function WakalaLogin() {
               placeholder="Weka PIN ya Wakala"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
-              className="pl-10 pr-12 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono"
+              className="pl-10 pr-12 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/20 font-mono tabular-nums"
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
               aria-label={showPassword ? 'Ficha PIN' : 'Onyesha PIN'}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
@@ -228,14 +227,14 @@ export default function WakalaLogin() {
         <Button
           type="submit"
           disabled={loading}
-          className="w-full h-13 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-bold text-sm shadow-lg shadow-emerald-500/25 active:scale-[0.99] transition-all cursor-pointer"
+          className="w-full h-12 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-bold text-sm shadow-lg shadow-emerald-500/25 active:scale-[0.99] transition-all whitespace-nowrap cursor-pointer"
         >
           {loading ? (
-            <Loader2 className="w-5 h-5 animate-spin mr-2" />
+            <Loader2 className="w-5 h-5 animate-spin mr-2 shrink-0" />
           ) : (
-            <Store className="w-5 h-5 mr-2" />
+            <Store className="w-5 h-5 mr-2 shrink-0" />
           )}
-          <span>{loading ? 'Inaingia kwenye kituo...' : 'Ingia kwenye Panel ya Wakala'}</span>
+          <span>{loading ? 'Inaingia kwenye kituo...' : 'Ingia Portal ya Wakala'}</span>
         </Button>
 
         <div className="pt-4 border-t border-white/[0.08] space-y-2 text-center text-xs text-zinc-400">
@@ -245,12 +244,12 @@ export default function WakalaLogin() {
               Sajili Kituo cha Wakala
             </Link>
           </p>
-          <div className="flex items-center justify-center gap-4 pt-1">
-            <Link to="/merchant/login" className="text-cyan-400 font-semibold hover:underline">
+          <div className="flex items-center justify-center gap-3 pt-1 flex-wrap">
+            <Link to="/merchant/login" className="text-cyan-400 font-semibold hover:underline whitespace-nowrap">
               Merchant POS
             </Link>
             <span className="text-zinc-600">&middot;</span>
-            <Link to="/login" className="text-orange-400 font-semibold hover:underline">
+            <Link to="/login" className="text-orange-400 font-semibold hover:underline whitespace-nowrap">
               Akaunti ya Mteja
             </Link>
           </div>

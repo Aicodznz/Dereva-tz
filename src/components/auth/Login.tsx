@@ -374,27 +374,27 @@ export default function Login() {
 
   return (
     <div
-      className="min-h-screen w-full bg-[#111216] text-zinc-100 flex flex-col justify-between relative overflow-x-hidden pt-safe pb-safe"
+      className="min-h-screen w-full bg-[#111216] text-zinc-100 flex flex-col justify-between relative overflow-x-clip pt-safe pb-safe"
       style={{
         backgroundImage:
           'radial-gradient(640px circle at 50% 8%, rgba(253, 224, 71, 0.07), transparent 65%), radial-gradient(760px circle at 85% 90%, rgba(255, 90, 0, 0.06), transparent 60%)',
       }}
     >
       {/* Top Minimal Navigation Bar */}
-      <header className="w-full max-w-6xl mx-auto px-4 sm:px-8 pt-4 sm:pt-6 flex items-center justify-between gap-4 z-20">
+      <header className="w-full max-w-6xl mx-auto px-3 sm:px-8 pt-3.5 sm:pt-6 flex items-center justify-between gap-2 z-20">
         <Link
           to="/"
-          className="inline-flex items-center gap-2.5 min-h-[44px] px-3.5 py-2 rounded-full bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-zinc-300 hover:text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 min-h-[42px] px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-zinc-300 hover:text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
         >
-          <ArrowLeft className="w-4 h-4 text-amber-300" />
+          <ArrowLeft className="w-4 h-4 text-amber-300 shrink-0" />
           <span>{t('back_to_home')}</span>
         </Link>
 
-        <div className="flex items-center gap-1.5 bg-white/[0.04] border border-white/[0.08] rounded-full p-1">
+        <div className="flex items-center gap-1 bg-white/[0.04] border border-white/[0.08] rounded-xl p-1 shrink-0">
           <button
             type="button"
             onClick={() => setLanguage('sw')}
-            className={`min-h-[36px] px-3 rounded-full text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
               language === 'sw'
                 ? 'bg-[#ff5a00] text-white'
                 : 'text-zinc-400 hover:text-white'
@@ -405,7 +405,7 @@ export default function Login() {
           <button
             type="button"
             onClick={() => setLanguage('en')}
-            className={`min-h-[36px] px-3 rounded-full text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+            className={`min-h-[34px] px-2.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
               language === 'en'
                 ? 'bg-[#ff5a00] text-white'
                 : 'text-zinc-400 hover:text-white'
@@ -417,8 +417,8 @@ export default function Login() {
       </header>
 
       {/* Main Responsive Content Grid (Mobile single-column hero; Desktop 2-column studio layout) */}
-      <main className="w-full max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-10 flex-1 flex items-center justify-center">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+      <main className="w-full max-w-6xl mx-auto px-3 sm:px-8 py-5 sm:py-10 flex-1 flex items-center justify-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-12 items-center">
           {/* Desktop Editorial Showcase Column */}
           <section className="hidden lg:flex lg:col-span-6 flex-col justify-center space-y-8 pr-6">
             <div className="inline-flex items-center gap-3 self-start bg-white px-4 py-2.5 rounded-2xl shadow-lg shadow-black/30">
@@ -494,11 +494,11 @@ export default function Login() {
               </div>
 
               {/* Bold Header */}
-              <div className="text-center space-y-1.5 mb-6">
-                <h1 className="text-3xl sm:text-[34px] font-extrabold tracking-tight text-white">
+              <div className="text-center space-y-1.5 mb-5 sm:mb-6">
+                <h1 className="text-2xl sm:text-[34px] font-extrabold tracking-tight text-white text-balance">
                   {activeTab === 'login' ? t('welcome_back') : t('sign_up')}
                 </h1>
-                <p className="text-xs sm:text-sm text-zinc-400 font-medium">
+                <p className="text-xs sm:text-sm text-zinc-400 font-medium text-pretty">
                   {activeTab === 'login'
                     ? t('sign_in_subtitle')
                     : language === 'en'
@@ -635,10 +635,10 @@ export default function Login() {
 
                 {/* Folder Card Body */}
                 <div
-                  className={`bg-[#26272e] px-6 sm:px-7 pt-7 pb-7 shadow-[0_24px_60px_rgba(0,0,0,0.55)] transition-[border-radius] duration-200 ${
+                  className={`bg-[#26272e] px-4 sm:px-7 pt-6 sm:pt-7 pb-6 sm:pb-7 shadow-[0_24px_60px_rgba(0,0,0,0.55)] transition-[border-radius] duration-200 ${
                     activeTab === 'login'
-                      ? 'rounded-b-[28px] rounded-tr-[28px] rounded-tl-none'
-                      : 'rounded-b-[28px] rounded-tl-[28px] rounded-tr-none'
+                      ? 'rounded-b-[24px] sm:rounded-b-[28px] rounded-tr-[24px] sm:rounded-tr-[28px] rounded-tl-none'
+                      : 'rounded-b-[24px] sm:rounded-b-[28px] rounded-tl-[24px] sm:rounded-tl-[28px] rounded-tr-none'
                   }`}
                 >
                   {activeTab === 'login' ? (
@@ -892,30 +892,32 @@ export default function Login() {
                   ) : (
                     /* Jisajili Tab: Account Type Portal Picker */
                     <div className="space-y-3">
-                      {registrationRoles.map((role) => (
-                        <Link
-                          key={role.path}
-                          to={role.path}
-                          className={`flex items-center gap-3.5 p-3.5 rounded-2xl border transition-all group ${
-                            role.featured
-                              ? 'bg-[#ff5a00]/10 border-[#ff5a00]/40 hover:bg-[#ff5a00]/18'
-                              : 'bg-[#1c1d23] border-white/[0.07] hover:border-white/20 hover:bg-[#202229]'
-                          }`}
-                        >
-                          <div
-                            className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${role.accent}`}
+                      <div className="divide-y divide-white/[0.08]">
+                        {registrationRoles.map((role) => (
+                          <Link
+                            key={role.path}
+                            to={role.path}
+                            className={`flex items-center gap-3 py-3 px-2 -mx-2 rounded-xl transition-colors group ${
+                              role.featured
+                                ? 'bg-[#ff5a00]/10 hover:bg-[#ff5a00]/16'
+                                : 'hover:bg-white/[0.04]'
+                            }`}
                           >
-                            <role.icon className="w-5 h-5" />
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-bold text-white truncate">{role.title}</p>
-                            <p className="text-xs text-zinc-400 truncate mt-0.5">{role.subtitle}</p>
-                          </div>
-                          <ChevronRight className="w-4 h-4 text-zinc-500 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
-                        </Link>
-                      ))}
+                            <div
+                              className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${role.accent}`}
+                            >
+                              <role.icon className="w-5 h-5" />
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-sm font-bold text-white truncate">{role.title}</p>
+                              <p className="text-xs text-zinc-400 truncate mt-0.5">{role.subtitle}</p>
+                            </div>
+                            <ChevronRight className="w-4 h-4 text-zinc-500 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0" />
+                          </Link>
+                        ))}
+                      </div>
 
-                      <p className="text-center text-xs text-zinc-400 pt-2">
+                      <p className="text-center text-xs text-zinc-400 pt-3 border-t border-white/[0.08]">
                         {language === 'en' ? 'Already registered?' : 'Tayari una akaunti?'}{' '}
                         <button
                           type="button"
@@ -931,17 +933,17 @@ export default function Login() {
               </div>
 
               {/* Dedicated Wakala & Merchant POS Portals below card */}
-              <div className="w-full grid grid-cols-2 gap-3 mt-5">
+              <div className="w-full grid grid-cols-2 gap-2.5 mt-4 sm:mt-5">
                 <Link
                   to="/wakala/login"
-                  className="min-h-[46px] px-3 py-2.5 rounded-2xl bg-[#1b2421] hover:bg-[#212e2a] border border-emerald-500/30 text-emerald-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                  className="min-h-[46px] px-3 py-2.5 rounded-xl bg-[#1b2421] hover:bg-[#212e2a] border border-emerald-500/30 text-emerald-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
                 >
                   <Banknote className="w-4 h-4 shrink-0" />
                   <span>Wakala Login</span>
                 </Link>
                 <Link
                   to="/merchant/login"
-                  className="min-h-[46px] px-3 py-2.5 rounded-2xl bg-[#192329] hover:bg-[#1f2d36] border border-cyan-500/30 text-cyan-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+                  className="min-h-[46px] px-3 py-2.5 rounded-xl bg-[#192329] hover:bg-[#1f2d36] border border-cyan-500/30 text-cyan-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
                 >
                   <ScanFace className="w-4 h-4 shrink-0" />
                   <span>Merchant POS</span>

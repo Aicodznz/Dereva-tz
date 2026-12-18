@@ -156,7 +156,7 @@ export default function RegisterMerchantPOS() {
       ]}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 text-xs text-cyan-200 flex items-start gap-2.5">
+        <div className="pb-3.5 border-b border-white/[0.08] text-xs text-zinc-300 flex items-start gap-2.5">
           <ScanFace className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
           <p className="leading-relaxed">
             Pokea malipo ya wateja kwa <strong className="text-white">FacePay, NFCPay &amp; PalmPay</strong> ndani ya sekunde chache bila foleni kaunta.
@@ -168,28 +168,28 @@ export default function RegisterMerchantPOS() {
           <label className="text-xs font-semibold text-zinc-300 block">
             Aina ya Biashara Yako
           </label>
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             {[
-              { id: 'duka', label: 'Duka & Market', icon: Store },
-              { id: 'mgahawa', label: 'Mgahawa / Bar', icon: Utensils },
-              { id: 'hotel', label: 'Hotel & Lodging', icon: Building2 },
+              { id: 'duka', label: 'Duka', icon: Store },
+              { id: 'mgahawa', label: 'Mgahawa', icon: Utensils },
+              { id: 'hotel', label: 'Hoteli', icon: Building2 },
             ].map((cat) => (
               <button
                 key={cat.id}
                 type="button"
                 onClick={() => setFormData({ ...formData, businessCategory: cat.id as any })}
-                className={`min-h-[68px] py-3 px-2 rounded-2xl border flex flex-col items-center justify-center gap-1.5 transition-all text-xs font-semibold cursor-pointer ${
+                className={`min-h-[60px] py-2.5 px-2 rounded-xl border flex flex-col items-center justify-center gap-1.5 transition-all text-xs font-semibold whitespace-nowrap cursor-pointer ${
                   formData.businessCategory === cat.id
-                    ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400 shadow-sm'
-                    : 'bg-[#16171d] border-white/10 text-zinc-400 hover:border-white/25 hover:text-zinc-200'
+                    ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400'
+                    : 'bg-[#14151a] border-white/10 text-zinc-400 hover:border-white/25 hover:text-zinc-200'
                 }`}
               >
                 <cat.icon
-                  className={`w-4 h-4 ${
+                  className={`w-4 h-4 shrink-0 ${
                     formData.businessCategory === cat.id ? 'text-cyan-300' : 'text-zinc-400'
                   }`}
                 />
-                <span className="text-center leading-tight">{cat.label}</span>
+                <span>{cat.label}</span>
               </button>
             ))}
           </div>
@@ -205,10 +205,10 @@ export default function RegisterMerchantPOS() {
               <Input
                 type="text"
                 required
-                placeholder="Mf. Shoppers Plaza Mikocheni"
+                placeholder="Mf. Shoppers Mikocheni"
                 value={formData.businessName}
                 onChange={(e) => setFormData({ ...formData, businessName: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20"
               />
             </div>
           </div>
@@ -225,7 +225,7 @@ export default function RegisterMerchantPOS() {
                 placeholder="Mf. Zawadi Said"
                 value={formData.ownerName}
                 onChange={(e) => setFormData({ ...formData, ownerName: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20"
               />
             </div>
           </div>
@@ -242,7 +242,7 @@ export default function RegisterMerchantPOS() {
                 placeholder="0713 000 222"
                 value={formData.phone}
                 onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono tabular-nums"
               />
             </div>
           </div>
@@ -256,7 +256,7 @@ export default function RegisterMerchantPOS() {
                 placeholder="pos@duka.co.tz"
                 value={formData.email}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20"
               />
             </div>
           </div>
@@ -275,7 +275,7 @@ export default function RegisterMerchantPOS() {
                 placeholder="Dar es Salaam, Masaki"
                 value={formData.location}
                 onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20"
               />
             </div>
           </div>
@@ -292,7 +292,7 @@ export default function RegisterMerchantPOS() {
                 placeholder="CRDB Bank / M-Pesa Biashara"
                 value={formData.settlementAccount}
                 onChange={(e) => setFormData({ ...formData, settlementAccount: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 text-xs"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 text-xs"
               />
             </div>
           </div>
@@ -311,13 +311,13 @@ export default function RegisterMerchantPOS() {
                 placeholder="PIN tarakimu 4 au 6"
                 value={formData.pin}
                 onChange={(e) => setFormData({ ...formData, pin: e.target.value })}
-                className="pl-10 pr-12 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono"
+                className="pl-10 pr-12 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono tabular-nums"
               />
               <button
                 type="button"
                 onClick={() => setShowPin(!showPin)}
                 aria-label={showPin ? 'Ficha PIN' : 'Onyesha PIN'}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
               >
                 {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -334,7 +334,7 @@ export default function RegisterMerchantPOS() {
                 placeholder="Rudia PIN"
                 value={formData.confirmPin}
                 onChange={(e) => setFormData({ ...formData, confirmPin: e.target.value })}
-                className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono"
+                className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono tabular-nums"
               />
             </div>
           </div>
@@ -343,21 +343,21 @@ export default function RegisterMerchantPOS() {
         <Button
           type="submit"
           disabled={loading}
-          className="w-full h-13 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-zinc-950 font-bold text-sm shadow-lg shadow-cyan-500/25 active:scale-[0.99] transition-all mt-2 cursor-pointer"
+          className="w-full h-12 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-zinc-950 font-bold text-sm shadow-lg shadow-cyan-500/25 active:scale-[0.99] transition-all mt-2 whitespace-nowrap cursor-pointer"
         >
           {loading ? (
-            <Loader2 className="w-5 h-5 animate-spin mr-2" />
+            <Loader2 className="w-5 h-5 animate-spin mr-2 shrink-0" />
           ) : (
-            <CheckCircle2 className="w-5 h-5 mr-2" />
+            <CheckCircle2 className="w-5 h-5 mr-2 shrink-0" />
           )}
-          <span>{loading ? 'Inasajili Merchant POS...' : 'Fungua Terminal ya POS Sasa'}</span>
+          <span>{loading ? 'Inasajili Merchant POS...' : 'Fungua Terminal ya POS'}</span>
         </Button>
 
         <div className="pt-4 border-t border-white/[0.08] text-center text-xs text-zinc-400 space-y-2">
           <p>
             Tayari una akaunti ya Biashara/POS?{' '}
             <Link to="/merchant/login" className="text-cyan-400 font-semibold hover:underline">
-              Ingia kwenye POS Terminal
+              Ingia POS Terminal
             </Link>
           </p>
           <p>

@@ -89,18 +89,17 @@ export default function MerchantLogin() {
         },
       ]}
     >
-      <form onSubmit={handleLogin} className="space-y-5">
-        <div className="p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-between gap-3">
+      <form onSubmit={handleLogin} className="space-y-4">
+        <div className="pb-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-cyan-500/20 text-cyan-300 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-cyan-500/15 text-cyan-300 flex items-center justify-center shrink-0">
               <ScanFace className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-bold text-cyan-200 truncate">Kaunta ya Malipo</p>
-              <p className="text-[11px] text-cyan-300/80 truncate">FacePay &bull; NFCPay &bull; PalmPay</p>
+              <p className="text-xs font-bold text-white truncate">Kaunta ya Malipo</p>
+              <p className="text-[11px] text-zinc-400 truncate">FacePay &middot; NFCPay &middot; PalmPay &middot; TRA EFD</p>
             </div>
           </div>
-          <span className="text-[11px] font-semibold text-cyan-300 shrink-0">TRA EFD Ready</span>
         </div>
 
         <div className="space-y-1.5">
@@ -115,7 +114,7 @@ export default function MerchantLogin() {
               placeholder="0713 000 222 au pos@duka.co.tz"
               value={phoneOrEmail}
               onChange={(e) => setPhoneOrEmail(e.target.value)}
-              className="pl-10 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono"
+              className="pl-10 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono tabular-nums"
             />
           </div>
         </div>
@@ -132,13 +131,13 @@ export default function MerchantLogin() {
               placeholder="Weka PIN ya POS"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
-              className="pl-10 pr-12 h-12 rounded-2xl bg-[#16171d] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono"
+              className="pl-10 pr-12 h-12 rounded-xl bg-[#14151a] border border-white/10 text-white placeholder:text-zinc-500 focus-visible:border-cyan-500 focus-visible:ring-cyan-500/20 font-mono tabular-nums"
             />
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
               aria-label={showPassword ? 'Ficha PIN' : 'Onyesha PIN'}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-zinc-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
             >
               {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
@@ -148,12 +147,12 @@ export default function MerchantLogin() {
         <Button
           type="submit"
           disabled={loading}
-          className="w-full h-13 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-zinc-950 font-bold text-sm shadow-lg shadow-cyan-500/25 active:scale-[0.99] transition-all cursor-pointer"
+          className="w-full h-12 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-500 hover:from-cyan-400 hover:to-blue-400 text-zinc-950 font-bold text-sm shadow-lg shadow-cyan-500/25 active:scale-[0.99] transition-all whitespace-nowrap cursor-pointer"
         >
           {loading ? (
-            <Loader2 className="w-5 h-5 animate-spin mr-2" />
+            <Loader2 className="w-5 h-5 animate-spin mr-2 shrink-0" />
           ) : (
-            <ScanFace className="w-5 h-5 mr-2" />
+            <ScanFace className="w-5 h-5 mr-2 shrink-0" />
           )}
           <span>{loading ? 'Inafungua terminal ya POS...' : 'Fungua Kaunta ya POS'}</span>
         </Button>
@@ -165,12 +164,12 @@ export default function MerchantLogin() {
               Sajili Merchant POS
             </Link>
           </p>
-          <div className="flex items-center justify-center gap-4 pt-1">
-            <Link to="/wakala/login" className="text-emerald-400 font-semibold hover:underline">
+          <div className="flex items-center justify-center gap-3 pt-1 flex-wrap">
+            <Link to="/wakala/login" className="text-emerald-400 font-semibold hover:underline whitespace-nowrap">
               Wakala Login
             </Link>
             <span className="text-zinc-600">&middot;</span>
-            <Link to="/login" className="text-orange-400 font-semibold hover:underline">
+            <Link to="/login" className="text-orange-400 font-semibold hover:underline whitespace-nowrap">
               Akaunti ya Mteja
             </Link>
           </div>

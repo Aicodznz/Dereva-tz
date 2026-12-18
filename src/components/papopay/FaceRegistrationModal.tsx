@@ -48,6 +48,7 @@ import {
   setVideoTorchEnabled,
   stopMediaStream,
 } from '../../lib/mobileCamera';
+import { prefetchFaceModels, triggerSwModelPrecache } from '../../lib/biometricPreload';
 
 interface FaceRegistrationModalProps {
   isOpen: boolean;
@@ -264,7 +265,8 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       setPin('');
       const generatedId = `EMB-TZ-${Math.floor(1000 + Math.random() * 9000)}-REG`;
       setEmbeddingId(generatedId);
-      ensureFaceModelsLoaded().catch(() => {});
+      void triggerSwModelPrecache(true);
+      void prefetchFaceModels(true);
       speak('Karibu kwenye usajili wa uso wa PapoPay. Jaza taarifa zako kisha upige picha 5 za uhakika.');
     } else if (!isOpen) {
       stopCamera();

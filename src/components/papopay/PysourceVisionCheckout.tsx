@@ -13,6 +13,11 @@ import { PalmRegistrationModal } from './PalmRegistrationModal';
 import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
 import { ensurePalmModelsLoaded } from '../../lib/palmBiometrics';
 import {
+  prefetchFaceModels,
+  prefetchPalmModels,
+  triggerSwModelPrecache
+} from '../../lib/biometricPreload';
+import {
   subscribeEnrolledFaceCustomers,
   identifyCustomerByPalm,
   recordWakalaFaceTransaction,
@@ -278,7 +283,9 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
   // Subscribe to registered customers for Palm Pay 1:N checkout verification
   useEffect(() => {
     if (!isOpen) return;
-    ensurePalmModelsLoaded().catch(() => {});
+    triggerSwModelPrecache(true);
+    prefetchPalmModels(true).catch(() => ensurePalmModelsLoaded().catch(() => {}));
+    prefetchFaceModels(true).catch(() => {});
     const unsub = subscribeEnrolledFaceCustomers((loaded) => {
       setPalmCandidates(loaded.filter((c) => c.hasPalmEnrolled));
     });
@@ -297,12 +304,14 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
 
     if (isOpen && isPalmVerifyOpen) {
       setPalmVerifyStatus('scanning');
-      navigator.mediaDevices
-        .getUserMedia({
+      Promise.all([
+        navigator.mediaDevices.getUserMedia({
           video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
           audio: false
-        })
-        .then((stream) => {
+        }),
+        prefetchPalmModels(true).catch(() => ensurePalmModelsLoaded().catch(() => {}))
+      ])
+        .then(([stream]) => {
           if (!active) {
             stream.getTracks().forEach((t) => t.stop());
             return;
@@ -1020,8 +1029,16 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
                 <button
                   type="button"
                   disabled={activeItems.length === 0 || isProcessingPayment}
+                  onMouseEnter={() => {
+                    if (paymentMethod === 'palm') prefetchPalmModels(true).catch(() => {});
+                    if (paymentMethod === 'face') prefetchFaceModels(true).catch(() => {});
+                  }}
+                  onTouchStart={() => {
+                    if (paymentMethod === 'palm') prefetchPalmModels(true).catch(() => {});
+                    if (paymentMethod === 'face') prefetchFaceModels(true).catch(() => {});
+                  }}
                   onClick={handleProcessCheckout}
-                  className="w-full py-4 px-6 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-neutral-950 font-black text-sm uppercase tracking-wider shadow-xl shadow-teal-500/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-50 disabled:pointer-events-none"
+                  className="w-full min-h-[48px] py-4 px-6 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-neutral-950 font-black text-sm uppercase tracking-wider shadow-xl shadow-teal-500/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap"
                 >
                   {isProcessingPayment ? (
                     <>
