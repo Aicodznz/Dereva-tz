@@ -1,3 +1,4 @@
+import { showConfirm } from '../lib/confirmDialog';
 import React, { useEffect, useState, useRef } from 'react';
 import { db, auth } from '../firebase';
 import { 
@@ -300,7 +301,7 @@ export default function Notifications() {
   // Delete all notifications
   const deleteAllNotifications = async () => {
     if (!user || notifications.length === 0) return;
-    if (!window.confirm("Je, una uhakika unataka kufuta taarifa zote?")) {
+    if (!(await showConfirm({ title: "Futa Taarifa Zote", message: "Je, una uhakika unataka kufuta taarifa zote?", confirmLabel: "Futa Zote", cancelLabel: "Ghairi", tone: "danger" }))) {
       return;
     }
 

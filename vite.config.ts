@@ -44,6 +44,44 @@ export default defineConfig(({mode}) => {
       },
       dedupe: ['react', 'react-dom'],
     },
+    build: {
+      chunkSizeWarningLimit: 1200,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('react-dom') || id.includes('react-router') || /\/react\//.test(id)) {
+              return 'vendor-react';
+            }
+            if (id.includes('firebase')) {
+              return 'vendor-firebase';
+            }
+            if (id.includes('mapbox-gl') || id.includes('maplibre-gl')) {
+              return 'vendor-maps-gl';
+            }
+            if (id.includes('leaflet') || id.includes('pmtiles')) {
+              return 'vendor-leaflet';
+            }
+            if (id.includes('/three/')) {
+              return 'vendor-three';
+            }
+            if (id.includes('@vladmandic/face-api') || id.includes('@mediapipe/tasks-vision')) {
+              return 'vendor-biometrics';
+            }
+            if (id.includes('recharts') || id.includes('d3-')) {
+              return 'vendor-charts';
+            }
+            if (id.includes('motion')) {
+              return 'vendor-motion';
+            }
+            if (id.includes('qr-code-styling') || id.includes('qrcode') || id.includes('jsqr')) {
+              return 'vendor-qr';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     optimizeDeps: {
       entries: ['index.html'],
       include: ['react', 'react-dom', 'motion/react', 'lucide-react', 'react-router-dom'],

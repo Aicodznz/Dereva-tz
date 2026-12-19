@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect } from 'react';
 import { 
   Plus, Edit, Trash2, Copy, ArrowUp, ArrowDown, GripVertical, 
@@ -448,9 +449,9 @@ export const WidgetCanvasBuilder: React.FC = () => {
   };
 
   // Reset handler
-  const handleResetToDefault = () => {
+  const handleResetToDefault = async () => {
     const preset = CHANNEL_PRESETS[activeChannel] || CHANNEL_PRESETS.grocery;
-    if (confirm(`Je, unataka kurejesha mpangilio wa awali wa "${activeChannel}"?`)) {
+    if (await showConfirm({ title: "Rejesha Mpangilio", message: `Je, unataka kurejesha mpangilio wa awali wa "${activeChannel}"?`, confirmLabel: "Rejesha", cancelLabel: "Ghairi", tone: "warning" })) {
       setWidgets(preset);
       localStorage.setItem(`omniserve_canvas_widgets_${activeChannel}`, JSON.stringify(preset));
       toast.success("Mpangilio umerudishwa!");
@@ -541,8 +542,8 @@ export const WidgetCanvasBuilder: React.FC = () => {
     toast.success(`Widget "${widget.title}" imenakiliwa!`);
   };
 
-  const handleDelete = (id: string, title: string) => {
-    if (confirm(`Una uhakika unataka kufuta "${title}"?`)) {
+  const handleDelete = async (id: string, title: string) => {
+    if (await showConfirm({ title: "Futa Wijeti", message: `Una uhakika unataka kufuta "${title}"?`, confirmLabel: "Futa", cancelLabel: "Ghairi", tone: "danger" })) {
       const remaining = widgets.filter(w => w.id !== id);
       remaining.forEach((w, idx) => { w.order = idx + 1; });
       setWidgets(remaining);

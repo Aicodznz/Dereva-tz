@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -395,7 +396,7 @@ export default function PapoShareStendiModal({
 
   const handleCloseTrip = async () => {
     if (!activeRoute) return;
-    if (confirm("Je, una uhakika unataka kufunga au kughairi safari hii ya stendi?")) {
+    if (await showConfirm({ title: "Funga Safari ya Stendi", message: "Je, una uhakika unataka kufunga au kughairi safari hii ya stendi?", confirmLabel: "Funga Safari", cancelLabel: "Ghairi", tone: "warning" })) {
       try {
         await updateStandRouteStatus(driverId, 'cancelled');
         toast.info("Safari ya stendi imefungwa.");
@@ -445,9 +446,13 @@ export default function PapoShareStendiModal({
 
   const handleDropoffPassenger = async (passengerId: string, name: string, dropoffName: string, fare: number) => {
     if (!activeRoute) return;
-    const isConfirm = window.confirm(
-      `Je, unathibitisha kuwa abiria "${name}" amefika na kuteremka kwenye kituo cha "${dropoffName}"?\nNauli: TZS ${fare.toLocaleString()}`
-    );
+    const isConfirm = await showConfirm({
+      title: "Thibitisha Abiria Ameshuka",
+      message: `Je, unathibitisha kuwa abiria "${name}" amefika na kuteremka kwenye kituo cha "${dropoffName}"?\nNauli: TZS ${fare.toLocaleString()}`,
+      confirmLabel: "Ndiyo, Ameshuka",
+      cancelLabel: "Hapana",
+      tone: "default",
+    });
     if (!isConfirm) return;
 
     setDroppingPassengerId(passengerId);
@@ -896,9 +901,9 @@ export default function PapoShareStendiModal({
                       </button>
                     ) : (
                       <button
-                        onClick={() => {
+                        onClick={async () => {
                           if (activePassengers.length > 0) {
-                            const isProceed = window.confirm(`Kuna abiria ${activePassengers.length} bado wapo kwenye chombo. Je, una uhakika wote wameshuka vituoni mwao na unataka kukamilisha safari yote sasa?`);
+                            const isProceed = await showConfirm({ title: "Kamilisha Safari Yote", message: `Kuna abiria ${activePassengers.length} bado wapo kwenye chombo. Je, una uhakika wote wameshuka vituoni mwao na unataka kukamilisha safari yote sasa?`, confirmLabel: "Kamilisha", cancelLabel: "Ghairi", tone: "warning" });
                             if (!isProceed) return;
                           }
                           updateStandRouteStatus(driverId, 'completed');

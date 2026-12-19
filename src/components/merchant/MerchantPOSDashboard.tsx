@@ -25,6 +25,7 @@ import {
 } from '../papopay/livenessChallenge';
 import { captureFrozenVideoCanvas, ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
 import { ensurePalmModelsLoaded, PalmTemplateEntry } from '../../lib/palmBiometrics';
+import { prefetchFaceModels, prefetchPalmModels, triggerSwModelPrecache } from '../../lib/biometricPreload';
 import {
   getBiometricRequestHeaders,
   subscribeEnrolledFaceCustomers,
@@ -366,6 +367,9 @@ export default function MerchantPOSDashboard() {
   };
 
   useEffect(() => {
+    triggerSwModelPrecache(true);
+    void prefetchFaceModels(true);
+    void prefetchPalmModels(true);
     ensureFaceModelsLoaded().catch(() => {});
     ensurePalmModelsLoaded().catch(() => {});
     const unsub = subscribeEnrolledFaceCustomers((loaded: RegisteredFaceCustomer[]) => {
@@ -1502,42 +1506,38 @@ export default function MerchantPOSDashboard() {
   if (!user) return <Navigate to="/merchant/login" replace />;
 
   return (
-    <div className="min-h-screen bg-[#060a12] text-white flex flex-col">
+    <div className="min-h-screen bg-[#060a12] text-white flex flex-col w-full max-w-full overflow-x-hidden">
       {/* TOP POS HEADER */}
       <header className="border-b border-white/10 bg-[#0a1120] sticky top-0 z-40 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-cyan-500/20 border border-cyan-400 text-cyan-400 flex items-center justify-center shadow-lg shadow-cyan-500/20">
-              <ScanFace className="w-6 h-6" />
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-cyan-500/20 border border-cyan-400/60 text-cyan-400 flex items-center justify-center shrink-0">
+              <ScanFace className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-black tracking-tight text-white">
-                  PapoPay Merchant POS
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <h1 className="text-sm sm:text-lg font-bold tracking-tight text-white whitespace-nowrap">
+                  PapoPay POS
                 </h1>
-                <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-mono font-bold border border-cyan-500/30">
+                <span className="text-[10px] sm:text-xs font-mono text-cyan-300 tabular-nums whitespace-nowrap">
                   {merchantProfile.posTerminalId}
                 </span>
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-400/10 text-emerald-400 text-[10px] font-bold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Kaunta Ipo Tayari
-                </span>
               </div>
-              <p className="text-xs text-neutral-400 flex items-center gap-2 mt-0.5">
-                <span>{merchantProfile.merchantStoreName}</span>
-                <span>&bull;</span>
-                <span className="flex items-center gap-1 text-neutral-500"><MapPin className="w-3 h-3" /> {formatLocationText(merchantProfile.location, 'Tanzania')}</span>
+              <p className="text-[10px] sm:text-xs text-neutral-400 flex items-center gap-1.5 mt-0.5 truncate">
+                <span className="truncate max-w-[140px] sm:max-w-xs">{merchantProfile.merchantStoreName}</span>
+                <span className="hidden sm:inline" aria-hidden="true">·</span>
+                <span className="hidden sm:flex items-center gap-1 text-neutral-500 truncate"><MapPin className="w-3 h-3 shrink-0" /> {formatLocationText(merchantProfile.location, 'Tanzania')}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <PWAInstallButton variant="dark" compact label="App ya POS" />
 
             <button
               type="button"
               onClick={() => setSoundEnabled(!soundEnabled)}
-              className="w-10 h-10 rounded-2xl bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors"
+              className="min-h-[40px] min-w-[40px] rounded-xl bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
               title={soundEnabled ? 'Zima sauti' : 'Washa sauti'}
             >
               {soundEnabled ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4" />}
@@ -1546,7 +1546,7 @@ export default function MerchantPOSDashboard() {
             {profile?.role === 'admin' && (
               <Link
                 to="/wakala/dashboard"
-                className="hidden sm:flex px-3 py-2 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-emerald-400 items-center gap-1.5 transition-colors"
+                className="hidden sm:flex min-h-[40px] px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-emerald-400 items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <Store className="w-3.5 h-3.5" />
                 <span>Portal ya Wakala</span>
@@ -1562,10 +1562,10 @@ export default function MerchantPOSDashboard() {
                 toast.info("Umetoka kwenye Merchant POS.");
                 navigate('/merchant/login', { replace: true });
               }}
-              className="p-2.5 sm:px-3.5 sm:py-2 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 font-bold text-xs flex items-center gap-1.5 transition-colors"
+              className="min-h-[40px] min-w-[40px] sm:px-3.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               title="Ondoka kwenye POS"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4 shrink-0" />
               <span className="hidden sm:inline">Toka POS</span>
             </button>
           </div>
@@ -1573,24 +1573,24 @@ export default function MerchantPOSDashboard() {
       </header>
 
       {/* METRICS & SETTLEMENT BAR */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 w-full">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3 sm:py-5 w-full">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           {/* Card 1: Merchant Wallet & Unsettled Sales */}
-          <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-br from-[#09152a] to-[#07101f] border border-cyan-500/30 shadow-lg flex flex-col justify-between">
+          <div className="col-span-2 sm:col-span-1 p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#09152a] to-[#07101f] border border-cyan-500/30 shadow-lg flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs uppercase font-bold text-neutral-400">Salio la Duka (Seva)</span>
+              <span className="text-[11px] sm:text-xs font-semibold text-neutral-400">Salio la Duka</span>
               {merchantFeeRate > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-white/5 text-[10px] font-mono text-neutral-400">
+                <span className="text-[11px] font-mono text-neutral-400 tabular-nums whitespace-nowrap">
                   Ada {merchantFeeRate}%
                 </span>
               )}
             </div>
-            <div className="my-2">
-              <div className="text-2xl sm:text-3xl font-black font-mono text-cyan-300">
+            <div className="my-1.5 sm:my-2">
+              <div className="text-xl sm:text-2xl lg:text-3xl font-bold font-mono tabular-nums text-cyan-300 truncate">
                 TZS {merchantUnsettledBalance.toLocaleString()}
               </div>
-              <p className="text-[11px] text-neutral-400 mt-0.5">
-                Mauzo ya Leo: <strong className="text-white">TZS {todaySales.toLocaleString()}</strong> &bull; Jumla: TZS {merchantTotalSales.toLocaleString()}
+              <p className="text-[11px] text-neutral-400 mt-0.5 tabular-nums">
+                Leo: <strong className="text-white">TZS {todaySales.toLocaleString()}</strong> · Jumla: TZS {merchantTotalSales.toLocaleString()}
               </p>
             </div>
             <button
@@ -1599,40 +1599,40 @@ export default function MerchantPOSDashboard() {
                 setSettlementAmountInput(String(Math.max(0, merchantUnsettledBalance)));
                 setIsSettlementModalOpen(true);
               }}
-              className="mt-1 py-2 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="mt-1 min-h-[42px] py-2 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <CreditCard className="w-3.5 h-3.5" />
-              <span>Toa kwenda Benki / M-Pesa</span>
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
+              <span>Toa kwenda Benki / Simu</span>
             </button>
           </div>
 
           {/* Card 2: Customers Served */}
-          <div className="p-4 sm:p-5 rounded-3xl bg-[#091222] border border-white/10 shadow-lg flex flex-col justify-between">
-            <span className="text-xs uppercase font-bold text-neutral-400">Wateja Waliohudumiwa</span>
-            <div className="my-2">
-              <div className="text-2xl sm:text-3xl font-black font-mono text-white">
-                {todayCustomers} Wateja
+          <div className="p-3 sm:p-5 rounded-2xl sm:rounded-3xl bg-[#091222] border border-white/10 shadow-lg flex flex-col justify-between">
+            <span className="text-[11px] sm:text-xs font-semibold text-neutral-400 truncate">Wateja Leo</span>
+            <div className="my-1.5 sm:my-2">
+              <div className="text-lg sm:text-2xl lg:text-3xl font-bold font-mono tabular-nums text-white truncate">
+                {todayCustomers}
               </div>
-              <p className="text-[11px] text-emerald-400 mt-0.5 font-bold">Wastani: Sekunde 2 kwa Bili</p>
+              <p className="text-[11px] text-emerald-400 mt-0.5 font-medium truncate">Wastani: Sekunde 2</p>
             </div>
-            <span className="text-[11px] text-neutral-400 font-mono">Bila Foleni Kaunta</span>
+            <span className="text-[11px] text-neutral-400 truncate">Bila Foleni Kaunta</span>
           </div>
 
           {/* Card 3: Average Bill */}
-          <div className="p-4 sm:p-5 rounded-3xl bg-[#091222] border border-white/10 shadow-lg flex flex-col justify-between">
-            <span className="text-xs uppercase font-bold text-neutral-400">Wastani wa Bili (Ticket Size)</span>
-            <div className="my-2">
-              <div className="text-2xl sm:text-3xl font-black font-mono text-emerald-400">
+          <div className="p-3 sm:p-5 rounded-2xl sm:rounded-3xl bg-[#091222] border border-white/10 shadow-lg flex flex-col justify-between">
+            <span className="text-[11px] sm:text-xs font-semibold text-neutral-400 truncate">Wastani wa Bili</span>
+            <div className="my-1.5 sm:my-2">
+              <div className="text-lg sm:text-2xl lg:text-3xl font-bold font-mono tabular-nums text-emerald-400 truncate">
                 TZS {todayCustomers > 0 ? Math.round(todaySales / todayCustomers).toLocaleString() : '0'}
               </div>
-              <p className="text-[11px] text-neutral-400 mt-0.5">Kwa kila ununuzi wa mteja</p>
+              <p className="text-[11px] text-neutral-400 mt-0.5 truncate">Kwa kila ununuzi</p>
             </div>
-            <span className="text-[11px] text-cyan-400 font-mono font-bold">BOT &amp; TRA EFD Verified</span>
+            <span className="text-[11px] text-cyan-400 font-medium truncate">EFD Tayari</span>
           </div>
 
           {/* Card 4: Business Category Switcher */}
-          <div className="p-4 sm:p-5 rounded-3xl bg-[#091222] border border-white/10 shadow-lg flex flex-col justify-between">
-            <span className="text-xs uppercase font-bold text-neutral-400">Aina ya Kaunta Yako</span>
+          <div className="col-span-2 sm:col-span-1 p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl bg-[#091222] border border-white/10 shadow-lg flex flex-col justify-between">
+            <span className="text-[11px] sm:text-xs font-semibold text-neutral-400">Aina ya Kaunta Yako</span>
             <div className="grid grid-cols-3 gap-1.5 my-2">
               <button
                 type="button"
@@ -1679,32 +1679,32 @@ export default function MerchantPOSDashboard() {
         </div>
 
         {/* MERCHANT NAVIGATION TABS (SEPARATE FROM WAKALA) */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="mt-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-white/10 pb-3">
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 no-scrollbar">
             <button
               type="button"
               onClick={() => { setMerchantTab('pos'); triggerHapticTap(); }}
-              className={`px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer ${
+              className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 merchantTab === 'pos'
-                  ? 'bg-cyan-500 text-neutral-950 shadow-lg shadow-cyan-500/25'
-                  : 'bg-white/5 text-neutral-400 hover:text-white'
+                  ? 'bg-cyan-500 text-neutral-950 shadow-md'
+                  : 'bg-white/5 text-neutral-300 hover:text-white'
               }`}
             >
-              <ShoppingBag className="w-4 h-4" />
-              <span>1. Kaunta ya Mauzo</span>
+              <ShoppingBag className="w-4 h-4 shrink-0" />
+              <span>Kaunta ya Mauzo</span>
             </button>
 
             <button
               type="button"
               onClick={() => { setMerchantTab('customers'); triggerHapticTap(); }}
-              className={`px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer ${
+              className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                 merchantTab === 'customers'
-                  ? 'bg-emerald-500 text-neutral-950 shadow-lg shadow-emerald-500/25'
-                  : 'bg-white/5 text-neutral-400 hover:text-white'
+                  ? 'bg-emerald-500 text-neutral-950 shadow-md'
+                  : 'bg-white/5 text-neutral-300 hover:text-white'
               }`}
             >
-              <Users className="w-4 h-4" />
-              <span>2. Wateja Niliowasajili ({myRegisteredCustomers.length})</span>
+              <Users className="w-4 h-4 shrink-0" />
+              <span>Wateja ({myRegisteredCustomers.length})</span>
             </button>
 
             <button

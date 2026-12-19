@@ -15,6 +15,7 @@ import { PalmRegistrationModal } from './PalmRegistrationModal';
 import { AirVirtualKeyboard } from './AirVirtualKeyboard';
 import { captureFrozenVideoCanvas, ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
 import { ensurePalmModelsLoaded, PalmTemplateEntry } from '../../lib/palmBiometrics';
+import { prefetchFaceModels, prefetchPalmModels, triggerSwModelPrecache } from '../../lib/biometricPreload';
 import {
   subscribeEnrolledFaceCustomers,
   identifyCustomerFromCamera,
@@ -209,25 +210,39 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
     setIsCameraOpen(false);
   };
 
+  const warmKioskBiometricModels = () => {
+    triggerSwModelPrecache(true);
+    void prefetchFaceModels(true);
+    void prefetchPalmModels(true);
+  };
+
   const startCamera = async (): Promise<boolean> => {
     try {
       stopCamera();
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false
-        });
-      } catch {
+      const modelWarmPromise =
+        biometricMode === 'palm'
+          ? prefetchPalmModels(true).catch(() => {})
+          : prefetchFaceModels(true).catch(() => {});
+
+      const getStream = async (): Promise<MediaStream> => {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user' },
+          return await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
             audio: false
           });
         } catch {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          try {
+            return await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: 'user' },
+              audio: false
+            });
+          } catch {
+            return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          }
         }
-      }
+      };
+
+      const [stream] = await Promise.all([getStream(), modelWarmPromise]);
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -248,6 +263,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    warmKioskBiometricModels();
     ensureFaceModelsLoaded().catch(() => {});
     ensurePalmModelsLoaded().catch(() => {});
     const unsub = subscribeEnrolledFaceCustomers((loaded: RegisteredFaceCustomer[]) => {
@@ -702,10 +718,10 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
           </div>
 
           {/* Main Grid: Left is Camera HUD, Right is Transaction / Profile Details */}
-          <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="p-3 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
             
             {/* LEFT: Live Terminal Camera Viewport (7 Cols) */}
-            <div className="lg:col-span-7 flex flex-col space-y-4">
+            <div className="lg:col-span-7 flex flex-col space-y-3 sm:space-y-4">
               <div className={`relative aspect-[4/3] rounded-3xl overflow-hidden bg-black border-2 shadow-inner flex items-center justify-center ${
                 biometricMode === 'palm' ? 'border-emerald-500/45' : 'border-cyan-500/40'
               }`}>
@@ -829,10 +845,13 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                     <button
                       type="button"
                       disabled={isScanning}
+                      onPointerEnter={warmKioskBiometricModels}
+                      onTouchStart={warmKioskBiometricModels}
+                      onFocus={warmKioskBiometricModels}
                       onClick={() => startCamera()}
-                      className="px-5 py-3 rounded-2xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg flex items-center gap-2 cursor-pointer active:scale-95 transition-all disabled:opacity-50"
+                      className="min-h-[44px] px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-bold text-xs shadow-lg flex items-center gap-2 whitespace-nowrap cursor-pointer active:scale-95 transition-all disabled:opacity-50"
                     >
-                      <Camera className="w-4 h-4" />
+                      <Camera className="w-4 h-4 shrink-0" />
                       <span>Washa Kamera Kuskani</span>
                     </button>
                   </div>
@@ -966,11 +985,11 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                     <div className="w-16 h-16 rounded-full bg-amber-500 text-neutral-950 flex items-center justify-center mb-3 shadow-[0_0_35px_#f59e0b] animate-bounce">
                       <UserX className="w-8 h-8 stroke-[2.5]" />
                     </div>
-                    <span className="px-3 py-1 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-mono font-black border border-amber-500/40 uppercase mb-1">
-                      Lango Limefungwa &bull; Not Registered
-                    </span>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">
-                      {biometricMode === 'palm' ? 'KIGANJA CHAKO HAKIJASAJILIWA!' : 'USO WAKO HAUJASAJILIWA!'}
+                    <p className="text-amber-300 text-xs font-mono font-semibold mb-1">
+                      Lango Limefungwa · Haijasajiliwa
+                    </p>
+                    <h3 className="text-lg sm:text-2xl font-bold text-white">
+                      {biometricMode === 'palm' ? 'Kiganja chako hakijasajiliwa' : 'Uso wako haujasajiliwa'}
                     </h3>
                     <p className="text-amber-200 text-xs font-medium mt-1 max-w-sm">
                       {biometricMode === 'palm'
@@ -1008,6 +1027,9 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                 <button
                   type="button"
                   disabled={isScanning}
+                  onPointerEnter={warmKioskBiometricModels}
+                  onTouchStart={warmKioskBiometricModels}
+                  onFocus={warmKioskBiometricModels}
                   onClick={async () => {
                     if (!isCameraOpenRef.current) {
                       const ok = await startCamera();
@@ -1027,7 +1049,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
                     }
                     await runFrozenKioskScan();
                   }}
-                  className="flex-1 min-h-[46px] py-3.5 px-6 rounded-2xl bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-black text-sm shadow-xl shadow-cyan-600/30 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60 cursor-pointer"
+                  className="flex-1 min-h-[46px] py-3 px-5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-sm shadow-lg flex items-center justify-center gap-2 whitespace-nowrap active:scale-[0.98] transition-all disabled:opacity-60 cursor-pointer tabular-nums"
                 >
                   {isScanning ? (
                     <>

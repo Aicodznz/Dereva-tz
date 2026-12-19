@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -238,7 +239,7 @@ export default function PapoShareStendiRiderView({
     const ticketCode = p.ticketCode || `STND-${(p.passengerId || '12345').slice(-5).toUpperCase()}`;
 
     const handleCancelMySeat = async () => {
-      const confirmCancel = window.confirm("Je, una uhakika unataka kughairi kiti hiki kwenye safari hii?");
+      const confirmCancel = await showConfirm({ title: "Ghairi Kiti", message: "Je, una uhakika unataka kughairi kiti hiki kwenye safari hii?", confirmLabel: "Ndiyo, Ghairi", cancelLabel: "Hapana", tone: "warning" });
       if (!confirmCancel) return;
       try {
         await cancelStandPassengerSeat(r.id, p.passengerId);

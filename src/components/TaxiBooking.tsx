@@ -1,3 +1,4 @@
+import { showConfirm } from '../lib/confirmDialog';
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
@@ -140,17 +141,25 @@ import { DriverArrivedScreen } from "./tegex/DriverArrivedScreen";
 import { LiveTripScreen } from "./tegex/LiveTripScreen";
 import { TripCompleteScreen } from "./tegex/TripCompleteScreen";
 import { RatingScreen } from "./tegex/RatingScreen";
-import { NfcTapPaymentModal } from "./tegex/NfcTapPaymentModal";
 import { checkNfcSupport } from "../utils/nfcPayment";
-import { WebRtcCallModal } from "./tegex/WebRtcCallModal";
 import { CallOptionsModal } from "./tegex/CallOptionsModal";
 import { IncomingCallBanner } from "./tegex/IncomingCallBanner";
 import { CallType, webrtcService } from "../utils/webrtcService";
 import { callNotificationService } from "../utils/callNotificationService";
 import { pushNotificationService } from "../utils/pushNotificationService";
-import PapoShareStendiRiderView from "./rider/PapoShareStendiRiderView";
 import PapoShareStendiLiveTracker from "./rider/PapoShareStendiLiveTracker";
-import { PapoShareSplitFareModal } from "./rider/PapoShareSplitFareModal";
+import { lazyWithRetry } from "../lib/lazyWithRetry";
+
+const NfcTapPaymentModal = lazyWithRetry(() =>
+  import("./tegex/NfcTapPaymentModal").then((m) => ({ default: m.NfcTapPaymentModal }))
+);
+const WebRtcCallModal = lazyWithRetry(() =>
+  import("./tegex/WebRtcCallModal").then((m) => ({ default: m.WebRtcCallModal }))
+);
+const PapoShareStendiRiderView = lazyWithRetry(() => import("./rider/PapoShareStendiRiderView"));
+const PapoShareSplitFareModal = lazyWithRetry(() =>
+  import("./rider/PapoShareSplitFareModal").then((m) => ({ default: m.PapoShareSplitFareModal }))
+);
 import { 
   listenActiveStandRoutes, 
   listenRiderActiveStandRoute, 
@@ -6205,20 +6214,22 @@ const getEndPin = (etaText: string) => {
 
                               {/* 2. PAPOSHARE STENDI (NEW FEATURE VIEW) */}
                               {papoShareSubOption === 'stendi' && (
-                                <PapoShareStendiRiderView
-                                  pickupLocation={pickup && pickupPos ? { name: pickup, lat: pickupPos[0], lng: pickupPos[1] } : null}
-                                  destinationLocation={destination && destPos ? { name: destination, lat: destPos[0], lng: destPos[1] } : null}
-                                  riderUser={user}
-                                  riderProfile={profile}
-                                  onSelectAutomaticMatch={() => setPapoShareSubOption('auto')}
-                                  onSelectSolo={() => setShareMode('solo')}
-                                  onTripConfirmed={(route, passenger) => {
-                                    setActiveStandTrip({ route, passenger });
-                                    setRecenterStandTrigger((prev) => prev + 1);
-                                    setStep('map');
-                                    toast.success(`🎉 Booking ya stendi imethibitishwa kwa ${route.driverName}! Njia na dereva vinafuatiliwa sasa kwenye ramani.`);
-                                  }}
-                                />
+                                <React.Suspense fallback={<div className="py-6 text-center text-xs text-muted-foreground">Inafungua stendi...</div>}>
+                                  <PapoShareStendiRiderView
+                                    pickupLocation={pickup && pickupPos ? { name: pickup, lat: pickupPos[0], lng: pickupPos[1] } : null}
+                                    destinationLocation={destination && destPos ? { name: destination, lat: destPos[0], lng: destPos[1] } : null}
+                                    riderUser={user}
+                                    riderProfile={profile}
+                                    onSelectAutomaticMatch={() => setPapoShareSubOption('auto')}
+                                    onSelectSolo={() => setShareMode('solo')}
+                                    onTripConfirmed={(route, passenger) => {
+                                      setActiveStandTrip({ route, passenger });
+                                      setRecenterStandTrigger((prev) => prev + 1);
+                                      setStep('map');
+                                      toast.success(`🎉 Booking ya stendi imethibitishwa kwa ${route.driverName}! Njia na dereva vinafuatiliwa sasa kwenye ramani.`);
+                                    }}
+                                  />
+                                </React.Suspense>
                               )}
                           </div>
                         </div>
@@ -6925,7 +6936,7 @@ const getEndPin = (etaText: string) => {
                 }}
                 onCancel={async () => {
                   if (isSpectator) return;
-                  if (window.confirm("Je, una uhakika unataka kukatisha safari hii ya sasa na kuanza upya?")) {
+                  if (await showConfirm({ title: "Katisha Safari", message: "Je, una uhakika unataka kukatisha safari hii ya sasa na kuanza upya?", confirmLabel: "Ndiyo, Katisha", cancelLabel: "Hapana", tone: "warning" })) {
                     await cancelRide();
                     setStep("map");
                     setRideId(null);
@@ -8236,34 +8247,42 @@ const getEndPin = (etaText: string) => {
         )}
       </AnimatePresence>
 
-      {/* PapoShare Carpool & Split Fare Modal */}
-      <PapoShareSplitFareModal
-        isOpen={showPapoSplitModal}
-        onClose={() => setShowPapoSplitModal(false)}
-        baseFare={selectedRide?.price || 8000}
-        pickupAddress={pickup || "Eneo lako la kuanzia"}
-        destinationAddress={destination || "Unapokwenda"}
-        rideId={activeRide?.id}
-        theme={theme === 'dark' ? 'dark' : 'light'}
-      />
+      {/* PapoShare Carpool & Split Fare Modal (Lazy Loaded) */}
+      {showPapoSplitModal && (
+        <React.Suspense fallback={null}>
+          <PapoShareSplitFareModal
+            isOpen={showPapoSplitModal}
+            onClose={() => setShowPapoSplitModal(false)}
+            baseFare={selectedRide?.price || 8000}
+            pickupAddress={pickup || "Eneo lako la kuanzia"}
+            destinationAddress={destination || "Unapokwenda"}
+            rideId={activeRide?.id}
+            theme={theme === 'dark' ? 'dark' : 'light'}
+          />
+        </React.Suspense>
+      )}
 
-      {/* Passenger NFC Tap to Pay Terminal Modal */}
-      <NfcTapPaymentModal
-        isOpen={showNfcPaymentModal}
-        amount={Number(activeRide?.fare) || selectedRide?.price || 3500}
-        rideId={activeRide?.id || rideId || undefined}
-        driverName={activeRide?.driverInfo?.name || (activeRide as any)?.driver?.name || "Dereva Papo Hapo"}
-        passengerName={profile?.displayName || user?.displayName || "Mteja"}
-        mode="passenger"
-        onClose={() => setShowNfcPaymentModal(false)}
-        onSuccess={(receipt) => {
-          setShowNfcPaymentModal(false);
-          toast.success(`✓ Malipo ya NFC TZS ${receipt.amount.toLocaleString()} yamethibitishwa!`);
-          if (step === 'completed' || step === 'arriving' || step === 'on_trip') {
-            handlePayment('nfc_tap');
-          }
-        }}
-      />
+      {/* Passenger NFC Tap to Pay Terminal Modal (Lazy Loaded) */}
+      {showNfcPaymentModal && (
+        <React.Suspense fallback={null}>
+          <NfcTapPaymentModal
+            isOpen={showNfcPaymentModal}
+            amount={Number(activeRide?.fare) || selectedRide?.price || 3500}
+            rideId={activeRide?.id || rideId || undefined}
+            driverName={activeRide?.driverInfo?.name || (activeRide as any)?.driver?.name || "Dereva Papo Hapo"}
+            passengerName={profile?.displayName || user?.displayName || "Mteja"}
+            mode="passenger"
+            onClose={() => setShowNfcPaymentModal(false)}
+            onSuccess={(receipt) => {
+              setShowNfcPaymentModal(false);
+              toast.success(`✓ Malipo ya NFC TZS ${receipt.amount.toLocaleString()} yamethibitishwa!`);
+              if (step === 'completed' || step === 'arriving' || step === 'on_trip') {
+                handlePayment('nfc_tap');
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
 
       {/* In-App Call Options Modal (WebRTC Voice, HD Video, or Cellular GSM) */}
       {activeRide && (
@@ -8321,35 +8340,39 @@ const getEndPin = (etaText: string) => {
             />
           )}
 
-          <WebRtcCallModal
-            isOpen={isWebRtcCallOpen}
-            onClose={() => {
-              setIsWebRtcCallOpen(false);
-              setIncomingCallData(null);
-              setAutoAnswerCall(false);
-              setShowIncomingBanner(false);
-              callNotificationService.closeNotification();
-            }}
-            rideId={activeRide.id || rideId || 'ride'}
-            currentUser={{
-              id: user?.uid || 'passenger',
-              name: profile?.displayName || (profile as any)?.name || user?.displayName || 'Mteja',
-              photo: profile?.photoURL || user?.photoURL || '',
-              role: 'passenger',
-              phone: profile?.phone || user?.phoneNumber || '',
-            }}
-            otherUser={{
-              id: activeRide.driverId || 'driver',
-              name: activeRide.driverInfo?.name || (activeRide as any)?.driver?.name || 'Dereva Papo Hapo',
-              photo: activeRide.driverInfo?.photo || (activeRide as any)?.driver?.photo || '',
-              role: 'driver',
-              phone: activeRide.driverInfo?.phone || (activeRide as any)?.driver?.phone || '',
-            }}
-            initialCallType={activeCallType}
-            isIncoming={!!incomingCallData}
-            incomingCallId={incomingCallData?.id}
-            autoAnswer={autoAnswerCall}
-          />
+          {isWebRtcCallOpen && (
+            <React.Suspense fallback={null}>
+              <WebRtcCallModal
+                isOpen={isWebRtcCallOpen}
+                onClose={() => {
+                  setIsWebRtcCallOpen(false);
+                  setIncomingCallData(null);
+                  setAutoAnswerCall(false);
+                  setShowIncomingBanner(false);
+                  callNotificationService.closeNotification();
+                }}
+                rideId={activeRide.id || rideId || 'ride'}
+                currentUser={{
+                  id: user?.uid || 'passenger',
+                  name: profile?.displayName || (profile as any)?.name || user?.displayName || 'Mteja',
+                  photo: profile?.photoURL || user?.photoURL || '',
+                  role: 'passenger',
+                  phone: profile?.phone || user?.phoneNumber || '',
+                }}
+                otherUser={{
+                  id: activeRide.driverId || 'driver',
+                  name: activeRide.driverInfo?.name || (activeRide as any)?.driver?.name || 'Dereva Papo Hapo',
+                  photo: activeRide.driverInfo?.photo || (activeRide as any)?.driver?.photo || '',
+                  role: 'driver',
+                  phone: activeRide.driverInfo?.phone || (activeRide as any)?.driver?.phone || '',
+                }}
+                initialCallType={activeCallType}
+                isIncoming={!!incomingCallData}
+                incomingCallId={incomingCallData?.id}
+                autoAnswer={autoAnswerCall}
+              />
+            </React.Suspense>
+          )}
         </>
       )}
 

@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect } from 'react';
 import { doc, updateDoc, deleteDoc, addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { 
@@ -415,7 +416,7 @@ export function DriverProfileDetails({
 
   // Handle Delete Driver
   const handleDeleteDriver = async () => {
-    const confirmDelete = window.confirm(`Je, uko tayari KUFUTA kabisa dereva ${driver.displayName}? Kitendo hiki hakirudishwi!`);
+    const confirmDelete = await showConfirm({ title: "Futa Dereva Kabisa", message: `Je, uko tayari kufuta kabisa dereva ${driver.displayName}? Kitendo hiki hakirudishwi!`, confirmLabel: "Futa Kabisa", cancelLabel: "Ghairi", tone: "danger" });
     if (!confirmDelete) return;
 
     try {

@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect } from 'react';
 import { 
   Users, MapPin, Compass, DollarSign, 
@@ -49,7 +50,7 @@ export default function AdminPapoShareStendi() {
   }, []);
 
   const handleForceCancel = async (routeId: string) => {
-    if (confirm("Je, una uhakika unataka kufuta au kufunga safari hii ya stendi kutoka kwa dereva huyu?")) {
+    if (await showConfirm({ title: "Funga Safari ya Stendi", message: "Je, una uhakika unataka kufuta au kufunga safari hii ya stendi kutoka kwa dereva huyu?", confirmLabel: "Funga Safari", cancelLabel: "Ghairi", tone: "danger" })) {
       try {
         await updateDoc(doc(db, 'stand_pooling_routes', routeId), {
           status: 'cancelled',

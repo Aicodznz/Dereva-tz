@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   Camera, X, Navigation, QrCode, Compass, Scan, Store, Scissors, 
@@ -454,7 +455,7 @@ export default function ARMapView({ vendors, initialTargetVendorId, onClose, use
     }
     
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
         setUserLocation({ lat, lng });
@@ -472,7 +473,7 @@ export default function ARMapView({ vendors, initialTargetVendorId, onClose, use
         const dist = Math.round(calculateDistanceMeters(lat, lng, targetLat, targetLng));
         setIsSyncingGPS(false);
         
-        const proceed = confirm(`GPS yako imesasishwa! Eneo hili lipo umbali wa mita ${dist} kutoka ulipo sasa hivi.\n\nJe, ungependa kuiga kuwa umefika hapo hapo (Simulated GPS Arrival) sasa hivi ili kuanza Environmental Scan?`);
+        const proceed = await showConfirm({ title: "Jaribu Scan ya Eneo", message: `GPS yako imesasishwa! Eneo hili lipo umbali wa mita ${dist} kutoka ulipo sasa hivi.\n\nJe, ungependa kuiga kuwa umefika hapo hapo (Simulated GPS Arrival) sasa hivi ili kuanza Environmental Scan?`, confirmLabel: "Ndiyo, Endelea", cancelLabel: "Hapana", tone: "default" });
         if (proceed) {
           setSimulatedDistance(12);
           setIsSimulatingWalk(false);
@@ -484,10 +485,10 @@ export default function ARMapView({ vendors, initialTargetVendorId, onClose, use
           setSimulatedDistance(dist);
         }
       },
-      (err) => {
+      async (err) => {
         console.error("Manual GPS sync error:", err);
         setIsSyncingGPS(false);
-        const proceed = confirm("Imeshindwa kupata GPS halisi ya simu. Je, ungependa kuiga kuwa umefika hapo hapo dukani (Simulated GPS Arrival) ili uanzishe scan?");
+        const proceed = await showConfirm({ title: "GPS Haijapatikana", message: "Imeshindwa kupata GPS halisi ya simu. Je, ungependa kuiga kuwa umefika hapo hapo dukani (Simulated GPS Arrival) ili uanzishe scan?", confirmLabel: "Anza Scan", cancelLabel: "Hapana", tone: "warning" });
         if (proceed) {
           setSimulatedDistance(12);
           setIsSimulatingWalk(false);
@@ -684,9 +685,15 @@ export default function ARMapView({ vendors, initialTargetVendorId, onClose, use
     return { icon: '↖', label: 'Pinda Kushoto Kidogo / Slight Left ↖' };
   };
 
-  const startEnvironmentScan = () => {
+  const startEnvironmentScan = async () => {
     if (activeDistance > 30) {
-      const proceed = confirm(`Uko mbali sana na eneo hili (${activeDistance} Mita).\n\nIli kufungua maudhui (Unlock Content), WebAR inahitaji uwe ndani ya umbali wa mita 30 ili kuanza kutambua mazingira.\n\nJe, ungependa kuiga kuwa umefika hapo hapo (Simulated GPS Arrival) ili kuanza Visual Environmental Scan ya sekunde chache kujaribu uwezo wa app?`);
+      const proceed = await showConfirm({
+        title: "Uko Mbali na Eneo",
+        message: `Uko mbali sana na eneo hili (${activeDistance} Mita).\n\nIli kufungua maudhui, WebAR inahitaji uwe ndani ya mita 30.\n\nJe, ungependa kuiga kuwa umefika hapo hapo (Simulated GPS Arrival) ili kuanza scan?`,
+        confirmLabel: "Ndiyo, Jaribu",
+        cancelLabel: "Hapana",
+        tone: "default",
+      });
       if (proceed) {
         setSimulatedDistance(12);
         setIsSimulatingWalk(false);

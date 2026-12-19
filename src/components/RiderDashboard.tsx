@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { useAuth } from '../AuthContext';
 import { 
   Home, BarChart2, Briefcase, Settings, 
@@ -7,23 +7,24 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { Button } from '@/components/ui/button';
 import { Link } from 'react-router-dom';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
 
-// New Sub-components
+// Primary screen stays eager for instant mount; secondary screens load on demand
 import RiderHome from './rider/RiderHome';
-import RiderStats from './rider/RiderStats';
-import RiderRides from './rider/RiderRides';
-import RiderSettings from './rider/RiderSettings';
-import RiderWallet from './rider/RiderWallet';
-import RiderRegistrationDetails from './rider/RiderRegistrationDetails';
-import RiderAppSettings from './rider/RiderAppSettings';
-import RiderProfileDetails from './rider/RiderProfileDetails';
-import RiderSubscription from './rider/RiderSubscription';
-import RiderIncentive from './rider/RiderIncentive';
-import RiderReferral from './rider/RiderReferral';
-import RiderSupportTicket from './rider/RiderSupportTicket';
-import RiderChatStaff from './rider/RiderChatStaff';
-import RiderPrivacyPolicy from './rider/RiderPrivacyPolicy';
-import RiderLanguage from './rider/RiderLanguage';
+const RiderStats = lazyWithRetry(() => import('./rider/RiderStats'));
+const RiderRides = lazyWithRetry(() => import('./rider/RiderRides'));
+const RiderSettings = lazyWithRetry(() => import('./rider/RiderSettings'));
+const RiderWallet = lazyWithRetry(() => import('./rider/RiderWallet'));
+const RiderRegistrationDetails = lazyWithRetry(() => import('./rider/RiderRegistrationDetails'));
+const RiderAppSettings = lazyWithRetry(() => import('./rider/RiderAppSettings'));
+const RiderProfileDetails = lazyWithRetry(() => import('./rider/RiderProfileDetails'));
+const RiderSubscription = lazyWithRetry(() => import('./rider/RiderSubscription'));
+const RiderIncentive = lazyWithRetry(() => import('./rider/RiderIncentive'));
+const RiderReferral = lazyWithRetry(() => import('./rider/RiderReferral'));
+const RiderSupportTicket = lazyWithRetry(() => import('./rider/RiderSupportTicket'));
+const RiderChatStaff = lazyWithRetry(() => import('./rider/RiderChatStaff'));
+const RiderPrivacyPolicy = lazyWithRetry(() => import('./rider/RiderPrivacyPolicy'));
+const RiderLanguage = lazyWithRetry(() => import('./rider/RiderLanguage'));
 
 type NavTab = 'home' | 'performance' | 'rides' | 'settings' | 'wallet' | 'docs' | 'vehicle' | 'bank' | 'app-settings' | 'profile' | 'subscription' | 'sacco' | 'aicredit' | 'incentive' | 'referral' | 'ticket' | 'chat' | 'privacy' | 'lang';
 
@@ -121,7 +122,16 @@ export default function RiderDashboard() {
             transition={{ duration: 0.2 }}
             className="h-full w-full"
           >
-            {renderContent()}
+            <Suspense
+              fallback={
+                <div className="h-full w-full flex flex-col items-center justify-center gap-2.5 bg-neutral-50 dark:bg-neutral-950">
+                  <div className="w-7 h-7 rounded-full border-4 border-primary border-t-transparent animate-spin" />
+                  <span className="text-xs font-medium text-muted-foreground">Inafungua...</span>
+                </div>
+              }
+            >
+              {renderContent()}
+            </Suspense>
           </motion.div>
         </AnimatePresence>
       </div>

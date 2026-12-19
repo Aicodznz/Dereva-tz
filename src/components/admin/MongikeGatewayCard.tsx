@@ -101,14 +101,14 @@ export const MongikeGatewayCard: React.FC = () => {
   const lipaNamba = statusData?.lipaNamba || '5656565';
 
   return (
-    <Card className="rounded-[2rem] border border-neutral-200/80 dark:border-neutral-800 shadow-lg bg-white dark:bg-neutral-950">
-      <CardHeader className="pb-4 border-b border-neutral-100 dark:border-neutral-800">
+    <Card className="w-full min-w-0 rounded-3xl border border-neutral-200/80 dark:border-neutral-800 shadow-lg bg-white dark:bg-neutral-950 overflow-hidden">
+      <CardHeader className="p-4 sm:p-6 pb-4 border-b border-neutral-100 dark:border-neutral-800">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
+          <div className="flex items-start gap-3 min-w-0">
             <div className="p-2.5 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
               <CreditCard className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <CardTitle className="text-sm font-black uppercase tracking-wider text-neutral-900 dark:text-neutral-100 flex items-center gap-2 flex-wrap">
                 <span>Kituo cha Malipo: DaliPay, Mongike &amp; Lipa Namba {lipaNamba}</span>
                 {loading ? (
@@ -143,12 +143,12 @@ export const MongikeGatewayCard: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
             <a
               href="https://app.dalipay.co.tz/"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs font-bold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-900 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 h-9 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs font-bold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-900 transition-colors whitespace-nowrap"
             >
               <span>Fungua DaliPay</span>
               <ExternalLink className="w-3.5 h-3.5" />
@@ -159,7 +159,7 @@ export const MongikeGatewayCard: React.FC = () => {
               size="sm"
               onClick={fetchStatus}
               disabled={loading}
-              className="h-8 text-xs font-bold rounded-xl"
+              className="h-9 text-xs font-bold rounded-xl whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
               Kagua Upya
@@ -168,9 +168,9 @@ export const MongikeGatewayCard: React.FC = () => {
         </div>
       </CardHeader>
 
-      <CardContent className="p-5 space-y-5">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="p-3.5 rounded-2xl border border-neutral-200/70 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/50 space-y-1">
+      <CardContent className="p-4 sm:p-5 space-y-5 min-w-0">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 min-w-0">
+          <div className="p-3.5 rounded-2xl border border-neutral-200/70 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/50 space-y-1 min-w-0">
             <div className="text-[10px] font-black uppercase tracking-wider text-neutral-500">
               1. DaliPay Collections &amp; Payouts
             </div>
@@ -230,21 +230,21 @@ export const MongikeGatewayCard: React.FC = () => {
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-900/70 border border-neutral-200/60 dark:border-neutral-800 space-y-2.5">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 min-w-0">
+          <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-900/70 border border-neutral-200/60 dark:border-neutral-800 space-y-2.5 min-w-0">
             <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wide text-neutral-800 dark:text-neutral-200">
-              <Webhook className="w-4 h-4 text-emerald-500" />
+              <Webhook className="w-4 h-4 text-emerald-500 shrink-0" />
               <span>Webhook URL (Weka Kwenye DaliPay Settings)</span>
             </div>
-            <div className="flex items-center gap-2">
-              <code className="flex-1 text-[11px] font-mono bg-white dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl px-3 py-2 text-neutral-700 dark:text-neutral-300 truncate">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+              <code className="flex-1 min-w-0 text-[11px] font-mono bg-white dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl px-3 py-2 text-neutral-700 dark:text-neutral-300 truncate">
                 {gatewayWebhookUrl}
               </code>
               <Button
                 type="button"
                 size="sm"
                 onClick={handleCopyWebhook}
-                className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
+                className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 whitespace-nowrap"
               >
                 <Copy className="w-3.5 h-3.5 mr-1.5" />
                 {copiedWebhook ? 'Imenakiliwa' : 'Nakili'}

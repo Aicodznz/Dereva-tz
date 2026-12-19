@@ -10,6 +10,7 @@ import Layout from './components/Layout';
 import Dashboard from './components/Dashboard';
 import ScrollToTop from './components/ScrollToTop';
 import { Toaster } from '@/components/ui/sonner';
+import { ConfirmDialogHost } from './components/ui/ConfirmDialogHost';
 import { OfflineIndicatorBanner } from './components/map/OfflineIndicatorBanner';
 import { PresenceAndActivityMonitor } from './components/PresenceAndActivityMonitor';
 import { lazyWithRetry } from './lib/lazyWithRetry';
@@ -301,6 +302,7 @@ export default function App() {
                 <Router>
                   <AppContent />
                   <Toaster />
+                  <ConfirmDialogHost />
                 </Router>
               </CartProvider>
             </HeaderProvider>

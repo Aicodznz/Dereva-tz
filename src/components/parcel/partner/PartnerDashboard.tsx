@@ -1,3 +1,4 @@
+import { showConfirm } from '../../../lib/confirmDialog';
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { Bell, MapPin, TrendingUp, Package, FileText, Smartphone, Box, Pill, Dog, Power, User, Car, AlertTriangle } from 'lucide-react';
@@ -9,7 +10,6 @@ import CategoryBadge from './CategoryBadge';
 import ParcelMapView from './ParcelMapView';
 import { useTheme } from '../../../ThemeContext';
 import { usePartnerLocation } from '../../../hooks/parcel/partner/usePartnerLocation';
-
 const PartnerDashboard: React.FC = () => {
   const { user, profile } = useAuth();
   const { theme } = useTheme();
@@ -93,7 +93,7 @@ const PartnerDashboard: React.FC = () => {
           
           <button 
             onClick={async () => {
-                if (window.confirm("Je, unataka kurudi kwenye Dashboard ya Teksi?")) {
+                if (await showConfirm({ title: "Rudi Kwenye Teksi", message: "Je, unataka kurudi kwenye Dashboard ya Teksi?", confirmLabel: "Ndiyo, Rudi", cancelLabel: "Hapana", tone: "default" })) {
                     if (user) await updateDoc(doc(db, 'users', user.uid), { driverType: 'taxi' });
                 }
             }}

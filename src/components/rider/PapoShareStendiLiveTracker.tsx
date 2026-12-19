@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -409,7 +410,7 @@ export default function PapoShareStendiLiveTracker({
       toast.error("Safari tayari imeanza, huwezi kughairi kiti kwa sasa.");
       return;
     }
-    if (!window.confirm("Je, una uhakika unataka kughairi nafasi yako kwenye safari hii ya stendi?")) {
+    if (!(await showConfirm({ title: "Ghairi Nafasi", message: "Je, una uhakika unataka kughairi nafasi yako kwenye safari hii ya stendi?", confirmLabel: "Ndiyo, Ghairi", cancelLabel: "Hapana", tone: "warning" }))) {
       return;
     }
 

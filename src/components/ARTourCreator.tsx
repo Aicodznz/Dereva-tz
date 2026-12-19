@@ -1,3 +1,4 @@
+import { showConfirm } from '../lib/confirmDialog';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { db } from '../firebase';
 import { 
@@ -590,7 +591,7 @@ export default function ARTourCreator({ vendorProfile }: ARTourCreatorProps) {
 
   const handleDeleteRoute = async (routeId: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm("Je, una uhakika unataka kufuta safari hii yote kikamilifu?")) return;
+    if (!(await showConfirm({ title: "Futa Safari", message: "Je, una uhakika unataka kufuta safari hii yote kikamilifu?", confirmLabel: "Futa Kabisa", cancelLabel: "Ghairi", tone: "danger" }))) return;
     
     try {
       await deleteDoc(doc(db, 'ar_routes', routeId));

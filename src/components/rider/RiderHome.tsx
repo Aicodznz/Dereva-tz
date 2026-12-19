@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents, Polyline, Circle } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -3443,7 +3444,7 @@ const getEndPin = (etaText: string) => {
                               <button 
                                 type="button"
                                 onClick={async () => {
-                                  if (confirm(`Unathibitisha abiria "${p.passengerName}" ameshuka kwenye kituo cha "${p.dropoffName}"?`)) {
+                                  if (await showConfirm({ title: "Thibitisha Abiria Ameshuka", message: `Unathibitisha abiria "${p.passengerName}" ameshuka kwenye kituo cha "${p.dropoffName}"?`, confirmLabel: "Ndiyo, Ameshuka", cancelLabel: "Hapana", tone: "default" })) {
                                     try {
                                       await dropoffStandPassenger(activeDriverStandRoute.id, p.passengerId);
                                       playSyntheticImportant();
@@ -4482,7 +4483,7 @@ const getEndPin = (etaText: string) => {
                     <button
                       type="button"
                       onClick={async () => {
-                        if (confirm(`Unathibitisha abiria "${nextPassenger.passengerName}" amefika na kuteremka kituoni (${nextPassenger.dropoffName})?`)) {
+                        if (await showConfirm({ title: "Thibitisha Abiria Ameshuka", message: `Unathibitisha abiria "${nextPassenger.passengerName}" amefika na kuteremka kituoni (${nextPassenger.dropoffName})?`, confirmLabel: "Ndiyo, Ameshuka", cancelLabel: "Hapana", tone: "default" })) {
                           try {
                             const res = await dropoffStandPassenger(activeDriverStandRoute.id, nextPassenger.passengerId);
                             playSyntheticImportant();

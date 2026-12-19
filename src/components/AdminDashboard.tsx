@@ -1,3 +1,4 @@
+import { showConfirm } from '../lib/confirmDialog';
 import React, { useEffect, useState, useMemo } from 'react';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { collection, query, orderBy, onSnapshot, getDocs, doc, updateDoc, deleteDoc, addDoc, setDoc, getDoc, serverTimestamp, where } from 'firebase/firestore';
@@ -33,18 +34,30 @@ import { useLanguage } from '../LanguageContext';
 import { playSyntheticNormal, playSyntheticImportant, playSyntheticCritical } from '../utils/soundAlert';
 import { TwilioResponderTab } from './TwilioResponderTab';
 import { MetaMcpHub } from './admin/MetaMcpHub';
-import { WhatsAppCustomersManager } from './admin/WhatsAppCustomersManager';
 import { MongikeGatewayCard } from './admin/MongikeGatewayCard';
 import { AdminOpsBriefingCard } from './admin/AdminOpsBriefingCard';
 import { LiveUsersMonitor } from './admin/LiveUsersMonitor';
 import { DriverProfileDetails } from './admin/DriverProfileDetails';
-import { WidgetCanvasBuilder } from './admin/WidgetCanvasBuilder';
-import { AppModulesStudio } from './admin/AppModulesStudio';
-import { CssAnimatedTextStudio } from './admin/CssAnimatedTextStudio';
 import AdminPapoShareStendi from './admin/AdminPapoShareStendi';
-import { PapoPayAdminCenter } from './admin/PapoPayAdminCenter';
 import { AdminParticipantDossierModal, DossierTarget } from './admin/AdminParticipantDossierModal';
 import { getAuthHeaders } from '../lib/authHeaders';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
+
+const WhatsAppCustomersManager = lazyWithRetry(() =>
+  import('./admin/WhatsAppCustomersManager').then((m) => ({ default: m.WhatsAppCustomersManager }))
+);
+const WidgetCanvasBuilder = lazyWithRetry(() =>
+  import('./admin/WidgetCanvasBuilder').then((m) => ({ default: m.WidgetCanvasBuilder }))
+);
+const AppModulesStudio = lazyWithRetry(() =>
+  import('./admin/AppModulesStudio').then((m) => ({ default: m.AppModulesStudio }))
+);
+const CssAnimatedTextStudio = lazyWithRetry(() =>
+  import('./admin/CssAnimatedTextStudio').then((m) => ({ default: m.CssAnimatedTextStudio }))
+);
+const PapoPayAdminCenter = lazyWithRetry(() =>
+  import('./admin/PapoPayAdminCenter').then((m) => ({ default: m.PapoPayAdminCenter }))
+);
 import { GeoLibreZoneEditor, GeoLibreSpatialAnalyticsPanel, GeoEditorMode } from './admin/GeoLibreAdminStudio';
 import { normalizeLatLngList, toFirestoreLatLngList } from '../lib/geoLibreEngine';
 import { Switch } from '@/components/ui/switch';
@@ -617,16 +630,27 @@ export default function AdminDashboard() {
   const [newUserPassword, setNewUserPassword] = useState('');
 
   const [isNavVisible, setIsNavVisible] = useState(true);
-  const { scrollY } = useScroll();
+  const mainScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const lastMainScrollY = React.useRef(0);
 
-  useMotionValueEvent(scrollY, "change", (latest) => {
-    const previous = scrollY.getPrevious() || 0;
-    if (latest > previous && latest > 50) {
+  const handleMainScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const latest = e.currentTarget.scrollTop;
+    const previous = lastMainScrollY.current;
+    if (latest > previous + 6 && latest > 50) {
       setIsNavVisible(false);
-    } else {
+    } else if (latest < previous - 6 || latest <= 20) {
       setIsNavVisible(true);
     }
-  });
+    lastMainScrollY.current = latest;
+  };
+
+  useEffect(() => {
+    if (mainScrollRef.current) {
+      mainScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
+      lastMainScrollY.current = 0;
+      setIsNavVisible(true);
+    }
+  }, [activeTab]);
 
   const [newCoupon, setNewCoupon] = useState<Partial<Coupon>>({
     code: '',
@@ -1126,7 +1150,7 @@ export default function AdminDashboard() {
   };
 
   const handleDeleteVendor = async (id: string) => {
-    if (!window.confirm("Je, una uhakika unataka kufuta duka hili kabisa? Kitendo hiki hakiwezi kurudishwa.")) return;
+    if (!(await showConfirm({ title: "Futa Duka Kabisa", message: "Je, una uhakika unataka kufuta duka hili kabisa? Kitendo hiki hakiwezi kurudishwa.", confirmLabel: "Futa Kabisa", cancelLabel: "Ghairi", tone: "danger" }))) return;
     try {
       await deleteDoc(doc(db, 'vendors', id));
       toast.success('Duka limefutwa kikamilifu!');
@@ -1345,25 +1369,25 @@ export default function AdminDashboard() {
   });
 
   return (
-    <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 flex flex-col md:flex-row">
+    <div className="h-screen h-[100dvh] w-full overflow-hidden bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 flex flex-col md:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden md:flex flex-col w-72 bg-neutral-950 text-neutral-200 border-r border-neutral-800/60 h-screen sticky top-0 z-50 shrink-0 select-none">
+      <aside className="hidden md:flex flex-col w-64 lg:w-72 bg-neutral-950 text-neutral-200 border-r border-neutral-800/60 h-full shrink-0 select-none overflow-hidden z-50">
         {/* Brand Logo */}
-        <div className="p-6 border-b border-neutral-800/80 flex items-center gap-3 bg-neutral-950">
-          <div className="p-2 bg-gradient-to-tr from-red-600 to-orange-500 text-white rounded-2xl shadow-md shadow-red-600/20">
+        <div className="shrink-0 p-5 lg:p-6 border-b border-neutral-800/80 flex items-center gap-3 bg-neutral-950">
+          <div className="p-2 bg-gradient-to-tr from-red-600 to-orange-500 text-white rounded-2xl shadow-md shadow-red-600/20 shrink-0">
             <ShieldAlert className="w-5 h-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="text-base font-black tracking-tight text-white uppercase italic">PAPO HAPO</span>
-              <span className="text-[8px] px-1.5 py-0.5 bg-red-600/10 text-red-500 rounded-md border border-red-500/10 font-bold uppercase tracking-wider">LIVE</span>
+              <span className="text-base font-black tracking-tight text-white uppercase italic truncate">PAPO HAPO</span>
+              <span className="text-[8px] px-1.5 py-0.5 bg-red-600/10 text-red-500 rounded-md border border-red-500/10 font-bold uppercase tracking-wider shrink-0">LIVE</span>
             </div>
             <p className="text-[9px] font-bold text-neutral-500 tracking-[0.15em] uppercase mt-0.5">Admin Console</p>
           </div>
         </div>
 
         {/* Navigation Categories */}
-        <div className="flex-1 overflow-y-auto px-4 py-6 space-y-7 custom-scrollbar">
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 lg:px-4 py-5 space-y-6 custom-scrollbar">
           {tabCategories.map((category) => (
             <div key={category.title} className="space-y-1.5">
               <p className="px-3 text-[9px] font-extrabold text-neutral-500 tracking-[0.15em] uppercase">
@@ -1393,10 +1417,10 @@ export default function AdminDashboard() {
         </div>
 
         {/* Bottom Profile Section */}
-        <div className="p-4 border-t border-neutral-800/80 bg-neutral-900/40 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg overflow-hidden border border-neutral-700 bg-neutral-800">
+        <div className="shrink-0 p-4 border-t border-neutral-800/80 bg-neutral-900/40 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg overflow-hidden border border-neutral-700 bg-neutral-800 shrink-0">
                 <img
                   src={auth.currentUser?.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${auth.currentUser?.uid}`}
                   alt="Admin"
@@ -1420,12 +1444,16 @@ export default function AdminDashboard() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col bg-neutral-50 dark:bg-neutral-950">
+      <div
+        ref={mainScrollRef}
+        onScroll={handleMainScroll}
+        className="flex-1 min-w-0 min-h-0 h-full overflow-y-auto overflow-x-hidden flex flex-col bg-neutral-50 dark:bg-neutral-950"
+      >
         
         {/* Mobile Sticky Top Header */}
-        <header className="md:hidden sticky top-0 z-[110] bg-white/95 dark:bg-neutral-900/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 px-5 py-3.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-red-600 text-white rounded-xl shadow-md shadow-red-200 dark:shadow-none">
+        <header className="md:hidden shrink-0 sticky top-0 z-[110] bg-white/95 dark:bg-neutral-900/95 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 px-4 py-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p-2 bg-red-600 text-white rounded-xl shadow-md shadow-red-200 dark:shadow-none shrink-0">
               <ShieldAlert className="w-4 h-4" />
             </div>
             <div>
@@ -1456,10 +1484,10 @@ export default function AdminDashboard() {
         </header>
 
         {/* Desktop Header Top-bar */}
-        <header className="hidden md:flex items-center justify-between px-8 py-4 bg-white dark:bg-neutral-900 border-b border-neutral-200/80 dark:border-neutral-800/80 sticky top-0 z-40">
-          <div>
+        <header className="hidden md:flex shrink-0 items-center justify-between gap-3 px-4 lg:px-8 py-3.5 lg:py-4 bg-white dark:bg-neutral-900 border-b border-neutral-200/80 dark:border-neutral-800/80 sticky top-0 z-40">
+          <div className="min-w-0">
             <p className="text-[10px] font-black uppercase text-neutral-400 tracking-wider">Jopo la Uongozi</p>
-            <h2 className="text-xl font-extrabold text-neutral-900 dark:text-white tracking-tight capitalize">
+            <h2 className="text-lg lg:text-xl font-extrabold text-neutral-900 dark:text-white tracking-tight capitalize truncate">
               {activeTab === 'overview'
                 ? 'Overview & Analytics'
                 : activeTab === 'wakalas'
@@ -1472,31 +1500,31 @@ export default function AdminDashboard() {
             </h2>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 lg:gap-3 shrink-0">
             {/* Quick search */}
-            <div className="relative w-64">
+            <div className="relative w-40 lg:w-64 min-w-0">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400" />
               <Input
                 type="text"
                 placeholder="Tafuta..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-9 h-10 rounded-xl bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-xs focus-visible:ring-1 focus-visible:ring-red-500"
+                className="pl-9 h-9 lg:h-10 rounded-xl bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-xs focus-visible:ring-1 focus-visible:ring-red-500"
               />
             </div>
 
-            <Link to="/">
-              <Button variant="ghost" className="rounded-xl font-bold gap-2 text-xs h-10">
-                <Home className="w-4 h-4" />
-                <span>Papo Hapo Home</span>
+            <Link to="/" className="shrink-0">
+              <Button variant="ghost" className="rounded-xl font-bold gap-2 text-xs h-9 lg:h-10 px-2.5 lg:px-4 whitespace-nowrap">
+                <Home className="w-4 h-4 shrink-0" />
+                <span className="hidden lg:inline">Papo Hapo Home</span>
               </Button>
             </Link>
 
-            <Link to="/profile">
-              <Button variant="outline" className="rounded-xl border-neutral-200/80 text-xs font-bold h-10">Switch Profile</Button>
+            <Link to="/profile" className="shrink-0">
+              <Button variant="outline" className="rounded-xl border-neutral-200/80 dark:border-neutral-700 text-xs font-bold h-9 lg:h-10 px-2.5 lg:px-4 whitespace-nowrap">Switch Profile</Button>
             </Link>
 
-            <div className="bg-neutral-900 dark:bg-neutral-800 border border-neutral-800 dark:border-neutral-700 text-white px-4 py-1.5 rounded-xl flex items-center gap-2">
+            <div className="bg-neutral-900 dark:bg-neutral-800 border border-neutral-800 dark:border-neutral-700 text-white px-3 lg:px-4 py-1.5 rounded-xl flex items-center gap-2 shrink-0 whitespace-nowrap">
               <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
               <span className="text-[10px] font-black uppercase tracking-widest">Live</span>
             </div>
@@ -1504,18 +1532,18 @@ export default function AdminDashboard() {
         </header>
 
         {/* Content Panel Area */}
-        <main className="p-4 md:p-8 space-y-8 flex-1 max-w-[1600px] w-full mx-auto">
+        <main className="p-3 sm:p-5 lg:p-6 xl:p-8 pb-24 md:pb-8 space-y-6 flex-1 w-full max-w-[1920px] mx-auto min-w-0">
 
       {/* Mobile Stats Summary (Only on Overview) */}
       {activeTab === 'overview' && (
-        <div className="md:hidden grid grid-cols-2 gap-3 px-4">
-          <div className="bg-neutral-900 p-4 rounded-3xl text-white">
-            <p className="text-[9px] font-black uppercase text-neutral-500 tracking-widest">Gross Volume</p>
-            <p className="text-lg font-black mt-1 tracking-tight">TZS {stats.totalRev.toLocaleString()}</p>
+        <div className="md:hidden grid grid-cols-2 gap-3">
+          <div className="bg-neutral-900 p-4 rounded-2xl text-white min-w-0">
+            <p className="text-[9px] font-black uppercase text-neutral-400 tracking-widest truncate">Gross Volume</p>
+            <p className="text-base sm:text-lg font-black mt-1 tracking-tight tabular-nums break-words">TZS {stats.totalRev.toLocaleString()}</p>
           </div>
-          <div className="bg-orange-600 p-4 rounded-3xl text-white">
-            <p className="text-[9px] font-black uppercase text-orange-200 tracking-widest">Platform Fees</p>
-            <p className="text-lg font-black mt-1 tracking-tight">TZS {stats.platformFee.toLocaleString()}</p>
+          <div className="bg-orange-600 p-4 rounded-2xl text-white min-w-0">
+            <p className="text-[9px] font-black uppercase text-orange-100 tracking-widest truncate">Platform Fees</p>
+            <p className="text-base sm:text-lg font-black mt-1 tracking-tight tabular-nums break-words">TZS {stats.platformFee.toLocaleString()}</p>
           </div>
         </div>
       )}
@@ -1526,62 +1554,62 @@ export default function AdminDashboard() {
             key="overview"
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6"
+            className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 lg:gap-6 min-w-0"
           >
-            <Card className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-none text-neutral-900 dark:text-white rounded-[2.5rem] shadow-2xl overflow-hidden relative group transition-colors">
-              <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform">
-                <DollarSign className="w-24 h-24 text-neutral-400 dark:text-white" />
+            <Card className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-neutral-900 dark:text-white rounded-3xl shadow-xl overflow-hidden relative group transition-colors min-w-0">
+              <div className="absolute top-0 right-0 p-6 opacity-10 group-hover:scale-110 transition-transform pointer-events-none">
+                <DollarSign className="w-20 h-20 text-neutral-400 dark:text-white" />
               </div>
-              <CardHeader>
-                <CardTitle className="text-neutral-500 dark:text-neutral-400 text-xs font-black uppercase tracking-[0.2rem] transition-colors">{t('admin_gross_volume')}</CardTitle>
-                <div className="text-3xl font-black mt-2">TZS {stats.totalRev.toLocaleString()}</div>
+              <CardHeader className="p-5 sm:p-6 pb-2">
+                <CardTitle className="text-neutral-500 dark:text-neutral-400 text-[11px] font-black uppercase tracking-[0.18em] transition-colors">{t('admin_gross_volume')}</CardTitle>
+                <div className="text-2xl xl:text-3xl font-black mt-1.5 tabular-nums break-words">TZS {stats.totalRev.toLocaleString()}</div>
               </CardHeader>
-              <CardContent>
+              <CardContent className="p-5 sm:p-6 pt-2">
                 <p className="text-neutral-400 dark:text-neutral-500 text-[10px] font-bold uppercase transition-colors">Total processed via Mongike</p>
               </CardContent>
             </Card>
 
-            <Card className="rounded-[2.5rem] border-none shadow-xl bg-teal-50 dark:bg-teal-950/20 relative overflow-hidden group">
-              <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform">
-                <BarChart3 className="w-24 h-24 text-teal-600" />
+            <Card className="rounded-3xl border border-teal-200/50 dark:border-teal-900/40 shadow-xl bg-teal-50 dark:bg-teal-950/20 relative overflow-hidden group min-w-0">
+              <div className="absolute top-0 right-0 p-6 opacity-10 group-hover:scale-110 transition-transform pointer-events-none">
+                <BarChart3 className="w-20 h-20 text-teal-600" />
               </div>
-              <CardHeader>
-                <CardTitle className="text-teal-600/60 text-xs font-black uppercase tracking-[0.2rem]">{t('admin_commission')}</CardTitle>
-                <div className="text-3xl font-black text-teal-900 dark:text-teal-400 mt-2">TZS {stats.platformFee.toLocaleString()}</div>
+              <CardHeader className="p-5 sm:p-6 pb-2">
+                <CardTitle className="text-teal-700/70 dark:text-teal-300/70 text-[11px] font-black uppercase tracking-[0.18em]">{t('admin_commission')}</CardTitle>
+                <div className="text-2xl xl:text-3xl font-black text-teal-900 dark:text-teal-400 mt-1.5 tabular-nums break-words">TZS {stats.platformFee.toLocaleString()}</div>
               </CardHeader>
-              <CardContent>
-                <p className="text-teal-600/50 text-[10px] font-bold uppercase">Target revenue (10%)</p>
+              <CardContent className="p-5 sm:p-6 pt-2">
+                <p className="text-teal-700/60 dark:text-teal-300/60 text-[10px] font-bold uppercase">Target revenue (10%)</p>
               </CardContent>
             </Card>
 
-            <Card className="rounded-[2.5rem] border-none shadow-xl bg-red-50 dark:bg-red-950/20 relative overflow-hidden group">
-              <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform">
-                <ShieldAlert className="w-24 h-24 text-red-600" />
+            <Card className="rounded-3xl border border-red-200/50 dark:border-red-900/40 shadow-xl bg-red-50 dark:bg-red-950/20 relative overflow-hidden group min-w-0">
+              <div className="absolute top-0 right-0 p-6 opacity-10 group-hover:scale-110 transition-transform pointer-events-none">
+                <ShieldAlert className="w-20 h-20 text-red-600" />
               </div>
-              <CardHeader>
-                <CardTitle className="text-red-400 text-xs font-black uppercase tracking-[0.2rem]">{t('admin_fees')}</CardTitle>
-                <div className="text-3xl font-black text-red-900 dark:text-red-400 mt-2">- TZS {stats.mongikeFees.toLocaleString()}</div>
+              <CardHeader className="p-5 sm:p-6 pb-2">
+                <CardTitle className="text-red-500 text-[11px] font-black uppercase tracking-[0.18em]">{t('admin_fees')}</CardTitle>
+                <div className="text-2xl xl:text-3xl font-black text-red-900 dark:text-red-400 mt-1.5 tabular-nums break-words">- TZS {stats.mongikeFees.toLocaleString()}</div>
               </CardHeader>
-              <CardContent>
-                <p className="text-red-400 text-[10px] font-bold uppercase">Mongike Gateway Costs (3.5%)</p>
+              <CardContent className="p-5 sm:p-6 pt-2">
+                <p className="text-red-500/80 text-[10px] font-bold uppercase">Mongike Gateway Costs (3.5%)</p>
               </CardContent>
             </Card>
 
-            <Card className="rounded-[2.5rem] border-none shadow-xl bg-orange-600 text-white relative overflow-hidden group">
-              <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform">
-                <LayoutDashboard className="w-24 h-24" />
+            <Card className="rounded-3xl border-none shadow-xl bg-orange-600 text-white relative overflow-hidden group min-w-0">
+              <div className="absolute top-0 right-0 p-6 opacity-10 group-hover:scale-110 transition-transform pointer-events-none">
+                <LayoutDashboard className="w-20 h-20" />
               </div>
-              <CardHeader>
-                <CardTitle className="text-white/60 text-xs font-black uppercase tracking-[0.2rem]">{t('admin_total_sales')}</CardTitle>
-                <div className="text-3xl font-black mt-2">{stats.totalOrders}</div>
+              <CardHeader className="p-5 sm:p-6 pb-2">
+                <CardTitle className="text-white/75 text-[11px] font-black uppercase tracking-[0.18em]">{t('admin_total_sales')}</CardTitle>
+                <div className="text-2xl xl:text-3xl font-black mt-1.5 tabular-nums">{stats.totalOrders}</div>
               </CardHeader>
-              <CardContent>
-                <p className="text-white/40 text-[10px] font-bold uppercase">Successful conversions</p>
+              <CardContent className="p-5 sm:p-6 pt-2">
+                <p className="text-white/70 text-[10px] font-bold uppercase">Successful conversions</p>
               </CardContent>
             </Card>
 
-            <div className="md:col-span-2 lg:col-span-4 space-y-6">
-              <Card className="rounded-[2.5rem] border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 shadow-xl overflow-hidden">
+            <div className="sm:col-span-2 xl:col-span-4 space-y-6 min-w-0">
+              <Card className="rounded-3xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/20 shadow-xl overflow-hidden">
                 <CardHeader className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4">
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -1699,19 +1727,25 @@ export default function AdminDashboard() {
 
         {activeTab === 'page_canvas' && (
           <motion.div key="page_canvas" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-            <WidgetCanvasBuilder />
+            <React.Suspense fallback={<div className="py-12 text-center text-xs text-muted-foreground">Inafungua studio...</div>}>
+              <WidgetCanvasBuilder />
+            </React.Suspense>
           </motion.div>
         )}
 
         {activeTab === 'app_modules' && (
           <motion.div key="app_modules" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-            <AppModulesStudio />
+            <React.Suspense fallback={<div className="py-12 text-center text-xs text-muted-foreground">Inafungua modules...</div>}>
+              <AppModulesStudio />
+            </React.Suspense>
           </motion.div>
         )}
 
         {activeTab === 'text_animations' && (
           <motion.div key="text_animations" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
-            <CssAnimatedTextStudio />
+            <React.Suspense fallback={<div className="py-12 text-center text-xs text-muted-foreground">Inafungua text studio...</div>}>
+              <CssAnimatedTextStudio />
+            </React.Suspense>
           </motion.div>
         )}
 
@@ -1731,7 +1765,7 @@ export default function AdminDashboard() {
                      size="sm"
                      className="bg-red-500/10 text-red-500 border-red-200 hover:bg-red-50 rounded-xl font-bold text-xs"
                      onClick={async () => {
-                       if (confirm("Je, una uhakika unataka kuficha bidhaa zote za wauzaji kwa ujumla?")) {
+                       if (await showConfirm({ title: "Ficha Bidhaa Zote", message: "Je, una uhakika unataka kuficha bidhaa zote za wauzaji kwa ujumla?", confirmLabel: "Ficha Zote", cancelLabel: "Ghairi", tone: "warning" })) {
                          toast.loading("Inaficha bidhaa zote...");
                          try {
                            const batchPromises = allProducts.map(p => 
@@ -1754,7 +1788,7 @@ export default function AdminDashboard() {
                      size="sm"
                      className="bg-emerald-500/10 text-emerald-500 border-emerald-200 hover:bg-emerald-50 rounded-xl font-bold text-xs"
                      onClick={async () => {
-                       if (confirm("Je, una uhakika unataka kuonyesha bidhaa zote za wauzaji kwa ujumla?")) {
+                       if (await showConfirm({ title: "Onyesha Bidhaa Zote", message: "Je, una uhakika unataka kuonyesha bidhaa zote za wauzaji kwa ujumla?", confirmLabel: "Onyesha Zote", cancelLabel: "Ghairi", tone: "default" })) {
                          toast.loading("Inaonyesha bidhaa zote...");
                          try {
                            const batchPromises = allProducts.map(p => 
@@ -1772,18 +1806,18 @@ export default function AdminDashboard() {
                    >
                      Onyesha Bidhaa Zote (Show All)
                    </Button>
-                   <div className="relative w-64">
+                   <div className="relative w-full sm:w-64">
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400" />
                       <Input 
                         placeholder={t('admin_search_placeholder')} 
-                        className="pl-10 h-10 rounded-xl"
+                        className="pl-10 h-10 rounded-xl w-full"
                         value={searchQuery}
                         onChange={e => setSearchQuery(e.target.value)}
                       />
                    </div>
                 </div>
              </div>
-             <Card className="rounded-[2.5rem] border-none shadow-xl overflow-hidden bg-white dark:bg-neutral-900">
+             <Card className="rounded-3xl border-none shadow-xl overflow-hidden bg-white dark:bg-neutral-900 min-w-0">
                 <div className="overflow-x-auto">
                    <table className="w-full">
                       <thead className="bg-neutral-50 dark:bg-neutral-800">
@@ -2158,7 +2192,9 @@ export default function AdminDashboard() {
               </div>
             </Card>
 
-            <WhatsAppCustomersManager defaultChannelFilter="whatsapp" />
+            <React.Suspense fallback={<div className="py-10 text-center text-xs text-muted-foreground">Inapakia wateja wa WhatsApp...</div>}>
+              <WhatsAppCustomersManager defaultChannelFilter="whatsapp" />
+            </React.Suspense>
           </motion.div>
         )}
 
@@ -2170,10 +2206,10 @@ export default function AdminDashboard() {
                drivers={driverLocations.length > 0 ? driverLocations : allUsers.filter(u => u.role === 'rider')}
                orders={allOrders}
              />
-             <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-                <Card className="p-8 rounded-[2.5rem] border-none shadow-2xl bg-white dark:bg-neutral-900">
-                   <h3 className="text-xl font-black uppercase mb-8">Growth Revenue</h3>
-                   <div className="h-[350px]">
+             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 min-w-0">
+                <Card className="p-5 sm:p-8 rounded-3xl border-none shadow-xl bg-white dark:bg-neutral-900 min-w-0 overflow-hidden">
+                   <h3 className="text-lg sm:text-xl font-black uppercase mb-6">Growth Revenue</h3>
+                   <div className="h-[300px] sm:h-[350px] w-full min-w-0">
                       <ResponsiveContainer width="100%" height="100%">
                          <AreaChart data={allOrders.filter(o => o.paymentStatus === 'paid').slice(-20).map(o => ({
                             name: new Date(o.createdAt?.seconds * 1000).toLocaleDateString(),
@@ -2194,9 +2230,9 @@ export default function AdminDashboard() {
                    </div>
                 </Card>
 
-                <Card className="p-8 rounded-[2.5rem] border-none shadow-2xl bg-white dark:bg-neutral-900">
-                   <h3 className="text-xl font-black uppercase mb-8">Order Volume</h3>
-                   <div className="h-[350px]">
+                <Card className="p-5 sm:p-8 rounded-3xl border-none shadow-xl bg-white dark:bg-neutral-900 min-w-0 overflow-hidden">
+                   <h3 className="text-lg sm:text-xl font-black uppercase mb-6">Order Volume</h3>
+                   <div className="h-[300px] sm:h-[350px] w-full min-w-0">
                       <ResponsiveContainer width="100%" height="100%">
                          <BarChart data={vendors.slice(0, 5).map(v => ({
                             name: v.businessName,
@@ -2236,18 +2272,20 @@ export default function AdminDashboard() {
 
         {(activeTab === 'papopay' || activeTab === 'wakalas' || activeTab === 'merchants') && (
           <motion.div key="papopay">
-            <PapoPayAdminCenter
-              initialSubTab={
-                activeTab === 'wakalas'
-                  ? 'wakala'
-                  : activeTab === 'merchants'
-                  ? 'merchants'
-                  : 'wallets'
-              }
-              onConfirmLipaNambaOrder={confirmOrderPaymentViaServer}
-              confirmingOrderId={confirmingOrderId}
-              onOpenDossier={(t) => setDossierTarget(t)}
-            />
+            <React.Suspense fallback={<div className="py-12 text-center text-xs text-muted-foreground">Inapakia kituo cha PapoPay...</div>}>
+              <PapoPayAdminCenter
+                initialSubTab={
+                  activeTab === 'wakalas'
+                    ? 'wakala'
+                    : activeTab === 'merchants'
+                    ? 'merchants'
+                    : 'wallets'
+                }
+                onConfirmLipaNambaOrder={confirmOrderPaymentViaServer}
+                confirmingOrderId={confirmingOrderId}
+                onOpenDossier={(t) => setDossierTarget(t)}
+              />
+            </React.Suspense>
           </motion.div>
         )}
 
@@ -3046,10 +3084,10 @@ export default function AdminDashboard() {
                 )}
              </Card>
 
-             <Card className="rounded-[2.5rem] border-none shadow-xl overflow-hidden">
-                <div className="p-8 bg-neutral-900 text-white flex justify-between items-center">
-                   <h3 className="text-2xl font-black uppercase italic tracking-widest">{t('admin_global_live_feed')}</h3>
-                   <Badge className="bg-orange-600 border-none px-4 py-1 animate-pulse">{t('admin_live_monitoring')}</Badge>
+             <Card className="rounded-3xl border-none shadow-xl overflow-hidden min-w-0">
+                <div className="p-5 sm:p-8 bg-neutral-900 text-white flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
+                   <h3 className="text-xl sm:text-2xl font-black uppercase italic tracking-wider sm:tracking-widest">{t('admin_global_live_feed')}</h3>
+                   <Badge className="bg-orange-600 border-none px-4 py-1 animate-pulse self-start sm:self-auto whitespace-nowrap">{t('admin_live_monitoring')}</Badge>
                 </div>
                 <div className="overflow-x-auto">
                    <table className="w-full">
@@ -3364,13 +3402,13 @@ export default function AdminDashboard() {
         )}
 
         {activeTab === 'notifications' && (
-          <motion.div key="notifications" className="max-w-3xl mx-auto py-12 space-y-12">
+          <motion.div key="notifications" className="max-w-4xl mx-auto py-4 sm:py-8 space-y-6 sm:space-y-8 w-full min-w-0">
              {/* Broadcast Card */}
-             <Card className="rounded-[3rem] border-none shadow-2xl p-12 bg-neutral-900 text-white">
-                <CardHeader className="text-center">
-                   <Megaphone className="w-16 h-16 text-orange-600 mx-auto mb-6 animate-bounce" />
-                   <CardTitle className="text-3xl font-black italic uppercase tracking-widest">{t('admin_broadcast_title')}</CardTitle>
-                   <CardDescription className="text-neutral-500 font-bold uppercase tracking-widest text-[10px]">{t('admin_broadcast_subtitle')}</CardDescription>
+             <Card className="rounded-3xl border-none shadow-2xl p-5 sm:p-8 lg:p-10 bg-neutral-900 text-white">
+                <CardHeader className="text-center px-0">
+                   <Megaphone className="w-12 h-12 sm:w-16 sm:h-16 text-orange-600 mx-auto mb-4 sm:mb-6 animate-bounce" />
+                   <CardTitle className="text-2xl sm:text-3xl font-black italic uppercase tracking-wider sm:tracking-widest">{t('admin_broadcast_title')}</CardTitle>
+                   <CardDescription className="text-neutral-400 font-bold uppercase tracking-widest text-[10px]">{t('admin_broadcast_subtitle')}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-8 mt-8">
                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -3450,10 +3488,10 @@ export default function AdminDashboard() {
              </Card>
 
              {/* Sound Configuration Card */}
-             <Card className="rounded-[3rem] border-none shadow-2xl p-12 bg-neutral-950 text-white space-y-8">
+             <Card className="rounded-3xl border-none shadow-2xl p-5 sm:p-8 lg:p-10 bg-neutral-950 text-white space-y-6 sm:space-y-8">
                 <CardHeader className="text-center p-0 flex flex-col items-center justify-center">
-                   <Volume2 className="w-14 h-14 text-orange-500 mx-auto mb-4 animate-pulse" />
-                   <CardTitle className="text-2xl font-black uppercase tracking-widest text-center">Global Sounds & Audio Alerts</CardTitle>
+                   <Volume2 className="w-12 h-12 sm:w-14 sm:h-14 text-orange-500 mx-auto mb-4 animate-pulse" />
+                   <CardTitle className="text-xl sm:text-2xl font-black uppercase tracking-wider sm:tracking-widest text-center">Global Sounds & Audio Alerts</CardTitle>
                    <CardDescription className="text-neutral-500 font-bold uppercase tracking-widest text-[9px] text-center mb-4">Weza Link au pakia sauti (audio files) kwa umuhimu wa taarifa</CardDescription>
                    <Button 
                      onClick={handleAdminSoundReset} 
@@ -3552,14 +3590,14 @@ export default function AdminDashboard() {
              </Card>
 
               {/* Sent Notifications History Card */}
-              <Card className="rounded-[3rem] border-none shadow-2xl p-12 bg-neutral-900 text-white space-y-8 mt-12">
+              <Card className="rounded-3xl border-none shadow-2xl p-5 sm:p-8 lg:p-10 bg-neutral-900 text-white space-y-6 sm:space-y-8">
                 <CardHeader className="p-0">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <CardTitle className="text-2xl font-black uppercase tracking-widest text-orange-500">Notification Log / Alerts Zilizotumwa</CardTitle>
-                      <CardDescription className="text-neutral-500 font-bold uppercase tracking-widest text-[9px] mt-1">Orodha ya taarifa zilizotumwa kwenye mfumo</CardDescription>
+                      <CardTitle className="text-lg sm:text-2xl font-black uppercase tracking-wider sm:tracking-widest text-orange-500">Notification Log / Alerts Zilizotumwa</CardTitle>
+                      <CardDescription className="text-neutral-400 font-bold uppercase tracking-widest text-[9px] mt-1">Orodha ya taarifa zilizotumwa kwenye mfumo</CardDescription>
                     </div>
-                    <Badge className="bg-orange-600 text-white font-black text-xs px-3 py-1 rounded-full">
+                    <Badge className="bg-orange-600 text-white font-black text-xs px-3 py-1 rounded-full self-start sm:self-auto whitespace-nowrap">
                       {notifications.length} Alerts
                     </Badge>
                   </div>
@@ -3627,7 +3665,7 @@ export default function AdminDashboard() {
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.98 }}
-            className="max-w-7xl mx-auto space-y-6 px-1 sm:px-4 lg:px-6"
+            className="w-full min-w-0 space-y-6"
           >
             <MetaMcpHub />
           </motion.div>
@@ -3639,7 +3677,7 @@ export default function AdminDashboard() {
             initial={{ opacity: 0, scale: 0.98 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.98 }}
-            className="max-w-7xl mx-auto space-y-6 px-1 sm:px-4 lg:px-6"
+            className="w-full min-w-0 space-y-6"
           >
             <TwilioResponderTab vendorId="admin-global" vendorCategory="admin" />
           </motion.div>
@@ -3651,10 +3689,10 @@ export default function AdminDashboard() {
             initial={{ opacity: 0, x: 20 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: -20 }}
-            className="space-y-8"
+            className="space-y-6 min-w-0"
           >
             {/* Settings Sub-navigation */}
-            <div className="flex flex-wrap gap-4 border-b border-neutral-100 pb-4">
+            <div className="flex gap-2 overflow-x-auto flex-nowrap md:flex-wrap border-b border-neutral-200 dark:border-neutral-800 pb-3 no-scrollbar">
               {[
                 { id: 'business_info', label: t('admin_settings_business_info'), icon: Info },
                 { id: 'app_design', label: t('admin_settings_app_design'), icon: Monitor },
@@ -3671,10 +3709,10 @@ export default function AdminDashboard() {
                 <button
                   key={stab.id}
                   onClick={() => setActiveSettingsTab(stab.id)}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold uppercase transition-all ${
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold uppercase whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                     activeSettingsTab === stab.id
-                      ? 'bg-orange-600 text-white shadow-lg shadow-orange-100'
-                      : 'text-neutral-500 hover:bg-neutral-100'
+                      ? 'bg-orange-600 text-white shadow-lg shadow-orange-100 dark:shadow-none'
+                      : 'text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                   }`}
                 >
                   <stab.icon className="w-4 h-4" />
@@ -4773,37 +4811,38 @@ export default function AdminDashboard() {
                 </section>
 
                 {/* Cancellation Messages */}
-                <Card className="rounded-[3rem] border-none shadow-2xl p-8 space-y-8 overflow-hidden">
-                   <div className="flex items-center justify-between">
+                <Card className="rounded-3xl border-none shadow-xl p-5 sm:p-8 space-y-6 overflow-hidden">
+                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div>
-                         <h3 className="text-xl font-black uppercase italic tracking-tight">{t('admin_settings_cancellation_msg')}</h3>
+                         <h3 className="text-lg sm:text-xl font-black uppercase italic tracking-tight">{t('admin_settings_cancellation_msg')}</h3>
                          <p className="text-xs text-neutral-500 font-medium">{t('admin_settings_cancellation_msg_desc')}</p>
                       </div>
-                      <Button variant="outline" className="rounded-xl border-orange-200 text-orange-600 font-black uppercase h-12 px-6">
+                      <Button variant="outline" className="rounded-xl border-orange-200 text-orange-600 font-black uppercase h-11 px-5 shrink-0 self-start sm:self-auto">
                          <Plus className="w-4 h-4 mr-2" /> Add Reason
                       </Button>
                    </div>
 
-                   <table className="w-full text-left">
+                   <div className="overflow-x-auto">
+                   <table className="w-full min-w-[520px] text-left">
                       <thead>
-                         <tr className="border-b border-neutral-100">
+                         <tr className="border-b border-neutral-100 dark:border-neutral-800">
                             <th className="pb-4 text-[10px] font-black uppercase tracking-widest text-neutral-400">SL</th>
                             <th className="pb-4 text-[10px] font-black uppercase tracking-widest text-neutral-400">{t('admin_settings_cancellation_reason')}</th>
-                            <th className="pb-4 text-[10px) font-black uppercase tracking-widest text-neutral-400">{t('admin_settings_user_type')}</th>
+                            <th className="pb-4 text-[10px] font-black uppercase tracking-widest text-neutral-400">{t('admin_settings_user_type')}</th>
                             <th className="pb-4 text-right text-[10px] font-black uppercase tracking-widest text-neutral-400">Action</th>
                          </tr>
                       </thead>
-                      <tbody className="divide-y divide-neutral-50">
+                      <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800/60">
                          {[
                            { id: 1, reason: 'I ordered the wrong food', type: 'Customer' },
                            { id: 2, reason: 'Busy with other delivery', type: 'Deliveryman' },
                            { id: 3, reason: 'Restaurant closing soon', type: 'Store' },
                          ].map((item) => (
-                           <tr key={item.id} className="group hover:bg-neutral-50/50 transition-colors">
+                           <tr key={item.id} className="group hover:bg-neutral-50/50 dark:hover:bg-neutral-800/30 transition-colors">
                               <td className="py-4 text-xs font-bold text-neutral-400">{item.id}</td>
-                              <td className="py-4 text-xs font-black text-neutral-900 group-hover:text-orange-600 transition-colors">{item.reason}</td>
+                              <td className="py-4 text-xs font-black text-neutral-900 dark:text-neutral-100 group-hover:text-orange-600 transition-colors">{item.reason}</td>
                               <td className="py-4">
-                                 <Badge variant="outline" className="rounded-lg font-black uppercase text-[8px] border-neutral-100 bg-white">{item.type}</Badge>
+                                 <Badge variant="outline" className="rounded-lg font-black uppercase text-[8px] border-neutral-100 dark:border-neutral-700 bg-white dark:bg-neutral-900">{item.type}</Badge>
                               </td>
                               <td className="py-4 text-right">
                                  <div className="flex justify-end gap-2">
@@ -4815,6 +4854,7 @@ export default function AdminDashboard() {
                          ))}
                       </tbody>
                    </table>
+                   </div>
 
                    <div className="flex justify-end pt-4">
                       <Button onClick={handleSaveSettings} className="h-16 px-12 rounded-2xl bg-orange-600 hover:bg-orange-700 text-lg font-black uppercase tracking-widest shadow-2xl shadow-orange-500/20">
@@ -4874,27 +4914,26 @@ export default function AdminDashboard() {
                 </Card>
 
                 {/* Refund Reason List */}
-                <Card className="rounded-[3rem] border-none shadow-2xl p-8 space-y-8">
-                   <div className="flex items-center justify-between">
-                      <h3 className="text-xl font-black uppercase italic tracking-tight">{t('admin_settings_refund_reason_list')}</h3>
-                      <div className="flex gap-4">
-                         <div className="relative">
-                            <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400" />
-                            <Input placeholder="Ex: search here" className="h-12 pl-12 pr-6 rounded-xl border-none bg-neutral-100 w-64" />
-                         </div>
+                <Card className="rounded-3xl border-none shadow-xl p-5 sm:p-8 space-y-6 overflow-hidden">
+                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <h3 className="text-lg sm:text-xl font-black uppercase italic tracking-tight">{t('admin_settings_refund_reason_list')}</h3>
+                      <div className="relative w-full sm:w-64">
+                         <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400" />
+                         <Input placeholder="Ex: search here" className="h-11 pl-11 pr-4 rounded-xl border-none bg-neutral-100 dark:bg-neutral-800 w-full" />
                       </div>
                    </div>
 
-                   <table className="w-full text-left">
+                   <div className="overflow-x-auto">
+                   <table className="w-full min-w-[520px] text-left">
                       <thead>
-                         <tr className="border-b border-neutral-100">
+                         <tr className="border-b border-neutral-100 dark:border-neutral-800">
                             <th className="pb-4 text-[10px] font-black uppercase tracking-widest text-neutral-400">SL</th>
                             <th className="pb-4 text-[10px] font-black uppercase tracking-widest text-neutral-400">Reason</th>
                             <th className="pb-4 text-center text-[10px] font-black uppercase tracking-widest text-neutral-400">Status</th>
                             <th className="pb-4 text-right text-[10px] font-black uppercase tracking-widest text-neutral-400">Action</th>
                          </tr>
                       </thead>
-                      <tbody className="divide-y divide-neutral-50">
+                      <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800/60">
                          {[
                            { id: 1, reason: 'The Merchant Shipped the Wrong Item.' },
                            { id: 2, reason: 'The Product Was Damaged Upon Arrival.' },
@@ -4902,9 +4941,9 @@ export default function AdminDashboard() {
                            { id: 4, reason: 'Food was Rotten' },
                            { id: 5, reason: 'Item quality is not so good.' },
                          ].map((item) => (
-                           <tr key={item.id} className="group hover:bg-neutral-50/50 transition-colors">
+                           <tr key={item.id} className="group hover:bg-neutral-50/50 dark:hover:bg-neutral-800/30 transition-colors">
                               <td className="py-4 text-xs font-bold text-neutral-400">{item.id}</td>
-                              <td className="py-4 text-xs font-black text-neutral-900 group-hover:text-orange-600 transition-colors">{item.reason}</td>
+                              <td className="py-4 text-xs font-black text-neutral-900 dark:text-neutral-100 group-hover:text-orange-600 transition-colors">{item.reason}</td>
                               <td className="py-4 text-center">
                                  <Switch checked={true} />
                               </td>
@@ -4918,6 +4957,7 @@ export default function AdminDashboard() {
                          ))}
                       </tbody>
                    </table>
+                   </div>
                 </Card>
               </div>
             )}
@@ -7087,31 +7127,31 @@ export default function AdminDashboard() {
         initial={{ y: 0 }}
         animate={{ y: isNavVisible ? 0 : 100 }}
         transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-        className="md:hidden fixed bottom-0 left-0 right-0 z-[120] h-20 bg-white/95 dark:bg-neutral-900/95 backdrop-blur-xl border-t border-neutral-200 dark:border-neutral-800 shadow-[0_-10px_25px_rgba(0,0,0,0.05)] transition-colors duration-300"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-[120] min-h-[72px] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-neutral-900/95 backdrop-blur-xl border-t border-neutral-200 dark:border-neutral-800 shadow-[0_-10px_25px_rgba(0,0,0,0.05)] transition-colors duration-300"
       >
-        <div className="h-full px-2 flex justify-around items-center max-w-md mx-auto">
+        <div className="h-[72px] px-1.5 flex justify-around items-center max-w-lg mx-auto">
            {adminTabs.slice(0, 4).map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id as AdminTab)}
-                className={`flex flex-col items-center justify-center gap-1.5 flex-1 transition-all ${activeTab === tab.id ? 'text-red-600' : 'text-neutral-400'}`}
+                className={`flex flex-col items-center justify-center gap-1 flex-1 min-w-0 min-h-[44px] transition-all cursor-pointer ${activeTab === tab.id ? 'text-red-600' : 'text-neutral-400'}`}
               >
-                 <div className={`p-2 rounded-2xl transition-all ${activeTab === tab.id ? 'bg-red-600/10' : ''}`}>
+                 <div className={`p-1.5 rounded-xl transition-all ${activeTab === tab.id ? 'bg-red-600/10' : ''}`}>
                    <tab.icon className="w-5 h-5" />
                  </div>
-                 <span className={`text-[10px] font-black uppercase tracking-widest ${activeTab === tab.id ? 'opacity-100' : 'opacity-60'}`}>
+                 <span className={`text-[10px] font-black uppercase tracking-wider truncate max-w-full ${activeTab === tab.id ? 'opacity-100' : 'opacity-70'}`}>
                     {tab.label.split(' ')[0]}
                  </span>
               </button>
            ))}
            <button
              onClick={() => setIsMobileMenuOpen(true)}
-             className="flex flex-col items-center justify-center gap-1.5 flex-1 text-neutral-400"
+             className="flex flex-col items-center justify-center gap-1 flex-1 min-w-0 min-h-[44px] text-neutral-400 cursor-pointer"
            >
-              <div className="p-2">
+              <div className="p-1.5">
                 <LayoutGrid className="w-5 h-5" />
               </div>
-              <span className="text-[10px] font-black uppercase tracking-widest opacity-60">More</span>
+              <span className="text-[10px] font-black uppercase tracking-wider opacity-70">More</span>
            </button>
         </div>
       </motion.nav>

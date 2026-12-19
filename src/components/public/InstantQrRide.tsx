@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
@@ -548,9 +549,9 @@ export default function InstantQrRide() {
   };
 
   // Emergency SOS Trigger
-  const handleEmergencySOS = () => {
-    const confirm = window.confirm("🚨 UNATAKA KUPIGA SIMU YA DHARURA POLISI (112)?\n\nHii itapiga simu ya dharura na kutuma eneo lako la GPS kwa usalama wako.");
-    if (confirm) {
+  const handleEmergencySOS = async () => {
+    const confirmed = await showConfirm({ title: "Simu ya Dharura Polisi (112)", message: "Unataka kupiga simu ya dharura polisi (112)?\n\nHii itapiga simu ya dharura na kutuma eneo lako la GPS kwa usalama wako.", confirmLabel: "Piga 112 Sasa", cancelLabel: "Ghairi", tone: "danger" });
+    if (confirmed) {
       window.location.href = "tel:112";
     }
   };

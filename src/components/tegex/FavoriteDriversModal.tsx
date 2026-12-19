@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   X, Heart, Trash2, Phone, MessageSquare, Star, 
@@ -261,7 +262,7 @@ export const FavoriteDriversModal: React.FC<FavoriteDriversModalProps> = ({
   }, [drivers]);
 
   const handleDelete = async (id: string, driverName: string) => {
-    if (window.confirm(`Una uhakika unataka kuondoa "${driverName}" kwenye madereva unaowapenda?`)) {
+    if (await showConfirm({ title: "Ondoa Dereva", message: `Una uhakika unataka kuondoa "${driverName}" kwenye madereva unaowapenda?`, confirmLabel: "Ondoa", cancelLabel: "Ghairi", tone: "warning" })) {
       await removeCustomerFavoriteDriver(id, userId);
       toast.success(`"${driverName}" ameondolewa.`);
       setDrivers(getLocalFavoriteDrivers());

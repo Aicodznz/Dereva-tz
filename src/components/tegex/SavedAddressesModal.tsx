@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect } from 'react';
 import { 
   X, MapPin, Plus, Trash2, Home, Briefcase, Dumbbell, 
@@ -185,7 +186,7 @@ export const SavedAddressesModal: React.FC<SavedAddressesModalProps> = ({
   };
 
   const handleDelete = async (id: string, name: string) => {
-    if (window.confirm(`Una uhakika unataka kufuta "${name}"?`)) {
+    if (await showConfirm({ title: "Futa Anwani", message: `Una uhakika unataka kufuta "${name}"?`, confirmLabel: "Futa", cancelLabel: "Ghairi", tone: "danger" })) {
       await removeCustomerAddress(id, userId);
       toast.success(`"${name}" imefutwa.`);
       setAddresses(getLocalSavedAddresses());

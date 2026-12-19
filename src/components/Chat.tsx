@@ -1,3 +1,4 @@
+import { showConfirm } from '../lib/confirmDialog';
 import React, { useState, useEffect, useRef } from 'react';
 import { db, auth } from '../firebase';
 import { collection, query, where, orderBy, onSnapshot, addDoc, getDocs, doc, getDoc, updateDoc, limit, serverTimestamp, arrayUnion, deleteDoc } from 'firebase/firestore';
@@ -102,7 +103,7 @@ export default function Chat({ onBack }: ChatProps) {
 
   const handleDeleteFullChat = async () => {
     if (!user || !chatId) return;
-    const confirmDelete = window.confirm("Je, una uhakika unataka kufuta mazungumzo haya yote upande wako?");
+    const confirmDelete = await showConfirm({ title: "Futa Mazungumzo", message: "Je, una uhakika unataka kufuta mazungumzo haya yote upande wako?", confirmLabel: "Futa", cancelLabel: "Ghairi", tone: "danger" });
     if (!confirmDelete) return;
 
     try {
@@ -138,7 +139,7 @@ export default function Chat({ onBack }: ChatProps) {
       updated = currentlyBlocked.filter((id: string) => id !== recipientId);
       toast.success("Umemfungulia block mtumiaji huyu.");
     } else {
-      const confirmBlock = window.confirm("Je, una uhakika unataka kumzuia (Block) mtumiaji huyu? Hatoweza kukutumia meseji tena.");
+      const confirmBlock = await showConfirm({ title: "Zuia Mtumiaji", message: "Je, una uhakika unataka kumzuia (Block) mtumiaji huyu? Hatoweza kukutumia meseji tena.", confirmLabel: "Zuia (Block)", cancelLabel: "Ghairi", tone: "danger" });
       if (!confirmBlock) return;
       updated = [...currentlyBlocked, recipientId];
       toast.success("Umemgomea (Blocked) mtumiaji huyu!");

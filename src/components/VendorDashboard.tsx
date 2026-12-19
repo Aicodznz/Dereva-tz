@@ -1,3 +1,4 @@
+import { showConfirm } from '../lib/confirmDialog';
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { initiatePayment } from '../services/paymentService';
 import QRCodeStyling, { DotType, CornerSquareType, CornerDotType } from "qr-code-styling";
@@ -16,8 +17,12 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 import { Skeleton } from './ui/Skeleton';
-import { PapoFood3DStudioModal } from './PapoFood3DStudioModal';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
 import { getAuthHeaders } from '../lib/authHeaders';
+
+const PapoFood3DStudioModal = lazyWithRetry(() =>
+  import('./PapoFood3DStudioModal').then((m) => ({ default: m.PapoFood3DStudioModal }))
+);
 import { 
   Globe,
   LayoutDashboard, 
@@ -162,13 +167,22 @@ import LocationPicker from './LocationPicker';
 import Chat from './Chat';
 import { TwilioResponderTab } from './TwilioResponderTab';
 import VendorMapQRSetup from './VendorMapQRSetup';
-import { BatchTablePlacardsModal } from './BatchTablePlacardsModal';
 import { WaiterCallsPanel } from './WaiterCallsPanel';
 import { WaiterCall } from '../types';
 import { playSyntheticImportant, playSyntheticNormal } from '../utils/soundAlert';
-import { ThermalReceiptModal } from './ThermalReceiptModal';
-import { AiSalesInsightsModal } from './AiSalesInsightsModal';
-import { LoyaltyCardModal } from './LoyaltyCardModal';
+
+const BatchTablePlacardsModal = lazyWithRetry(() =>
+  import('./BatchTablePlacardsModal').then((m) => ({ default: m.BatchTablePlacardsModal }))
+);
+const ThermalReceiptModal = lazyWithRetry(() =>
+  import('./ThermalReceiptModal').then((m) => ({ default: m.ThermalReceiptModal }))
+);
+const AiSalesInsightsModal = lazyWithRetry(() =>
+  import('./AiSalesInsightsModal').then((m) => ({ default: m.AiSalesInsightsModal }))
+);
+const LoyaltyCardModal = lazyWithRetry(() =>
+  import('./LoyaltyCardModal').then((m) => ({ default: m.LoyaltyCardModal }))
+);
 import { 
   buildCustomerReceiptWhatsAppUrl, 
   buildKitchenOrderWhatsAppUrl, 
@@ -6162,7 +6176,7 @@ export default function VendorDashboard() {
                                   <Button 
                                     className="bg-neutral-950 border border-neutral-800 hover:border-red-500/50 text-neutral-400 hover:text-red-500 hover:bg-red-500/10 h-11 px-4 rounded-xl transition-all"
                                     onClick={async () => {
-                                      if (confirm('Futa meza hii?')) {
+                                      if (await showConfirm({ title: 'Futa Meza', message: 'Je, una uhakika unataka kufuta meza hii?', confirmLabel: 'Futa', cancelLabel: 'Ghairi', tone: 'danger' })) {
                                         await handleDeleteSection(activeTable.id);
                                         setSelectedSection(null);
                                       }
@@ -6919,7 +6933,7 @@ export default function VendorDashboard() {
                                     size="icon" 
                                     className="h-8 w-8 rounded-lg bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white"
                                     onClick={async () => {
-                                      if (confirm('Futa bidhaa hii kwenye stoki?')) {
+                                      if (await showConfirm({ title: 'Futa Bidhaa', message: 'Je, una uhakika unataka kufuta bidhaa hii kwenye stoki?', confirmLabel: 'Futa', cancelLabel: 'Ghairi', tone: 'danger' })) {
                                         if (vendorProfile?.id) {
                                           await deleteDoc(doc(db, 'vendors', vendorProfile.id, 'restaurant_inventory', item.id));
                                           toast.success('Bidhaa imefutwa!');
@@ -7086,7 +7100,7 @@ export default function VendorDashboard() {
                                   size="icon" 
                                   className="h-8 w-8 rounded-lg bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white"
                                   onClick={async () => {
-                                    if (confirm('Futa kumbukumbu hii ya matumizi?')) {
+                                    if (await showConfirm({ title: 'Futa Matumizi', message: 'Je, una uhakika unataka kufuta kumbukumbu hii ya matumizi?', confirmLabel: 'Futa', cancelLabel: 'Ghairi', tone: 'danger' })) {
                                       if (vendorProfile?.id) {
                                         await deleteDoc(doc(db, 'vendors', vendorProfile.id, 'restaurant_expenses', item.id));
                                         toast.success('Matumizi yamefutwa!');
@@ -14347,75 +14361,89 @@ export default function VendorDashboard() {
           }
         }
       `}} />
-      {/* PapoFood Direct 3D Studio Modal */}
-      <PapoFood3DStudioModal
-        isOpen={is3DStudioOpen}
-        onClose={() => setIs3DStudioOpen(false)}
-        onSelect3DModel={(modelUrl) => {
-          setNewProduct(prev => ({ ...prev, model3dUrl: modelUrl }));
-          setIs3DStudioOpen(false);
-        }}
-        vendorId={vendorProfile?.id}
-        productName={newProduct.name || 'Chakula'}
-        initialModelUrl={newProduct.model3dUrl || ''}
-      />
-
-      {/* Batch Table Placards (PDF & ZIP) Modal */}
-      <BatchTablePlacardsModal
-        isOpen={isBatchPlacardsOpen}
-        onClose={() => setIsBatchPlacardsOpen(false)}
-        vendorProfile={vendorProfile}
-        sections={sections}
-        goldMenuSince={goldMenuSince}
-        goldPrimaryColor={goldPrimaryColor}
-        goldAccentColor={goldAccentColor}
-        goldBgColorStart={goldBgColorStart}
-        goldBgColorEnd={goldBgColorEnd}
-        goldCardBgColor={goldCardBgColor}
-        goldTextColor={goldTextColor}
-        goldDishes={showcaseDishes}
-        standWifiName={standWifiName}
-        standWifiPass={standWifiPass}
-        standPortalUrl={goldWebsiteUrl || `${window.location.origin}/store/${vendorProfile?.id || ''}`}
-        standSalesPhone={goldSalesPhone || vendorProfile?.phoneNumber || ''}
-        standSupportEmail={goldSupportEmail || ''}
-        goldLogoUrl={goldLogoUrl}
-        showGoldLogo={true}
-      />
-
-      {/* AI Chef & Sales Insights Modal */}
-      {vendorProfile && (
-        <AiSalesInsightsModal
-          isOpen={isAiInsightsOpen}
-          onClose={() => setIsAiInsightsOpen(false)}
-          vendor={vendorProfile}
-          products={products}
-          orders={orders}
-          expenses={[]}
-        />
+      {/* PapoFood Direct 3D Studio Modal (Lazy Loaded) */}
+      {is3DStudioOpen && (
+        <React.Suspense fallback={null}>
+          <PapoFood3DStudioModal
+            isOpen={is3DStudioOpen}
+            onClose={() => setIs3DStudioOpen(false)}
+            onSelect3DModel={(modelUrl) => {
+              setNewProduct(prev => ({ ...prev, model3dUrl: modelUrl }));
+              setIs3DStudioOpen(false);
+            }}
+            vendorId={vendorProfile?.id}
+            productName={newProduct.name || 'Chakula'}
+            initialModelUrl={newProduct.model3dUrl || ''}
+          />
+        </React.Suspense>
       )}
 
-      {/* Thermal & Digital Receipt Modal */}
-      {vendorProfile && thermalOrderToPrint && (
-        <ThermalReceiptModal
-          isOpen={isThermalModalOpen}
-          onClose={() => {
-            setIsThermalModalOpen(false);
-            setThermalOrderToPrint(null);
-          }}
-          order={thermalOrderToPrint}
-          vendor={vendorProfile}
-        />
+      {/* Batch Table Placards (PDF & ZIP) Modal (Lazy Loaded) */}
+      {isBatchPlacardsOpen && (
+        <React.Suspense fallback={null}>
+          <BatchTablePlacardsModal
+            isOpen={isBatchPlacardsOpen}
+            onClose={() => setIsBatchPlacardsOpen(false)}
+            vendorProfile={vendorProfile}
+            sections={sections}
+            goldMenuSince={goldMenuSince}
+            goldPrimaryColor={goldPrimaryColor}
+            goldAccentColor={goldAccentColor}
+            goldBgColorStart={goldBgColorStart}
+            goldBgColorEnd={goldBgColorEnd}
+            goldCardBgColor={goldCardBgColor}
+            goldTextColor={goldTextColor}
+            goldDishes={showcaseDishes}
+            standWifiName={standWifiName}
+            standWifiPass={standWifiPass}
+            standPortalUrl={goldWebsiteUrl || `${window.location.origin}/store/${vendorProfile?.id || ''}`}
+            standSalesPhone={goldSalesPhone || vendorProfile?.phoneNumber || ''}
+            standSupportEmail={goldSupportEmail || ''}
+            goldLogoUrl={goldLogoUrl}
+            showGoldLogo={true}
+          />
+        </React.Suspense>
       )}
 
-      {/* Loyalty Pass Modal */}
-      {vendorProfile && (
-        <LoyaltyCardModal
-          isOpen={isLoyaltyModalOpen}
-          onClose={() => setIsLoyaltyModalOpen(false)}
-          vendor={vendorProfile}
-          initialPhone=""
-        />
+      {/* AI Chef & Sales Insights Modal (Lazy Loaded) */}
+      {vendorProfile && isAiInsightsOpen && (
+        <React.Suspense fallback={null}>
+          <AiSalesInsightsModal
+            isOpen={isAiInsightsOpen}
+            onClose={() => setIsAiInsightsOpen(false)}
+            vendor={vendorProfile}
+            products={products}
+            orders={orders}
+            expenses={[]}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Thermal & Digital Receipt Modal (Lazy Loaded) */}
+      {vendorProfile && thermalOrderToPrint && isThermalModalOpen && (
+        <React.Suspense fallback={null}>
+          <ThermalReceiptModal
+            isOpen={isThermalModalOpen}
+            onClose={() => {
+              setIsThermalModalOpen(false);
+              setThermalOrderToPrint(null);
+            }}
+            order={thermalOrderToPrint}
+            vendor={vendorProfile}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Loyalty Pass Modal (Lazy Loaded) */}
+      {vendorProfile && isLoyaltyModalOpen && (
+        <React.Suspense fallback={null}>
+          <LoyaltyCardModal
+            isOpen={isLoyaltyModalOpen}
+            onClose={() => setIsLoyaltyModalOpen(false)}
+            vendor={vendorProfile}
+            initialPhone=""
+          />
+        </React.Suspense>
       )}
     </div>
   );

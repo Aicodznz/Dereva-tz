@@ -1,3 +1,4 @@
+import { showConfirm } from '../../lib/confirmDialog';
 import React, { useState, useEffect } from 'react';
 import { 
   Plus, Edit, Trash2, Smartphone, Sparkles, Upload, Palette,
@@ -12,7 +13,6 @@ import { AppModule, QuickAccessCard, GlobalAppModulesSettings } from '../../type
 import { toast } from 'sonner';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../../firebase';
-
 const INITIAL_MODULES: AppModule[] = [
   {
     id: 'module-grocery',
@@ -269,12 +269,12 @@ export const AppModulesStudio: React.FC = () => {
     toast.success("Module mpya imeundwa!");
   };
 
-  const handleDeleteModule = (id: string, name: string) => {
+  const handleDeleteModule = async (id: string, name: string) => {
     if (modules.length <= 1) {
       toast.error("Huwezi kufuta module zote.");
       return;
     }
-    if (confirm(`Una uhakika unataka kufuta module ya "${name}"?`)) {
+    if (await showConfirm({ title: "Futa Module", message: `Una uhakika unataka kufuta module ya "${name}"?`, confirmLabel: "Futa", cancelLabel: "Ghairi", tone: "danger" })) {
       const remaining = modules.filter(m => m.id !== id);
       setModules(remaining);
       setSelectedModuleId(remaining[0].id);

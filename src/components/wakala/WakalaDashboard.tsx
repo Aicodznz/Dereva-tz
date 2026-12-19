@@ -42,6 +42,11 @@ import {
   PalmTemplateEntry
 } from '../../lib/palmBiometrics';
 import {
+  prefetchFaceModels,
+  prefetchPalmModels,
+  triggerSwModelPrecache,
+} from '../../lib/biometricPreload';
+import {
   BiometricEnrollmentMeta,
   getBiometricRequestHeaders,
   getCachedRegisteredCustomers,
@@ -819,6 +824,9 @@ export default function WakalaDashboard() {
 
   useEffect(() => {
     // Camera MUST stay closed until the user explicitly presses the Camera button
+    triggerSwModelPrecache(true);
+    void prefetchFaceModels(true);
+    void prefetchPalmModels(true);
     ensureFaceModelsLoaded().catch(() => {});
     ensurePalmModelsLoaded().catch(() => {});
     speak(`Karibu kwenye Kituo cha Wakala cha PapoPay. Bonyeza kitufe cha kamera kuskani mteja.`);
@@ -2544,21 +2552,17 @@ export default function WakalaDashboard() {
               <Store className="w-4 h-4 sm:w-6 sm:h-6" />
             </div>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:gap-2">
-                <h1 className="text-xs sm:text-lg font-black tracking-tight text-white whitespace-nowrap">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <h1 className="text-sm sm:text-lg font-bold tracking-tight text-white whitespace-nowrap">
                   PapoPay Wakala
                 </h1>
-                <span className="px-1.5 sm:px-2.5 py-0.5 rounded-md sm:rounded-full bg-emerald-500/20 text-emerald-300 text-[9px] sm:text-[10px] font-mono font-bold border border-emerald-500/30 shrink-0 whitespace-nowrap">
+                <span className="text-[10px] sm:text-xs font-mono text-emerald-300 tabular-nums whitespace-nowrap">
                   {wakalaProfile.wakalaId}
                 </span>
-                <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-400/10 text-emerald-400 text-[10px] font-bold">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Kituo Kipo Hewani
-                </span>
               </div>
-              <p className="text-[10px] sm:text-xs text-neutral-400 flex items-center gap-1.5 sm:gap-2 mt-0.5 truncate">
-                <span className="truncate max-w-[120px] sm:max-w-xs">{wakalaProfile.businessName}</span>
-                <span className="hidden sm:inline">&bull;</span>
+              <p className="text-[10px] sm:text-xs text-neutral-400 flex items-center gap-1.5 mt-0.5 truncate">
+                <span className="truncate max-w-[140px] sm:max-w-xs">{wakalaProfile.businessName}</span>
+                <span className="hidden sm:inline" aria-hidden="true">·</span>
                 <span className="hidden sm:flex items-center gap-1 text-neutral-500 truncate"><MapPin className="w-3 h-3 shrink-0" /> {formatLocationText(wakalaProfile.location, 'Tanzania')}</span>
               </p>
             </div>
@@ -2668,17 +2672,17 @@ export default function WakalaDashboard() {
               </div>
             </div>
             <div className="my-1 sm:my-2">
-              <div className="text-sm sm:text-2xl lg:text-3xl font-black font-mono text-cyan-300 truncate">
+              <div className="text-sm sm:text-2xl lg:text-3xl font-bold font-mono tabular-nums text-cyan-300 truncate">
                 TZS {floatBalance.toLocaleString()}
               </div>
-              <p className="text-[9px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Kwa Kuweka (Cash-In)</p>
+              <p className="text-[10px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Kwa Kuweka (Cash-In)</p>
             </div>
             <button
               type="button"
               onClick={() => setIsFloatModalOpen(true)}
-              className="mt-1 sm:mt-2 py-1.5 sm:py-2 px-2 sm:px-3 rounded-lg sm:rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-bold text-[9px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer"
+              className="mt-1 sm:mt-2 min-h-[40px] py-2 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <Plus className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Ongeza Float</span>
             </button>
           </div>
@@ -2692,17 +2696,17 @@ export default function WakalaDashboard() {
               </div>
             </div>
             <div className="my-1 sm:my-2">
-              <div className="text-sm sm:text-2xl lg:text-3xl font-black font-mono text-emerald-400 truncate">
+              <div className="text-sm sm:text-2xl lg:text-3xl font-bold font-mono tabular-nums text-emerald-400 truncate">
                 +TZS {commissionEarned.toLocaleString()}
               </div>
-              <p className="text-[9px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Faida ya leo</p>
+              <p className="text-[10px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Faida ya leo</p>
             </div>
             <button
               type="button"
               onClick={handleWithdrawCommission}
-              className="mt-1 sm:mt-2 py-1.5 sm:py-2 px-2 sm:px-3 rounded-lg sm:rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 font-bold text-[9px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors cursor-pointer"
+              className="mt-1 sm:mt-2 min-h-[40px] py-2 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <ArrowDownLeft className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+              <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Toa Kamisheni</span>
             </button>
           </div>
@@ -2710,19 +2714,18 @@ export default function WakalaDashboard() {
           {/* Card 3: Cash-In Completed */}
           <div className="p-3 sm:p-5 rounded-2xl sm:rounded-3xl bg-[#0e1424] border border-white/10 shadow-lg flex flex-col justify-between">
             <div className="flex items-center justify-between">
-              <span className="text-[9px] sm:text-xs uppercase font-bold text-neutral-400 truncate">Kuweka (Cash-In)</span>
+              <span className="text-[10px] sm:text-xs font-semibold text-neutral-400 truncate">Kuweka (Cash-In)</span>
               <div className="w-6 h-6 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center shrink-0">
                 <ArrowDownLeft className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div className="my-1 sm:my-2">
-              <div className="text-sm sm:text-2xl font-black font-mono text-white truncate">
+              <div className="text-sm sm:text-2xl font-bold font-mono tabular-nums text-white truncate">
                 {transactions.filter(t => t.type.includes('Kuweka')).length} Miamala
               </div>
-              <p className="text-[9px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Uthibitisho wa Sura Papo Hapo</p>
+              <p className="text-[10px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Uthibitisho wa Sura Papo Hapo</p>
             </div>
-            <span className="text-[9px] sm:text-[10px] text-emerald-400 font-semibold truncate flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            <span className="text-[10px] text-emerald-400 font-medium truncate">
               Bila PIN au Kadi
             </span>
           </div>
@@ -2730,19 +2733,18 @@ export default function WakalaDashboard() {
           {/* Card 4: Cash-Out Completed */}
           <div className="p-3 sm:p-5 rounded-2xl sm:rounded-3xl bg-[#0e1424] border border-white/10 shadow-lg flex flex-col justify-between">
             <div className="flex items-center justify-between">
-              <span className="text-[9px] sm:text-xs uppercase font-bold text-neutral-400 truncate">Kutoa (Cash-Out)</span>
+              <span className="text-[10px] sm:text-xs font-semibold text-neutral-400 truncate">Kutoa (Cash-Out)</span>
               <div className="w-6 h-6 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-amber-500/10 text-amber-400 flex items-center justify-center shrink-0">
                 <ArrowUpRight className="w-3.5 h-3.5 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div className="my-1 sm:my-2">
-              <div className="text-sm sm:text-2xl font-black font-mono text-white truncate">
+              <div className="text-sm sm:text-2xl font-bold font-mono tabular-nums text-white truncate">
                 {transactions.filter(t => t.type.includes('Kutoa') || t.type.includes('Vocha') || t.type.includes('Bili')).length} Miamala
               </div>
-              <p className="text-[9px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Kutoa Pesa kwa Tabasamu</p>
+              <p className="text-[10px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Kutoa Pesa kwa Tabasamu</p>
             </div>
-            <span className="text-[9px] sm:text-[10px] text-amber-400 font-semibold truncate flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+            <span className="text-[10px] text-amber-400 font-medium truncate">
               Uso Pekee (Cardless)
             </span>
           </div>
@@ -4962,42 +4964,42 @@ export default function WakalaDashboard() {
                       });
                     }
                   }}
-                  className="px-2.5 py-1 rounded-full bg-white/5 hover:bg-white/10 text-neutral-300 text-[10px] font-mono font-bold flex items-center gap-1 cursor-pointer"
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-neutral-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <RefreshCw className={`w-3 h-3 ${isLoadingTxs ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingTxs ? 'animate-spin' : ''}`} />
                   <span>Onyesha Upya</span>
                 </button>
-                <span className="px-2.5 sm:px-3 py-1 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] sm:text-xs font-mono font-bold">
-                  Jumla: {transactions.length} Miamala
+                <span className="text-xs font-mono text-cyan-300 tabular-nums whitespace-nowrap">
+                  Jumla: {transactions.length}
                 </span>
               </div>
             </div>
 
             {/* Mobile View: Cards */}
-            <div className="block sm:hidden space-y-2.5">
+            <div className="block sm:hidden divide-y divide-white/10">
               {transactions.length === 0 ? (
-                <div className="text-center py-8 text-neutral-500 text-xs font-mono">
+                <div className="text-center py-8 text-neutral-500 text-xs">
                   Hakuna miamala iliyofanyika bado
                 </div>
               ) : (
                 transactions.map(tx => (
-                  <div key={tx.id} className="p-3 rounded-xl bg-black/40 border border-white/10 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-bold text-xs text-cyan-300">{tx.id}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        tx.type.includes('Kuweka') ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
+                  <div key={tx.id} className="py-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-xs text-cyan-300 tabular-nums truncate">{tx.id}</span>
+                      <span className={`text-[11px] font-medium whitespace-nowrap ${
+                        tx.type.includes('Kuweka') ? 'text-emerald-400' : 'text-amber-400'
                       }`}>
                         {tx.type}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-bold text-white">{tx.customer}</p>
-                        <p className="text-[10px] text-neutral-400 font-mono">{tx.date} · {tx.time}</p>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white truncate">{tx.customer}</p>
+                        <p className="text-[11px] text-neutral-400 font-mono tabular-nums">{tx.date} · {tx.time}</p>
                       </div>
-                      <div className="text-right">
-                        <p className="text-sm font-black font-mono text-white">TZS {tx.amount.toLocaleString()}</p>
-                        <p className="text-[10px] font-mono text-emerald-400">+TZS {tx.commission.toLocaleString()} faida</p>
+                      <div className="text-right shrink-0">
+                        <p className="text-sm font-bold font-mono tabular-nums text-white">TZS {tx.amount.toLocaleString()}</p>
+                        <p className="text-[11px] font-mono tabular-nums text-emerald-400">+TZS {tx.commission.toLocaleString()}</p>
                       </div>
                     </div>
                   </div>
@@ -5009,35 +5011,33 @@ export default function WakalaDashboard() {
             <div className="hidden sm:block overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-white/10 text-neutral-400 font-bold uppercase text-[10px]">
+                  <tr className="border-b border-white/10 text-neutral-400 font-semibold text-[11px]">
                     <th className="py-3 px-3">Ref Code</th>
                     <th className="py-3 px-3">Mteja</th>
                     <th className="py-3 px-3">Aina ya Muamala</th>
                     <th className="py-3 px-3 text-right">Kiasi</th>
                     <th className="py-3 px-3 text-right">Kamisheni</th>
                     <th className="py-3 px-3 text-right">Muda</th>
-                    <th className="py-3 px-3 text-center">Hali</th>
+                    <th className="py-3 px-3 text-right">Hali</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/5 font-mono">
+                <tbody className="divide-y divide-white/5 font-mono tabular-nums">
                   {transactions.map(tx => (
                     <tr key={tx.id} className="hover:bg-white/5 transition-colors">
-                      <td className="py-3.5 px-3 font-bold text-cyan-300">{tx.id}</td>
-                      <td className="py-3.5 px-3 font-sans font-bold text-white">{tx.customer}</td>
-                      <td className="py-3.5 px-3">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          tx.type.includes('Kuweka') ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
+                      <td className="py-3.5 px-3 font-semibold text-cyan-300">{tx.id}</td>
+                      <td className="py-3.5 px-3 font-sans font-semibold text-white">{tx.customer}</td>
+                      <td className="py-3.5 px-3 font-sans">
+                        <span className={`text-xs font-medium ${
+                          tx.type.includes('Kuweka') ? 'text-emerald-400' : 'text-amber-400'
                         }`}>
                           {tx.type}
                         </span>
                       </td>
-                      <td className="py-3.5 px-3 text-right font-bold text-white">TZS {tx.amount.toLocaleString()}</td>
-                      <td className="py-3.5 px-3 text-right font-bold text-emerald-400">+TZS {tx.commission.toLocaleString()}</td>
+                      <td className="py-3.5 px-3 text-right font-semibold text-white">TZS {tx.amount.toLocaleString()}</td>
+                      <td className="py-3.5 px-3 text-right font-semibold text-emerald-400">+TZS {tx.commission.toLocaleString()}</td>
                       <td className="py-3.5 px-3 text-right text-neutral-400">{tx.date} {tx.time}</td>
-                      <td className="py-3.5 px-3 text-center">
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-                          ✓ Imekamilika
-                        </span>
+                      <td className="py-3.5 px-3 text-right font-sans text-emerald-400 font-medium">
+                        Imekamilika
                       </td>
                     </tr>
                   ))}
