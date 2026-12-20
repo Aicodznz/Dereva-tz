@@ -1,4 +1,6 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { verifyAdminRequest } from '../_lib/adminAuth';
+import { applyCorsHeaders } from '../_lib/userAuth';
 import { getFirestoreDb } from '../_lib/getFirestoreDb';
 import {
   getMetaWelcomeSettings,
@@ -8,20 +10,16 @@ import {
 } from '../_lib/metaBot';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-  );
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+  if (applyCorsHeaders(req, res)) {
+    return;
   }
 
   try {
     const dbAdmin = getFirestoreDb();
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if (!adminAuth.ok) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
 
     if (req.method === 'GET') {
       const settings = await getMetaWelcomeSettings(dbAdmin);
@@ -56,10 +54,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     res.setHeader('Allow', ['GET', 'POST']);
     return res.status(405).json({ message: 'Method Not Allowed' });
-  } catch (error: any) {
+  } catch (error) {
     console.error('[Meta Welcome Config Vercel] Error:', error);
     return res.status(500).json({
-      error: error?.message || 'Failed to handle welcome config',
+      error: 'Failed to handle welcome config',
     });
   }
 }

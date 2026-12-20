@@ -8,8 +8,10 @@ import {
 } from '../_lib/metaBot';
 import {
   extractMetaWebhookMessages,
+  extractMetaWebhookStatuses,
   claimMetaWebhookMessage,
   enqueueMetaSenderTask,
+  recordMetaMessageStatuses,
   verifyMetaVerifyToken,
 } from '../_lib/meta/webhookUtils';
 import { verifyMetaXHubSignature } from '../_lib/whatsappFlows';
@@ -101,10 +103,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       const incomingMessages = extractMetaWebhookMessages(body);
-      console.log(`[Meta Webhook Vercel] Received webhook POST event (${incomingMessages.length} actionable message(s))`);
+      const incomingStatuses = extractMetaWebhookStatuses(body);
+      console.log(`[Meta Webhook Vercel] Received webhook POST event (${incomingMessages.length} message(s), ${incomingStatuses.length} status update(s))`);
 
-      const dbAdmin = incomingMessages.length > 0 ? getFirestoreDb() : null;
+      const dbAdmin = incomingMessages.length > 0 || incomingStatuses.length > 0 ? getFirestoreDb() : null;
       const processMessages = async () => {
+        if (incomingStatuses.length > 0) {
+          await recordMetaMessageStatuses(incomingStatuses, dbAdmin);
+        }
         for (const msg of incomingMessages) {
           await new Promise<void>((resolve) => {
             enqueueMetaSenderTask(`${msg.channel}:${msg.senderId}`, async () => {
@@ -166,7 +172,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       };
 
-      if (incomingMessages.length === 0) {
+      if (incomingMessages.length === 0 && incomingStatuses.length === 0) {
         return res.status(200).send('EVENT_RECEIVED');
       }
 

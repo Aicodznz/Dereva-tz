@@ -4,8 +4,16 @@ import path from 'path';
 import QRCode from 'qrcode';
 import { resolvePlace, getRoadDistanceAndDuration, SEED_PLACES } from './geocoder.js';
 import { cleanUndefined } from './getFirestoreDb.js';
-import { removeSenderFromHistory } from './historyStore.js';
 import { PAPO_BRAND_CARD_IMAGE, resolvePublicImageUrl } from './meta/mediaFallback.js';
+import { fetchMetaGraphWithRetry } from './meta/graphClient.js';
+import {
+  deleteMetaCustomerCompletelyImpl,
+  isMetaCustomerBlockedImpl,
+  listMetaCustomersForAdminImpl,
+  setMetaCustomerBlockedStateImpl,
+  type MetaAdminCustomerRecord,
+  type MetaCustomerAdminDeps,
+} from './meta/customerAdmin.js';
 import {
   DEFAULT_META_WELCOME_SETTINGS,
   getMetaConversationalAutomationStatus as getMetaConversationalAutomationStatusImpl,
@@ -19,8 +27,12 @@ import {
   claimMetaWebhookMessage,
   enqueueMetaSenderTask,
   extractMetaWebhookMessages,
+  extractMetaWebhookStatuses,
+  listRecentMetaMessageStatuses,
+  recordMetaMessageStatuses,
   verifyMetaVerifyToken,
   type ExtractedMetaWebhookMessage,
+  type ExtractedMetaWebhookStatus,
 } from './meta/webhookUtils.js';
 export {
   DEFAULT_META_WELCOME_SETTINGS,
@@ -29,12 +41,17 @@ export {
   claimMetaWebhookMessage,
   enqueueMetaSenderTask,
   extractMetaWebhookMessages,
+  extractMetaWebhookStatuses,
+  listRecentMetaMessageStatuses,
+  recordMetaMessageStatuses,
   verifyMetaVerifyToken,
   resolvePublicImageUrl,
   PAPO_BRAND_CARD_IMAGE,
   type MetaWelcomeCommand,
   type MetaWelcomeSettings,
+  type MetaAdminCustomerRecord,
   type ExtractedMetaWebhookMessage,
+  type ExtractedMetaWebhookStatus,
 };
 import {
   checkMongikeOrderPaymentStatus,
@@ -5804,19 +5821,23 @@ export async function sendWhatsAppReadAndTyping(params: {
   if (!accessToken || !resolvedPhoneId || !messageId) return;
 
   try {
-    await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(resolvedPhoneId)}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
+    await fetchMetaGraphWithRetry(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(resolvedPhoneId)}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: messageId,
+          typing_indicator: { type: 'text' },
+        }),
       },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        status: 'read',
-        message_id: messageId,
-        typing_indicator: { type: 'text' },
-      }),
-    });
+      { timeoutMs: 4000, maxRetries: 1, label: 'WhatsApp Read/Typing' }
+    );
   } catch (err: any) {
     console.warn('[WhatsApp Read/Typing] Non-fatal error:', err?.message || err);
   }
@@ -5848,9 +5869,13 @@ async function downloadWhatsAppMediaAsBase64(
   if (!accessToken || !mediaId) return null;
 
   try {
-    const metaResp = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(mediaId)}`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const metaResp = await fetchMetaGraphWithRetry(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(mediaId)}`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+      { timeoutMs: 10000, maxRetries: 2, label: 'WhatsApp Media Meta' }
+    );
     if (!metaResp.ok) {
       console.warn('[WhatsApp Media] Metadata fetch failed:', metaResp.status);
       return null;
@@ -5862,9 +5887,13 @@ async function downloadWhatsAppMediaAsBase64(
       .trim();
     if (!mediaUrl) return null;
 
-    const binResp = await fetch(mediaUrl, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const binResp = await fetchMetaGraphWithRetry(
+      mediaUrl,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+      { timeoutMs: 15000, maxRetries: 2, label: 'WhatsApp Media Download' }
+    );
     if (!binResp.ok) {
       console.warn('[WhatsApp Media] Binary download failed:', binResp.status);
       return null;
@@ -16212,23 +16241,14 @@ export async function getMetaConversationalAutomationStatus(phoneNumberId?: stri
   );
 }
 
-export interface MetaAdminCustomerRecord {
-  id: string;
-  senderId: string;
-  channel: 'whatsapp' | 'messenger' | 'instagram';
-  name: string;
-  phone: string;
-  lang: 'sw' | 'en';
-  blocked: boolean;
-  status: 'active' | 'blocked';
-  blockedReason?: string;
-  blockedAt?: number | null;
-  step?: string;
-  service?: string;
-  lastLocationName?: string;
-  createdAt: number;
-  lastActiveAt: number;
-}
+const getMetaCustomerAdminDeps = (): MetaCustomerAdminDeps => ({
+  metaCustomers,
+  metaSessions,
+  readLocalMetaCustomersMap,
+  writeLocalMetaCustomersMap,
+  getMetaCustomerProfile,
+  getMetaSession,
+});
 
 export async function isMetaCustomerBlocked(
   senderId: string,
@@ -16236,216 +16256,20 @@ export async function isMetaCustomerBlocked(
   dbAdmin?: any,
   existingProfile?: MetaCustomerProfile | null
 ): Promise<{ blocked: boolean; reason?: string }> {
-  const key = `${channel}:${senderId}`;
-
-  if (existingProfile?.blocked || existingProfile?.status === 'blocked') {
-    return { blocked: true, reason: existingProfile.blockedReason };
-  }
-
-  const localMap = readLocalMetaCustomersMap();
-  const localRec = localMap[key];
-  if (localRec?.blocked || localRec?.status === 'blocked') {
-    return { blocked: true, reason: localRec.blockedReason };
-  }
-
-  if (dbAdmin) {
-    try {
-      const custSnap = await dbAdmin.collection('meta_customers').doc(key).get();
-      if (custSnap.exists) {
-        const d = custSnap.data() || {};
-        if (d.blocked === true || d.status === 'blocked') {
-          return { blocked: true, reason: d.blockedReason };
-        }
-      }
-      const cleanId = senderId.replace(/[^a-zA-Z0-9]/g, '');
-      if (cleanId) {
-        const userSnap = await dbAdmin.collection('users').doc(`meta-${channel}-${cleanId}`).get();
-        if (userSnap.exists) {
-          const ud = userSnap.data() || {};
-          if (ud.status === 'blocked' || ud.blocked === true) {
-            return { blocked: true, reason: ud.blockedReason };
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('[Meta Block Check] Firestore check warning:', err);
-    }
-  } else {
-    const cached = metaCustomers.get(key);
-    if (cached?.blocked || cached?.status === 'blocked') {
-      return { blocked: true, reason: cached.blockedReason };
-    }
-  }
-
-  return { blocked: false };
+  return isMetaCustomerBlockedImpl(
+    getMetaCustomerAdminDeps(),
+    senderId,
+    channel,
+    dbAdmin,
+    existingProfile
+  );
 }
 
 export async function listMetaCustomersForAdmin(
   dbAdmin?: any,
   opts?: { channel?: string; search?: string }
 ): Promise<MetaAdminCustomerRecord[]> {
-  const records = new Map<string, MetaAdminCustomerRecord>();
-
-  const normalizeEpoch = (val: any): number => {
-    if (!val) return 0;
-    if (typeof val === 'number') return val;
-    if (typeof val?.toMillis === 'function') return val.toMillis();
-    if (typeof val?._seconds === 'number') return val._seconds * 1000;
-    const parsed = Date.parse(String(val));
-    return Number.isNaN(parsed) ? 0 : parsed;
-  };
-
-  const upsertRecord = (partial: Partial<MetaAdminCustomerRecord> & { channel: 'whatsapp' | 'messenger' | 'instagram'; senderId: string }) => {
-    const id = `${partial.channel}:${partial.senderId}`;
-    const existing = records.get(id);
-    const digits = partial.senderId.replace(/\D/g, '');
-    const defaultPhone = partial.channel === 'whatsapp' && digits.length >= 9 ? `+${digits}` : partial.senderId;
-    const nextBlocked =
-      typeof partial.blocked === 'boolean'
-        ? partial.blocked
-        : existing?.blocked ?? false;
-    records.set(id, {
-      id,
-      senderId: partial.senderId,
-      channel: partial.channel,
-      name: partial.name || existing?.name || 'Mteja wa WhatsApp',
-      phone: partial.phone || existing?.phone || defaultPhone,
-      lang: (partial.lang || existing?.lang || 'sw') as 'sw' | 'en',
-      blocked: nextBlocked,
-      status: nextBlocked ? 'blocked' : 'active',
-      blockedReason: partial.blockedReason !== undefined ? partial.blockedReason : existing?.blockedReason,
-      blockedAt: partial.blockedAt !== undefined ? partial.blockedAt : existing?.blockedAt,
-      step: partial.step || existing?.step,
-      service: partial.service || existing?.service,
-      lastLocationName: partial.lastLocationName || existing?.lastLocationName,
-      createdAt: partial.createdAt || existing?.createdAt || Date.now(),
-      lastActiveAt: Math.max(partial.lastActiveAt || 0, existing?.lastActiveAt || 0, partial.createdAt || 0) || Date.now(),
-    });
-  };
-
-  // 1. Seed from local JSON store and in-memory maps
-  const localMap = readLocalMetaCustomersMap();
-  for (const prof of [...Object.values(localMap), ...Array.from(metaCustomers.values())]) {
-    if (!prof?.senderId || !prof?.channel) continue;
-    upsertRecord({
-      senderId: prof.senderId,
-      channel: prof.channel,
-      name: prof.name || (prof.channel === 'whatsapp' ? 'Mteja wa WhatsApp' : 'Mteja'),
-      phone: prof.phone || prof.senderId,
-      lang: prof.lang || 'sw',
-      blocked: Boolean(prof.blocked || prof.status === 'blocked'),
-      blockedReason: prof.blockedReason,
-      blockedAt: prof.blockedAt,
-      lastLocationName: prof.lastLocation?.name,
-      createdAt: normalizeEpoch(prof.createdAt) || Date.now(),
-      lastActiveAt: normalizeEpoch(prof.updatedAt || prof.createdAt) || Date.now(),
-    });
-  }
-
-  for (const sess of Array.from(metaSessions.values())) {
-    if (!sess?.senderId || !sess?.channel) continue;
-    upsertRecord({
-      senderId: sess.senderId,
-      channel: sess.channel,
-      name: sess.details?.customerName,
-      phone: sess.details?.phone,
-      lang: sess.details?.lang,
-      step: sess.step,
-      service: sess.service,
-      lastLocationName: sess.details?.lastLocation?.name,
-      lastActiveAt: normalizeEpoch(sess.lastUpdated),
-    });
-  }
-
-  // 2. Merge Firestore collections (authoritative when dbAdmin exists)
-  if (dbAdmin) {
-    try {
-      const [custSnap, sessSnap, usersSnap] = await Promise.all([
-        dbAdmin.collection('meta_customers').limit(400).get(),
-        dbAdmin.collection('meta_sessions').limit(400).get(),
-        dbAdmin.collection('users').where('channel', 'in', ['whatsapp', 'messenger', 'instagram']).limit(400).get().catch(() => ({ docs: [] })),
-      ]);
-
-      for (const docItem of custSnap.docs) {
-        const d = docItem.data() || {};
-        const docId = String(docItem.id || '');
-        const splitIdx = docId.indexOf(':');
-        const ch = (d.channel || (splitIdx > 0 ? docId.slice(0, splitIdx) : 'whatsapp')) as 'whatsapp' | 'messenger' | 'instagram';
-        const sid = String(d.senderId || (splitIdx > 0 ? docId.slice(splitIdx + 1) : docId)).trim();
-        if (!sid || docId.startsWith('dedup_')) continue;
-        upsertRecord({
-          senderId: sid,
-          channel: ch,
-          name: d.name,
-          phone: d.phone,
-          lang: d.lang,
-          blocked: Boolean(d.blocked === true || d.status === 'blocked'),
-          blockedReason: d.blockedReason,
-          blockedAt: normalizeEpoch(d.blockedAt) || null,
-          lastLocationName: d.lastLocation?.name,
-          createdAt: normalizeEpoch(d.createdAt),
-          lastActiveAt: normalizeEpoch(d.updatedAt || d.createdAt),
-        });
-      }
-
-      for (const docItem of sessSnap.docs) {
-        const docId = String(docItem.id || '');
-        if (docId.startsWith('dedup_')) continue;
-        const d = docItem.data() || {};
-        if (d.type === 'webhook_dedup') continue;
-        const splitIdx = docId.indexOf(':');
-        const ch = (d.channel || (splitIdx > 0 ? docId.slice(0, splitIdx) : 'whatsapp')) as 'whatsapp' | 'messenger' | 'instagram';
-        const sid = String(d.senderId || (splitIdx > 0 ? docId.slice(splitIdx + 1) : docId)).trim();
-        if (!sid) continue;
-        upsertRecord({
-          senderId: sid,
-          channel: ch,
-          name: d.details?.customerName,
-          phone: d.details?.phone,
-          lang: d.details?.lang,
-          step: d.step,
-          service: d.service,
-          lastLocationName: d.details?.lastLocation?.name,
-          lastActiveAt: normalizeEpoch(d.lastUpdated),
-        });
-      }
-
-      for (const uDoc of usersSnap.docs) {
-        const u = uDoc.data() || {};
-        const sid = String(u.metaSenderId || '').trim();
-        const ch = (u.channel || 'whatsapp') as 'whatsapp' | 'messenger' | 'instagram';
-        if (!sid) continue;
-        const id = `${ch}:${sid}`;
-        const existing = records.get(id);
-        upsertRecord({
-          senderId: sid,
-          channel: ch,
-          name: existing?.name || u.displayName || u.name,
-          phone: existing?.phone || u.phone,
-          blocked: existing ? (existing.blocked || u.status === 'blocked') : (u.status === 'blocked'),
-          lastActiveAt: existing?.lastActiveAt || normalizeEpoch(u.updatedAt),
-        });
-      }
-    } catch (err) {
-      console.warn('[Meta Customers List] Firestore read warning:', err);
-    }
-  }
-
-  let list = Array.from(records.values());
-  if (opts?.channel && opts.channel !== 'all') {
-    list = list.filter((c) => c.channel === opts.channel);
-  }
-  if (opts?.search && opts.search.trim()) {
-    const q = opts.search.trim().toLowerCase();
-    list = list.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q) ||
-        c.senderId.toLowerCase().includes(q)
-    );
-  }
-
-  return list.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+  return listMetaCustomersForAdminImpl(getMetaCustomerAdminDeps(), dbAdmin, opts);
 }
 
 export async function setMetaCustomerBlockedState(
@@ -16457,91 +16281,7 @@ export async function setMetaCustomerBlockedState(
   },
   dbAdmin?: any
 ): Promise<MetaAdminCustomerRecord> {
-  const { channel, senderId, blocked, reason } = params;
-  const key = `${channel}:${senderId}`;
-  const cleanDigits = senderId.replace(/\D/g, '');
-  const defaultPhone = channel === 'whatsapp' && cleanDigits.length >= 9 ? `+${cleanDigits}` : senderId;
-
-  const existingProfile = await getMetaCustomerProfile(senderId, channel, dbAdmin);
-  const existingSession = metaSessions.get(key) || (await getMetaSession(senderId, channel, dbAdmin).catch(() => null));
-  const rawCandidateName = String(existingProfile?.name || existingSession?.details?.customerName || '').trim();
-  const isRawPhone = /^\+?\d{7,15}$/.test(rawCandidateName.replace(/[\s-]/g, ''));
-  const resolvedName =
-    rawCandidateName && !isRawPhone
-      ? rawCandidateName
-      : channel === 'whatsapp'
-      ? 'Mteja wa WhatsApp'
-      : 'Mteja';
-  const resolvedPhone = existingProfile?.phone || existingSession?.details?.phone || defaultPhone;
-  const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 240) : undefined;
-
-  const nextProfile: MetaCustomerProfile = {
-    ...(existingProfile || {}),
-    senderId,
-    channel,
-    name: resolvedName,
-    phone: resolvedPhone,
-    lang: existingProfile?.lang || existingSession?.details?.lang || 'sw',
-    blocked,
-    status: blocked ? 'blocked' : 'active',
-    blockedReason: blocked ? cleanReason || 'Imesitishwa na Admin' : undefined,
-    blockedAt: blocked ? Date.now() : null,
-    createdAt: existingProfile?.createdAt || Date.now(),
-    updatedAt: Date.now(),
-  };
-
-  metaCustomers.set(key, nextProfile);
-  const localMap = readLocalMetaCustomersMap();
-  localMap[key] = nextProfile;
-  writeLocalMetaCustomersMap(localMap);
-
-  if (dbAdmin) {
-    try {
-      await dbAdmin.collection('meta_customers').doc(key).set(
-        cleanUndefined({
-          ...nextProfile,
-          ...(blocked ? {} : { blockedReason: null, blockedAt: null }),
-        }),
-        { merge: true }
-      );
-      const cleanId = senderId.replace(/[^a-zA-Z0-9]/g, '');
-      if (cleanId) {
-        const userRef = dbAdmin.collection('users').doc(`meta-${channel}-${cleanId}`);
-        const userSnap = await userRef.get();
-        if (userSnap.exists) {
-          await userRef.set(
-            {
-              status: blocked ? 'blocked' : 'active',
-              blocked,
-              ...(blocked && cleanReason ? { blockedReason: cleanReason } : { blockedReason: null }),
-              updatedAt: new Date(),
-            },
-            { merge: true }
-          );
-        }
-      }
-    } catch (err) {
-      console.warn('[Meta Customer Block] Firestore update warning:', err);
-    }
-  }
-
-  return {
-    id: key,
-    senderId,
-    channel,
-    name: nextProfile.name,
-    phone: nextProfile.phone,
-    lang: (nextProfile.lang || 'sw') as 'sw' | 'en',
-    blocked: Boolean(nextProfile.blocked),
-    status: nextProfile.blocked ? 'blocked' : 'active',
-    blockedReason: nextProfile.blockedReason,
-    blockedAt: nextProfile.blockedAt,
-    step: existingSession?.step,
-    service: existingSession?.service,
-    lastLocationName: nextProfile.lastLocation?.name || existingSession?.details?.lastLocation?.name,
-    createdAt: nextProfile.createdAt,
-    lastActiveAt: Date.now(),
-  };
+  return setMetaCustomerBlockedStateImpl(getMetaCustomerAdminDeps(), params, dbAdmin);
 }
 
 export async function deleteMetaCustomerCompletely(
@@ -16551,104 +16291,7 @@ export async function deleteMetaCustomerCompletely(
   },
   dbAdmin?: any
 ): Promise<{ deleted: boolean; key: string }> {
-  const { channel, senderId } = params;
-  const trimmedSender = String(senderId || '').trim();
-  const key = `${channel}:${trimmedSender}`;
-  const digits = trimmedSender.replace(/\D/g, '');
-  const candidateSenders = Array.from(
-    new Set([
-      trimmedSender,
-      ...(channel === 'whatsapp' && digits.length >= 9 ? [digits, `+${digits}`] : []),
-    ])
-  ).filter(Boolean);
-  const candidateKeys = Array.from(new Set(candidateSenders.map((sid) => `${channel}:${sid}`)));
-
-  for (const candKey of candidateKeys) {
-    metaCustomers.delete(candKey);
-    metaSessions.delete(candKey);
-  }
-  if (digits.length >= 9) {
-    for (const [k, v] of Array.from(metaCustomers.entries())) {
-      if (v?.channel === channel && String(v?.senderId || '').replace(/\D/g, '') === digits) {
-        metaCustomers.delete(k);
-      }
-    }
-    for (const [k, v] of Array.from(metaSessions.entries())) {
-      if (v?.channel === channel && String(v?.senderId || '').replace(/\D/g, '') === digits) {
-        metaSessions.delete(k);
-      }
-    }
-  }
-
-  const localMap = readLocalMetaCustomersMap();
-  let localChanged = false;
-  for (const [lk, lv] of Object.entries(localMap)) {
-    const sameKey = candidateKeys.includes(lk);
-    const sameDigits =
-      digits.length >= 9 &&
-      lv?.channel === channel &&
-      String(lv?.senderId || '').replace(/\D/g, '') === digits;
-    if (sameKey || sameDigits) {
-      delete localMap[lk];
-      localChanged = true;
-    }
-  }
-  if (localChanged) {
-    writeLocalMetaCustomersMap(localMap);
-  }
-
-  removeSenderFromHistory(channel, trimmedSender);
-
-  if (dbAdmin) {
-    try {
-      const directDeletes: Promise<any>[] = [];
-      for (const candKey of candidateKeys) {
-        directDeletes.push(dbAdmin.collection('meta_customers').doc(candKey).delete());
-        directDeletes.push(dbAdmin.collection('meta_sessions').doc(candKey).delete());
-      }
-      for (const candSender of candidateSenders) {
-        const cleanId = candSender.replace(/[^a-zA-Z0-9]/g, '');
-        if (cleanId) {
-          directDeletes.push(dbAdmin.collection('users').doc(`meta-${channel}-${cleanId}`).delete());
-        }
-      }
-      await Promise.allSettled(directDeletes);
-
-      // Query & delete any remaining docs matched by senderId / metaSenderId across collections
-      for (const candSender of candidateSenders) {
-        const [custQ, sessQ, usersQ, chatsQ] = await Promise.all([
-          dbAdmin.collection('meta_customers').where('senderId', '==', candSender).limit(20).get().catch(() => null),
-          dbAdmin.collection('meta_sessions').where('senderId', '==', candSender).limit(20).get().catch(() => null),
-          dbAdmin.collection('users').where('metaSenderId', '==', candSender).limit(20).get().catch(() => null),
-          dbAdmin.collection('meta_chats').where('senderId', '==', candSender).limit(50).get().catch(() => null),
-        ]);
-
-        const batch = typeof dbAdmin.batch === 'function' ? dbAdmin.batch() : null;
-        const refsToDelete: any[] = [];
-        for (const snap of [custQ, sessQ, usersQ, chatsQ]) {
-          if (!snap || snap.empty) continue;
-          for (const d of snap.docs) {
-            const dChan = d.data()?.channel;
-            if (!dChan || dChan === channel) {
-              refsToDelete.push(d.ref);
-            }
-          }
-        }
-        if (refsToDelete.length > 0) {
-          if (batch) {
-            refsToDelete.forEach((ref) => batch.delete(ref));
-            await batch.commit().catch(() => {});
-          } else {
-            await Promise.allSettled(refsToDelete.map((ref) => ref.delete?.()));
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('[Meta Customer Delete] Firestore delete warning:', err);
-    }
-  }
-
-  return { deleted: true, key };
+  return deleteMetaCustomerCompletelyImpl(getMetaCustomerAdminDeps(), params, dbAdmin);
 }
 
 /**
@@ -16716,11 +16359,15 @@ export async function sendMetaOutboundMessage(params: {
                 form.append('messaging_product', 'whatsapp');
                 form.append('type', mimeType);
                 form.append('file', new Blob([buffer], { type: mimeType }), `item.${ext}`);
-                const uploadResp = await fetch(`https://graph.facebook.com/v21.0/${resolvedPhoneId}/media`, {
-                  method: 'POST',
-                  headers: { Authorization: `Bearer ${accessToken}` },
-                  body: form,
-                });
+                const uploadResp = await fetchMetaGraphWithRetry(
+                  `https://graph.facebook.com/v21.0/${resolvedPhoneId}/media`,
+                  {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${accessToken}` },
+                    body: form,
+                  },
+                  { timeoutMs: 15000, maxRetries: 2, label: 'WhatsApp Media Upload' }
+                );
                 const uploadData = await uploadResp.json().catch(() => ({}));
                 if (uploadResp.ok && uploadData?.id) {
                   imagePayload = {
@@ -16737,20 +16384,24 @@ export async function sendMetaOutboundMessage(params: {
             }
 
             if (imagePayload) {
-              const imgResp = await fetch(`https://graph.facebook.com/v21.0/${resolvedPhoneId}/messages`, {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  'Content-Type': 'application/json',
+              const imgResp = await fetchMetaGraphWithRetry(
+                `https://graph.facebook.com/v21.0/${resolvedPhoneId}/messages`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({
+                    messaging_product: 'whatsapp',
+                    recipient_type: 'individual',
+                    to: recipientId,
+                    type: 'image',
+                    image: imagePayload,
+                  }),
                 },
-                body: JSON.stringify({
-                  messaging_product: 'whatsapp',
-                  recipient_type: 'individual',
-                  to: recipientId,
-                  type: 'image',
-                  image: imagePayload,
-                }),
-              });
+                { timeoutMs: 10000, maxRetries: 2, label: 'WhatsApp Image' }
+              );
               if (!imgResp.ok) {
                 const imgErr = await imgResp.json().catch(() => ({}));
                 console.warn('[Meta Outbound] WhatsApp image send skipped:', imgResp.status, JSON.stringify(imgErr));
@@ -16763,42 +16414,50 @@ export async function sendMetaOutboundMessage(params: {
       };
 
       const sendWaPlainText = async (bodyStr: string) => {
-        const resp = await fetch(`https://graph.facebook.com/v21.0/${resolvedPhoneId}/messages`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: recipientId,
-            type: 'text',
-            text: {
-              preview_url: false,
-              body: bodyStr.slice(0, 4096),
+        const resp = await fetchMetaGraphWithRetry(
+          `https://graph.facebook.com/v21.0/${resolvedPhoneId}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
             },
-          }),
-        });
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: recipientId,
+              type: 'text',
+              text: {
+                preview_url: false,
+                body: bodyStr.slice(0, 4096),
+              },
+            }),
+          },
+          { timeoutMs: 10000, maxRetries: 2, label: 'WhatsApp Text' }
+        );
         const respData = await resp.json().catch(() => ({}));
         return { ok: resp.ok, status: resp.status, data: respData };
       };
 
       const postWaInteractive = async (wirePayload: any) => {
-        const resp = await fetch(`https://graph.facebook.com/v21.0/${resolvedPhoneId}/messages`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
+        const resp = await fetchMetaGraphWithRetry(
+          `https://graph.facebook.com/v21.0/${resolvedPhoneId}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: recipientId,
+              type: 'interactive',
+              interactive: wirePayload,
+            }),
           },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: recipientId,
-            type: 'interactive',
-            interactive: wirePayload,
-          }),
-        });
+          { timeoutMs: 10000, maxRetries: 2, label: 'WhatsApp Interactive' }
+        );
         const respData = await resp.json().catch(() => ({}));
         return { ok: resp.ok, status: resp.status, data: respData };
       };
@@ -16825,11 +16484,15 @@ export async function sendMetaOutboundMessage(params: {
                 form.append('messaging_product', 'whatsapp');
                 form.append('type', mimeType);
                 form.append('file', new Blob([buffer], { type: mimeType }), `card.${ext}`);
-                const uploadResp = await fetch(`https://graph.facebook.com/v21.0/${resolvedPhoneId}/media`, {
-                  method: 'POST',
-                  headers: { Authorization: `Bearer ${accessToken}` },
-                  body: form,
-                });
+                const uploadResp = await fetchMetaGraphWithRetry(
+                  `https://graph.facebook.com/v21.0/${resolvedPhoneId}/media`,
+                  {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${accessToken}` },
+                    body: form,
+                  },
+                  { timeoutMs: 15000, maxRetries: 2, label: 'WhatsApp Carousel Upload' }
+                );
                 const uploadData = await uploadResp.json().catch(() => ({}));
                 if (uploadResp.ok && uploadData?.id) {
                   resolvedCards.push({
@@ -16960,14 +16623,18 @@ export async function sendMetaOutboundMessage(params: {
                 languageCode: tplLang,
                 bodyParams: templateFallback?.bodyParams || [text.replace(/\*/g, '').slice(0, 240)],
               });
-              const tplResp = await fetch(`https://graph.facebook.com/v21.0/${resolvedPhoneId}/messages`, {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  'Content-Type': 'application/json',
+              const tplResp = await fetchMetaGraphWithRetry(
+                `https://graph.facebook.com/v21.0/${resolvedPhoneId}/messages`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify(wireTpl),
                 },
-                body: JSON.stringify(wireTpl),
-              });
+                { timeoutMs: 10000, maxRetries: 2, label: 'WhatsApp Template' }
+              );
               if (tplResp.ok) {
                 console.log(`[Meta Outbound] Sent approved template fallback "${tplName}" (${tplLang}) to ${recipientId}`);
                 return { sent: true, usedTemplate: tplName };
@@ -17002,37 +16669,45 @@ export async function sendMetaOutboundMessage(params: {
         for (const item of media.slice(0, 4)) {
           if (!item.url.startsWith('http')) continue;
           try {
-            await fetch(endpoint, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                recipient: { id: recipientId },
-                message: {
-                  attachment: {
-                    type: 'image',
-                    payload: { url: item.url, is_reusable: true },
-                  },
+            await fetchMetaGraphWithRetry(
+              endpoint,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  'Content-Type': 'application/json',
                 },
-              }),
-            });
+                body: JSON.stringify({
+                  recipient: { id: recipientId },
+                  message: {
+                    attachment: {
+                      type: 'image',
+                      payload: { url: item.url, is_reusable: true },
+                    },
+                  },
+                }),
+              },
+              { timeoutMs: 10000, maxRetries: 2, label: 'Instagram Image' }
+            );
           } catch {}
         }
       }
 
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
+      const resp = await fetchMetaGraphWithRetry(
+        endpoint,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            recipient: { id: recipientId },
+            message: { text: text.slice(0, 1000) },
+          }),
         },
-        body: JSON.stringify({
-          recipient: { id: recipientId },
-          message: { text: text.slice(0, 1000) },
-        }),
-      });
+        { timeoutMs: 10000, maxRetries: 2, label: 'Instagram Text' }
+      );
 
       const respData = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -17053,33 +16728,41 @@ export async function sendMetaOutboundMessage(params: {
       for (const item of media.slice(0, 4)) {
         if (!item.url.startsWith('http')) continue;
         try {
-          await fetch(`https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageToken)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              recipient: { id: recipientId },
-              messaging_type: 'RESPONSE',
-              message: {
-                attachment: {
-                  type: 'image',
-                  payload: { url: item.url, is_reusable: true },
+          await fetchMetaGraphWithRetry(
+            `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageToken)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                recipient: { id: recipientId },
+                messaging_type: 'RESPONSE',
+                message: {
+                  attachment: {
+                    type: 'image',
+                    payload: { url: item.url, is_reusable: true },
+                  },
                 },
-              },
-            }),
-          });
+              }),
+            },
+            { timeoutMs: 10000, maxRetries: 2, label: 'Messenger Image' }
+          );
         } catch {}
       }
     }
 
-    const resp = await fetch(`https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageToken)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        recipient: { id: recipientId },
-        messaging_type: 'RESPONSE',
-        message: { text: text.slice(0, 2000) },
-      }),
-    });
+    const resp = await fetchMetaGraphWithRetry(
+      `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageToken)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipient: { id: recipientId },
+          messaging_type: 'RESPONSE',
+          message: { text: text.slice(0, 2000) },
+        }),
+      },
+      { timeoutMs: 10000, maxRetries: 2, label: 'Messenger Text' }
+    );
 
     const respData = await resp.json().catch(() => ({}));
     if (!resp.ok) {

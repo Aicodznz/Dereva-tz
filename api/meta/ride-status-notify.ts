@@ -1,14 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { applyCorsHeaders, verifyUserBearerToken } from '../_lib/userAuth';
 import { getFirestoreDb } from '../_lib/getFirestoreDb';
 import { notifyRideStatusToMeta } from '../_lib/metaBot';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+  if (applyCorsHeaders(req, res)) {
+    return;
   }
 
   if (req.method !== 'POST') {
@@ -17,6 +14,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
+    const authRes = await verifyUserBearerToken(req.headers.authorization);
+    if (!authRes.ok) {
+      return res.status(authRes.status || 401).json({ error: authRes.error || 'Unauthorized' });
+    }
+
     const { rideId, status, driverInfo, driverLocation, rideData } = req.body || {};
     if (!rideId || !status) {
       return res.status(400).json({ error: 'rideId and status are required' });
@@ -29,8 +31,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     );
 
     return res.status(200).json({ status: 'ok', ...result });
-  } catch (err: any) {
+  } catch (err) {
     console.error('[Meta Ride Notify Vercel] Error:', err);
-    return res.status(500).json({ error: err?.message || String(err) });
+    return res.status(500).json({ error: 'Failed to send ride status notification' });
   }
 }

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { cleanUndefined } from '../getFirestoreDb.js';
+import { fetchMetaGraphWithRetry } from './graphClient.js';
 
 export interface MetaWelcomeCommand {
   command_name: string;
@@ -210,7 +211,7 @@ export async function syncMetaConversationalAutomation(
       prompts: saved.iceBreakers.slice(0, 4),
       commands: saved.commands.slice(0, 30),
     };
-    const resp = await fetch(
+    const resp = await fetchMetaGraphWithRetry(
       `https://graph.facebook.com/v21.0/${encodeURIComponent(resolvedPhoneId)}/conversational_automation`,
       {
         method: 'POST',
@@ -219,7 +220,8 @@ export async function syncMetaConversationalAutomation(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(payload),
-      }
+      },
+      { label: 'Meta Welcome Sync' }
     );
     const metaData = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -306,11 +308,12 @@ export async function getMetaConversationalAutomationStatus(
   let remoteConfig: any = undefined;
   if (accessToken && resolvedPhoneNumberId) {
     try {
-      const resp = await fetch(
+      const resp = await fetchMetaGraphWithRetry(
         `https://graph.facebook.com/v21.0/${encodeURIComponent(resolvedPhoneNumberId)}?fields=conversational_automation,verified_name,display_phone_number`,
         {
           headers: { Authorization: `Bearer ${accessToken}` },
-        }
+        },
+        { label: 'Meta Welcome Status', maxRetries: 1, timeoutMs: 8000 }
       );
       if (resp.ok) {
         remoteConfig = await resp.json().catch(() => undefined);

@@ -394,3 +394,150 @@ export function enqueueMetaSenderTask(senderKey: string, task: () => Promise<voi
     });
   metaSenderQueues.set(senderKey, next);
 }
+
+export interface ExtractedMetaWebhookStatus {
+  messageId: string;
+  recipientId: string;
+  status: 'sent' | 'delivered' | 'read' | 'failed' | string;
+  timestampMs: number;
+  phoneNumberId: string;
+  errorCode?: number;
+  errorTitle?: string;
+  errorMessage?: string;
+  conversationCategory?: string;
+}
+
+const recentMetaMessageStatuses = new Map<string, ExtractedMetaWebhookStatus>();
+const MAX_RECENT_STATUSES = 500;
+
+/**
+ * Extracts outbound message delivery status callbacks (sent, delivered, read,
+ * failed) from a Meta WhatsApp Cloud API webhook payload so admins can monitor
+ * delivery health and diagnose failure codes (e.g. 131047, 131026).
+ */
+export function extractMetaWebhookStatuses(body: any): ExtractedMetaWebhookStatus[] {
+  const out: ExtractedMetaWebhookStatus[] = [];
+  if (!body || typeof body !== 'object' || body.object !== 'whatsapp_business_account') {
+    return out;
+  }
+  const entries = Array.isArray(body.entry) ? body.entry : [];
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+    for (const change of changes) {
+      const value = change?.value;
+      if (!value || !Array.isArray(value.statuses) || value.statuses.length === 0) {
+        continue;
+      }
+      const phoneNumberId = String(value?.metadata?.phone_number_id || '').trim();
+      for (const st of value.statuses) {
+        const messageId = String(st?.id || '').trim();
+        const status = String(st?.status || '').trim().toLowerCase();
+        if (!messageId || !status) continue;
+        const recipientId = String(st?.recipient_id || '').trim();
+        const rawTs = Number(st?.timestamp);
+        const timestampMs = Number.isFinite(rawTs) && rawTs > 0 ? rawTs * 1000 : Date.now();
+        const firstErr = Array.isArray(st?.errors) && st.errors.length > 0 ? st.errors[0] : null;
+        const errorCode = firstErr?.code !== undefined ? Number(firstErr.code) : undefined;
+        const errorTitle = firstErr?.title ? String(firstErr.title).slice(0, 120) : undefined;
+        const errorMessage = firstErr?.message
+          ? String(firstErr.message).slice(0, 240)
+          : firstErr?.error_data?.details
+          ? String(firstErr.error_data.details).slice(0, 240)
+          : undefined;
+        const conversationCategory = st?.conversation?.origin?.type
+          ? String(st.conversation.origin.type).slice(0, 60)
+          : undefined;
+
+        out.push({
+          messageId,
+          recipientId,
+          status,
+          timestampMs,
+          phoneNumberId,
+          ...(errorCode !== undefined && Number.isFinite(errorCode) ? { errorCode } : {}),
+          ...(errorTitle ? { errorTitle } : {}),
+          ...(errorMessage ? { errorMessage } : {}),
+          ...(conversationCategory ? { conversationCategory } : {}),
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Records outbound WhatsApp delivery status updates in memory and Firestore
+ * (`meta_message_statuses`), masking recipient digits in logs.
+ */
+export async function recordMetaMessageStatuses(
+  statuses: ExtractedMetaWebhookStatus[],
+  dbAdmin: any
+): Promise<void> {
+  if (!Array.isArray(statuses) || statuses.length === 0) return;
+
+  for (const st of statuses) {
+    if (recentMetaMessageStatuses.size >= MAX_RECENT_STATUSES) {
+      const oldestKey = recentMetaMessageStatuses.keys().next().value;
+      if (oldestKey) recentMetaMessageStatuses.delete(oldestKey);
+    }
+    recentMetaMessageStatuses.set(st.messageId, st);
+
+    if (st.status === 'failed') {
+      const masked = st.recipientId ? `***${st.recipientId.slice(-4)}` : 'unknown';
+      console.warn(
+        `[Meta Delivery Status] Failed message ${st.messageId} to ${masked} (code=${st.errorCode ?? 'n/a'}, title=${st.errorTitle ?? 'n/a'})`
+      );
+    }
+
+    if (dbAdmin) {
+      const safeDocId = st.messageId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+      if (!safeDocId) continue;
+      try {
+        await dbAdmin
+          .collection('meta_message_statuses')
+          .doc(safeDocId)
+          .set(
+            {
+              messageId: st.messageId,
+              recipientId: st.recipientId,
+              status: st.status,
+              phoneNumberId: st.phoneNumberId,
+              timestampMs: st.timestampMs,
+              updatedAt: new Date(),
+              ...(st.errorCode !== undefined ? { errorCode: st.errorCode } : {}),
+              ...(st.errorTitle ? { errorTitle: st.errorTitle } : {}),
+              ...(st.errorMessage ? { errorMessage: st.errorMessage } : {}),
+              ...(st.conversationCategory ? { conversationCategory: st.conversationCategory } : {}),
+            },
+            { merge: true }
+          );
+      } catch (err) {
+        console.warn('[Meta Delivery Status] Firestore write warning:', err);
+      }
+    }
+  }
+}
+
+export async function listRecentMetaMessageStatuses(
+  dbAdmin: any,
+  limitCount = 50
+): Promise<ExtractedMetaWebhookStatus[]> {
+  const safeLimit = Math.max(1, Math.min(200, Number(limitCount) || 50));
+  if (dbAdmin) {
+    try {
+      const snap = await dbAdmin
+        .collection('meta_message_statuses')
+        .orderBy('timestampMs', 'desc')
+        .limit(safeLimit)
+        .get();
+      if (snap?.docs?.length) {
+        return snap.docs.map((d: any) => d.data() as ExtractedMetaWebhookStatus);
+      }
+    } catch {
+      // Fallback to in-memory cache below
+    }
+  }
+  return Array.from(recentMetaMessageStatuses.values())
+    .sort((a, b) => b.timestampMs - a.timestampMs)
+    .slice(0, safeLimit);
+}

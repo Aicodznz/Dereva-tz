@@ -1,19 +1,13 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import fs from 'fs';
 import path from 'path';
+import { verifyAdminRequest } from '../_lib/adminAuth';
+import { applyCorsHeaders } from '../_lib/userAuth';
+import { getFirestoreDb } from '../_lib/getFirestoreDb';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  // Support CORS
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-  );
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+  if (applyCorsHeaders(req, res)) {
+    return;
   }
 
   try {
@@ -22,9 +16,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(405).json({ message: 'Method Not Allowed' });
     }
 
+    const dbAdmin = getFirestoreDb();
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if (!adminAuth.ok) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
+
     const config = req.body;
-    if (!config) {
-      return res.status(400).json({ error: "Missing config body" });
+    if (!config || typeof config !== 'object') {
+      return res.status(400).json({ error: 'Missing config body' });
     }
 
     const localPath = path.join(process.cwd(), 'meta_config.json');
@@ -43,10 +43,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     };
     fs.writeFileSync(localPath, JSON.stringify(merged, null, 2), 'utf8');
 
-    console.log("[Meta Config Save] Config successfully saved locally:", localPath);
-    return res.status(200).json({ status: "success", message: "Config saved successfully" });
-  } catch (error: any) {
-    console.error("[Meta Config Save] Error saving config:", error);
-    return res.status(500).json({ error: "Failed to save config", details: error?.message || String(error) });
+    console.log('[Meta Config Save] Config successfully saved by admin.');
+    return res.status(200).json({ status: 'success', message: 'Config saved successfully' });
+  } catch (error) {
+    console.error('[Meta Config Save] Error saving config:', error);
+    return res.status(500).json({ error: 'Failed to save config' });
   }
 }

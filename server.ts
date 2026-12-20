@@ -6,6 +6,7 @@ import fs from "fs";
 import { GoogleGenAI } from "@google/genai";
 import { handleSMSInput, getSession, saveSession } from "./api/_lib/smsBot";
 import { handleMetaInputWithMedia, sendMetaOutboundMessage, sendWhatsAppReadAndTyping, notifyRideStatusToMeta, notifyVendorNewOrderToWhatsApp, notifyCustomerOrderStatusToMeta, notifyMongikePaymentPaidToWhatsApp, notifyPartnerApprovedToWhatsApp, notifyDriversNewJobToWhatsApp, notifyFundisNewJobToWhatsApp, processDueScheduledBookings, sendWhatsAppPromoBroadcast, generateVisualReceiptQrBuffer, clearMetaHumanHandoverState, extractMetaWebhookMessages, claimMetaWebhookMessage, enqueueMetaSenderTask, verifyMetaVerifyToken, lookupCustomerAllTrackables, recordInboundMetaPhoneNumberId, getMetaWelcomeSettings, saveMetaWelcomeSettings, syncMetaConversationalAutomation, getMetaConversationalAutomationStatus, listMetaCustomersForAdmin, setMetaCustomerBlockedState, deleteMetaCustomerCompletely, processAbandonedSessionsRecovery, listSosAlerts, resolveSosAlert, getMetaTemplateSettings, saveMetaTemplateSettings } from "./api/_lib/metaBot";
+import { extractMetaWebhookStatuses, listRecentMetaMessageStatuses, recordMetaMessageStatuses } from "./api/_lib/meta/webhookUtils";
 import { getFirestoreDb, subscribeCollectionChanges } from "./api/_lib/getFirestoreDb";
 import { getHistory, addMessageToHistory, clearHistory } from "./api/_lib/historyStore";
 import { initiateMongikePayment, isMongikeLiveConfigured, MONGIKE_TANZANIA_MOMO_ENDPOINT, PAPO_LIPA_NAMBA, processMongikeWebhook, confirmManualOrderPayment } from "./api/_lib/mongike";
@@ -432,9 +433,16 @@ async function startServer() {
       console.warn("[Meta Webhook] META_APP_SECRET is not set; configure it in server environment variables to verify Meta webhook signatures.");
     }
     const incomingMessages = extractMetaWebhookMessages(req.body);
+    const incomingStatuses = extractMetaWebhookStatuses(req.body);
 
     // Acknowledge Meta immediately (<10ms) so Meta Cloud API never times out or retries the webhook
     res.status(200).send("EVENT_RECEIVED");
+
+    if (incomingStatuses.length > 0) {
+      void recordMetaMessageStatuses(incomingStatuses, dbAdmin).catch((err) => {
+        console.warn("[Meta Webhook] Failed recording delivery statuses:", err);
+      });
+    }
 
     for (const msg of incomingMessages) {
       enqueueMetaSenderTask(`${msg.channel}:${msg.senderId}`, async () => {
@@ -494,6 +502,22 @@ async function startServer() {
           }
         }
       });
+    }
+  });
+
+  // GET recent outbound WhatsApp delivery statuses (sent / delivered / read / failed) - Admin only
+  app.get("/api/meta/message-statuses", async (req, res) => {
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if (!adminAuth.ok) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
+    }
+    try {
+      const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 50));
+      const statuses = await listRecentMetaMessageStatuses(dbAdmin, limit);
+      return res.json({ status: "ok", statuses });
+    } catch (err) {
+      console.error("[Meta Message Statuses] Error:", err);
+      return res.status(500).json({ error: "Failed to load message delivery statuses" });
     }
   });
 

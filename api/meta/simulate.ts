@@ -1,25 +1,25 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
+import { verifyAdminRequest } from '../_lib/adminAuth';
+import { applyCorsHeaders } from '../_lib/userAuth';
 import { getFirestoreDb } from '../_lib/getFirestoreDb';
 import { handleMetaInputWithMedia } from '../_lib/metaBot';
 import { addMessageToHistory } from '../_lib/historyStore';
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  res.setHeader('Access-Control-Allow-Credentials', 'true');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,PATCH,DELETE,POST,PUT');
-  res.setHeader(
-    'Access-Control-Allow-Headers',
-    'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version'
-  );
-
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
+  if (applyCorsHeaders(req, res)) {
+    return;
   }
 
   try {
     if (req.method !== 'POST') {
       res.setHeader('Allow', ['POST']);
       return res.status(405).json({ message: 'Method Not Allowed' });
+    }
+
+    const dbAdmin = getFirestoreDb();
+    const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+    if (!adminAuth.ok) {
+      return res.status(adminAuth.status).json({ error: adminAuth.error });
     }
 
     const { senderId, message, channel, audioBase64, imageBase64, videoBase64, mimeType, caption, catalogOrder } = req.body || {};
@@ -34,7 +34,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'senderId, message, and channel are required' });
     }
 
-    const dbAdmin = getFirestoreDb();
     const { text: reply, media, interactive } = await handleMetaInputWithMedia(
       senderId,
       effectiveMessage,
@@ -61,8 +60,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     return res.status(200).json({ reply, media, interactive, status: 'success' });
-  } catch (error: any) {
+  } catch (error) {
     console.error('[Meta Simulator Vercel] Processing error:', error);
-    return res.status(500).json({ error: 'Failed to simulate Meta response', details: error?.message || String(error) });
+    return res.status(500).json({ error: 'Failed to simulate Meta response' });
   }
 }
