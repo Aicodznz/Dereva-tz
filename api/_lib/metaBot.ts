@@ -5,6 +5,37 @@ import QRCode from 'qrcode';
 import { resolvePlace, getRoadDistanceAndDuration, SEED_PLACES } from './geocoder.js';
 import { cleanUndefined } from './getFirestoreDb.js';
 import { removeSenderFromHistory } from './historyStore.js';
+import { PAPO_BRAND_CARD_IMAGE, resolvePublicImageUrl } from './meta/mediaFallback.js';
+import {
+  DEFAULT_META_WELCOME_SETTINGS,
+  getMetaConversationalAutomationStatus as getMetaConversationalAutomationStatusImpl,
+  getMetaWelcomeSettings,
+  saveMetaWelcomeSettings,
+  syncMetaConversationalAutomation as syncMetaConversationalAutomationImpl,
+  type MetaWelcomeCommand,
+  type MetaWelcomeSettings,
+} from './meta/welcomeConfig.js';
+import {
+  claimMetaWebhookMessage,
+  enqueueMetaSenderTask,
+  extractMetaWebhookMessages,
+  verifyMetaVerifyToken,
+  type ExtractedMetaWebhookMessage,
+} from './meta/webhookUtils.js';
+export {
+  DEFAULT_META_WELCOME_SETTINGS,
+  getMetaWelcomeSettings,
+  saveMetaWelcomeSettings,
+  claimMetaWebhookMessage,
+  enqueueMetaSenderTask,
+  extractMetaWebhookMessages,
+  verifyMetaVerifyToken,
+  resolvePublicImageUrl,
+  PAPO_BRAND_CARD_IMAGE,
+  type MetaWelcomeCommand,
+  type MetaWelcomeSettings,
+  type ExtractedMetaWebhookMessage,
+};
 import {
   checkMongikeOrderPaymentStatus,
   initiateMongikePayment,
@@ -1109,19 +1140,6 @@ async function triggerAutomatedOrder(
   }
 }
 
-function resolvePublicImageUrl(rawUrl?: string): string {
-  const url = String(rawUrl || '').trim();
-  if (!url) return '';
-  if (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('data:image/')) {
-    return url;
-  }
-  if (url.startsWith('/')) {
-    const base = (process.env.APP_PUBLIC_URL || 'https://dereva-tz.onrender.com').replace(/\/+$/, '');
-    return `${base}${url}`;
-  }
-  return '';
-}
-
 function appendMediaItems(
   collector: MetaMediaAttachment[] | undefined,
   items: Array<{ url?: string; caption?: string }>,
@@ -1691,7 +1709,7 @@ async function fetchRestaurantsForMeta(
         openTablesCount: 6,
         isOpen: true,
         operatingHours: '08:00 - 23:00',
-        imageUrl: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       },
       {
         id: 'masaki-bistro-pizza',
@@ -1700,7 +1718,7 @@ async function fetchRestaurantsForMeta(
         openTablesCount: 5,
         isOpen: true,
         operatingHours: '09:00 - 23:30',
-        imageUrl: 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       },
       {
         id: 'al-farouq-biryani',
@@ -1709,7 +1727,7 @@ async function fetchRestaurantsForMeta(
         openTablesCount: 8,
         isOpen: true,
         operatingHours: '08:00 - 22:00',
-        imageUrl: 'https://images.unsplash.com/photo-1552566626-52f8b828add9?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       }
     ];
   }
@@ -1759,35 +1777,35 @@ async function fetchRestaurantMenu(
         name: 'Chips Kuku Choma (Nusu)',
         price: 8500,
         category: 'Chakula',
-        imageUrl: 'https://images.unsplash.com/photo-1598515214211-89d3c73ae83b?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       },
       {
         id: 'f2',
         name: 'Pizza ya Kuku & Cheese (Classic)',
         price: 15000,
         category: 'Pizza',
-        imageUrl: 'https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       },
       {
         id: 'f3',
         name: 'Biryani ya Nyama (Mlo Kamili)',
         price: 9000,
         category: 'Biryani',
-        imageUrl: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       },
       {
         id: 'f4',
         name: 'Beef Burger & Chips Combo',
         price: 12000,
         category: 'Burger',
-        imageUrl: 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       },
       {
         id: 'f5',
         name: 'Juisi ya Embe / Passion (Fresh)',
         price: 3000,
         category: 'Vinywaji',
-        imageUrl: 'https://images.unsplash.com/photo-1546173159-315724a31696?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       }
     );
   }
@@ -1969,7 +1987,7 @@ async function fetchHotelsForMeta(dbAdmin: any): Promise<MetaCatalogOption[]> {
         desc: 'Posta • Luxury Sea View',
         isOpen: true,
         operatingHours: '24/7',
-        imageUrl: 'https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       },
       {
         id: 'htl-m2',
@@ -1979,7 +1997,7 @@ async function fetchHotelsForMeta(dbAdmin: any): Promise<MetaCatalogOption[]> {
         desc: 'City Centre • Pool & Breakfast',
         isOpen: true,
         operatingHours: '24/7',
-        imageUrl: 'https://images.unsplash.com/photo-1582719508461-905c673771fd?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       },
       {
         id: 'htl-m3',
@@ -1989,7 +2007,7 @@ async function fetchHotelsForMeta(dbAdmin: any): Promise<MetaCatalogOption[]> {
         desc: 'Kipawa • AC & WiFi',
         isOpen: true,
         operatingHours: '24/7',
-        imageUrl: 'https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=800&q=80'
+        imageUrl: PAPO_BRAND_CARD_IMAGE
       }
     ];
   }
@@ -2037,7 +2055,7 @@ async function fetchHotelRoomsForMeta(
         name: 'Standard Single Room',
         price: Number(rp.single) || hotel.price || 65000,
         desc: 'Kitanda 1 • AC, WiFi & TV',
-        imageUrl: gallery[0] || hotel.imageUrl || 'https://images.unsplash.com/photo-1631049307264-da0ec9d70304?auto=format&fit=crop&w=800&q=80'
+        imageUrl: gallery[0] || hotel.imageUrl || PAPO_BRAND_CARD_IMAGE
       },
       {
         id: `${hotel.id}-double`,
@@ -2046,7 +2064,7 @@ async function fetchHotelRoomsForMeta(
         name: 'Deluxe Double Room',
         price: Number(rp.double) || Math.round((hotel.price || 85000) * 1.4),
         desc: 'Watu 2 • Breakfast & Balcony',
-        imageUrl: gallery[1] || 'https://images.unsplash.com/photo-1618773928121-c32242e63f39?auto=format&fit=crop&w=800&q=80'
+        imageUrl: gallery[1] || PAPO_BRAND_CARD_IMAGE
       },
       {
         id: `${hotel.id}-vip`,
@@ -2055,7 +2073,7 @@ async function fetchHotelRoomsForMeta(
         name: 'Executive VIP Suite',
         price: Number(rp.vip) || Math.round((hotel.price || 100000) * 2),
         desc: 'Lounge, Breakfast & Airport Pickup',
-        imageUrl: gallery[2] || 'https://images.unsplash.com/photo-1591088398332-8a7791972843?auto=format&fit=crop&w=800&q=80'
+        imageUrl: gallery[2] || PAPO_BRAND_CARD_IMAGE
       }
     );
   }
@@ -3785,7 +3803,7 @@ export const PAPO_PROMO_OFFERS = [
     enTitle: '🚖 PapoRide — 20% Off',
     swDesc: 'Agiza Teksi, Bajaji au Boda karibu nawe haraka! Lipa Cash au Simu.',
     enDesc: 'Fast Taxi, Bajaji & Boda pickups near you! Pay Cash or Mobile.',
-    imageUrl: 'https://images.unsplash.com/photo-1449965408869-eaa3f722e40d?auto=format&fit=crop&w=800&q=80',
+    imageUrl: PAPO_BRAND_CARD_IMAGE,
   },
   {
     cmd: 'PapoFood',
@@ -3794,7 +3812,7 @@ export const PAPO_PROMO_OFFERS = [
     enTitle: '🍔 PapoFood Combos',
     swDesc: 'Agiza chakula moto au weka meza migahawani papo hapo!',
     enDesc: 'Order hot meals delivered fast or reserve a restaurant table!',
-    imageUrl: 'https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&w=800&q=80',
+    imageUrl: PAPO_BRAND_CARD_IMAGE,
   },
   {
     cmd: 'PapoMall',
@@ -3803,7 +3821,7 @@ export const PAPO_PROMO_OFFERS = [
     enTitle: '🛒 PapoMall Flash Deals',
     swDesc: 'Simu, Saa, Electronics & Mitindo bei poa! Tunakuletea mlangoni.',
     enDesc: 'Phones, Smartwatches & Gadgets at flash prices! Doorstep delivery.',
-    imageUrl: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?auto=format&fit=crop&w=800&q=80',
+    imageUrl: PAPO_BRAND_CARD_IMAGE,
   },
   {
     cmd: 'PapoTicket',
@@ -3812,7 +3830,7 @@ export const PAPO_PROMO_OFFERS = [
     enTitle: '🎟️ PapoTicket Events',
     swDesc: 'Tiketi za Mechi, Tamasha & Comedy papo hapo na QR Code yako!',
     enDesc: 'Instant Match, Concert & Comedy passes with QR e-ticket!',
-    imageUrl: 'https://images.unsplash.com/photo-1508098682722-e99c43a406b2?auto=format&fit=crop&w=800&q=80',
+    imageUrl: PAPO_BRAND_CARD_IMAGE,
   },
 ];
 
@@ -7957,7 +7975,7 @@ async function processMetaInputCore(
     /\b(taxi|teksi|bajaji|boda|pikipiki|ride|usafiri|safari|kutoka|from)\b/i.test(cleanInput);
   const isVendorRegCmd =
     hasNaturalSchedRide ||
-    /^(?:🏪\s*|🚖\s*|🛠️\s*|🎁\s*|🔁\s*|🎧\s*|📅\s*|🛍️\s*|🛒\s*|🧾\s*|🤝\s*|💎\s*|🆘\s*|🚨\s*|📍\s*|⭐\s*|➕\s*|🔗\s*)?(sajili\s*(?:duka|biashara|mgahawa|saluni|famasi|hoteli|dereva|bodaboda|boda|bajaji|rider|fundi)|weka\s*(?:duka|biashara)|kuwa\s*(?:mshirika|muuzaji|vendor|dereva|fundi)|register\s*(?:shop|store|business|vendor|driver|rider|fundi|handyman)|duka\s*langu|mgahawa\s*wangu|biashara\s*yangu|my\s*shop|my\s*store|my\s*restaurant|vendor\s*hub|funga\s*(?:duka|mgahawa)|fungua\s*(?:duka|mgahawa)|(?:(?:nataka\s*(?:ku)?|naomba\s*(?:ku)?|nisaidie\s*(?:ku)?)?(?:ongeza|weka|post|upload|pachika|ingiza)\s*(?:bidhaa|chakula|menu|menyu|vitu|huduma|product|item|msosi)(?:\s+(?:mpya|kwenye\s+(?:duka|mgahawa)(?:\s*langu|\s*wangu)?|dukani|mgahawani))?)|add\s*(?:product|item|menu|food|dish)|unganisha\s*(?:duka|mgahawa|biashara)|link\s*(?:shop|store|restaurant|business)|tayari\s*nina\s*(?:duka|mgahawa)|nilijisajili\s*(?:website|mtandaoni|kwenye\s*web)|oda\s*za\s*(?:duka|mgahawa)|vendor\s*orders|badili\s*stock|stock\s*ya\s*duka|manage\s*stock|dereva|kazi\s*zangu|kazi\s*mpya|ingia\s*online|nenda\s*offline|driver\s*hub|bodaboda\s*hub|pointi(?:\s*zangu)?|zawadi(?:\s*zangu)?|kuponi(?:\s+.+)?|loyalty|agiza\s*tena|rudia\s*oda|reorder|ufundi\s*wangu|fundi\s*hub|kazi\s*za\s*ufundi|ongea\s+na\s+(?:mhudumu|mtu|admin|huduma)|mhudumu|msaada(?:\s+wa\s+haraka)?|human\s*(?:agent|support)|live\s*support|support|help\s*desk|ratiba|weka\s*ratiba|safari\s*ya\s*baada(?:ye|e)|schedule(?:\s*ride)?|katalogi(?:\s+.+)?|catalo(?:g|gue)(?:\s+.+)?|kikapu(?:\s*changu)?|cart|view\s*cart|my\s*cart|safisha\s*kikapu|clear\s*cart|lipia\s*kikapu|checkout(?:\s*cart)?|maliza\s*kikapu|risiti(?:\s+.+)?|receipt(?:\s+.+)?|qr(?:\s+.+)?|tiketi\s*qr(?:\s+.+)?|alika\s*rafiki|alika\s+#?[A-Za-z0-9_-]{4,20}|invite(?:\s+.+)?|referral|komboa(?:\s*pointi|\s*zawadi)?|tumia\s*pointi|redeem(?:\s*points)?|acha\s*matangazo|stop\s*promo|zima\s*ofa|ruhusu\s*ofa|ruhusu\s*matangazo|start\s*promo|sos|dharura|emergency|shiriki\s*safari|share\s*(?:trip|ride)|mtu\s*wa\s*dharura|emergency\s*contact|(?:CMD:)?(?:REGISTER_SHOP|REGISTER_DRIVER|REGISTER_FUNDI|MY_SHOP|DRIVER_HUB|DRIVER_TOGGLE_ONLINE|DRIVER_JOBS|VENDOR_ADD_PRODUCT|VENDOR_TOGGLE_OPEN|VENDOR_ORDERS|VENDOR_TOGGLE_STOCK|VENDOR_LINK_SHOP|VENDOR_MORE|LOYALTY_INFO|REORDER_LAST|FUNDI_HUB|FUNDI_JOBS|FUNDI_TOGGLE_OPEN|HUMAN_HANDOVER|END_HANDOVER|SCHEDULE_RIDE|SCHED_DO_CONFIRM|OPEN_CATALOG|VIEW_CART|CLEAR_CART|CHECKOUT_CART|REFERRAL_INFO|REDEEM_POINTS|GET_RECEIPT|RIDE_SOS|SHARE_TRIP|SET_SOS_CONTACT)|(?:CMD:)?(?:DRV_(?:CLAIM|SKIP|RIDE_ARRIVED|RIDE_START|RIDE_DONE|ORD_PICKED|ORD_ARRIVED|ORD_POD|ORD_DONE)|VENDOR_(?:ACCEPT|REJECT|READY)|PRD_TOGGLE|FND_(?:ACCEPT|QUOTE|START|DONE)|CUST_(?:ACCEPT|REJECT)_QUOTE|CAT_ADD|RATE_ORD):.+)$/i.test(
+    /^(?:🏪\s*|🚖\s*|🛠️\s*|🎁\s*|🔁\s*|🎧\s*|📅\s*|🛍️\s*|🛒\s*|🧾\s*|🤝\s*|💎\s*|🆘\s*|🚨\s*|📍\s*|⭐\s*|➕\s*|🔗\s*)?(sajili\s*(?:duka|biashara|mgahawa|saluni|famasi|hoteli|dereva|bodaboda|boda|bajaji|rider|fundi)|weka\s*(?:duka|biashara)|kuwa\s*(?:mshirika|muuzaji|vendor|dereva|fundi)|register\s*(?:shop|store|business|vendor|driver|rider|fundi|handyman)|duka\s*langu|mgahawa\s*wangu|biashara\s*yangu|my\s*shop|my\s*store|my\s*restaurant|vendor\s*hub|funga\s*(?:duka|mgahawa)|fungua\s*(?:duka|mgahawa)|(?:(?:nataka\s*(?:ku)?|naomba\s*(?:ku)?|nisaidie\s*(?:ku)?)?(?:ongeza|weka|post|upload|pachika|ingiza)\s*(?:bidhaa|chakula|menu|menyu|vitu|huduma|product|item|msosi)(?:\s+(?:mpya|kwenye\s+(?:duka|mgahawa)(?:\s*langu|\s*wangu)?|dukani|mgahawani))?)|add\s*(?:product|item|menu|food|dish)|unganisha\s*(?:duka|mgahawa|biashara)|link\s*(?:shop|store|restaurant|business)|tayari\s*nina\s*(?:duka|mgahawa)|nilijisajili\s*(?:website|mtandaoni|kwenye\s*web)|oda\s*za\s*(?:duka|mgahawa)|vendor\s*orders|badili\s*stock|stock\s*ya\s*duka|manage\s*stock|dereva|kazi\s*zangu|kazi\s*mpya|ingia\s*online|nenda\s*offline|driver\s*hub|bodaboda\s*hub|pointi(?:\s*zangu)?|zawadi(?:\s*zangu)?|kuponi(?:\s+.+)?|loyalty|agiza\s*tena|rudia\s*oda|reorder|ufundi\s*wangu|fundi\s*hub|kazi\s*za\s*ufundi|ongea\s+na\s+(?:mhudumu|mtu|admin|huduma)|mhudumu|msaada(?:\s+wa\s+haraka)?|human\s*(?:agent|support)|live\s*support|support|help\s*desk|ratiba|weka\s*ratiba|safari\s*ya\s*baada(?:ye|e)|schedule(?:\s*ride)?|katalogi(?:\s+.+)?|catalo(?:g|gue)(?:\s+.+)?|kikapu(?:\s*changu)?|cart|view\s*cart|my\s*cart|safisha\s*kikapu|clear\s*cart|lipia\s*kikapu|checkout(?:\s*cart)?|maliza\s*kikapu|risiti(?:\s+.+)?|receipt(?:\s+.+)?|qr(?:\s+.+)?|tiketi\s*qr(?:\s+.+)?|alika\s*rafiki|alika\s+#?[A-Za-z0-9_-]{4,20}|invite(?:\s+.+)?|referral|komboa(?:\s*pointi|\s*zawadi)?|tumia\s*pointi|redeem(?:\s*points)?|stop|unsubscribe|acha|sitisha|ondoka|acha\s*matangazo|stop\s*promo|unsubscribe\s*promo|zima\s*ofa|sitisha\s*(?:ofa|matangazo)|ondoa\s*(?:ofa|matangazo)|ruhusu\s*ofa|ruhusu\s*matangazo|start\s*promo|subscribe\s*promo|washa\s*(?:ofa|matangazo)|sos|dharura|emergency|shiriki\s*safari|share\s*(?:trip|ride)|mtu\s*wa\s*dharura|emergency\s*contact|(?:CMD:)?(?:REGISTER_SHOP|REGISTER_DRIVER|REGISTER_FUNDI|MY_SHOP|DRIVER_HUB|DRIVER_TOGGLE_ONLINE|DRIVER_JOBS|VENDOR_ADD_PRODUCT|VENDOR_TOGGLE_OPEN|VENDOR_ORDERS|VENDOR_TOGGLE_STOCK|VENDOR_LINK_SHOP|VENDOR_MORE|LOYALTY_INFO|REORDER_LAST|FUNDI_HUB|FUNDI_JOBS|FUNDI_TOGGLE_OPEN|HUMAN_HANDOVER|END_HANDOVER|SCHEDULE_RIDE|SCHED_DO_CONFIRM|OPEN_CATALOG|VIEW_CART|CLEAR_CART|CHECKOUT_CART|REFERRAL_INFO|REDEEM_POINTS|GET_RECEIPT|RIDE_SOS|SHARE_TRIP|SET_SOS_CONTACT)|(?:CMD:)?(?:DRV_(?:CLAIM|SKIP|RIDE_ARRIVED|RIDE_START|RIDE_DONE|ORD_PICKED|ORD_ARRIVED|ORD_POD|ORD_DONE)|VENDOR_(?:ACCEPT|REJECT|READY)|PRD_TOGGLE|FND_(?:ACCEPT|QUOTE|START|DONE)|CUST_(?:ACCEPT|REJECT)_QUOTE|CAT_ADD|RATE_ORD):.+)$/i.test(
       cleanInput
     );
 
@@ -8409,6 +8427,7 @@ async function processMetaInputCore(
     cleanInput,
     channel,
     dbAdmin,
+    hasActiveService: Boolean(session.service),
   });
   if (promoOptInReply) {
     return promoOptInReply;
@@ -10822,21 +10841,21 @@ async function routeToServiceFlow(
           name: 'Toyota Land Cruiser Prado (Silver)',
           price: 150000,
           desc: '4x4 Safari & Executive • AC',
-          imageUrl: 'https://images.unsplash.com/photo-1519641471654-76ce0107ad1b?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'car-m2',
           name: 'Toyota Harrier New Model (Black)',
           price: 100000,
           desc: 'Luxury SUV • Automatic',
-          imageUrl: 'https://images.unsplash.com/photo-1549317661-bd82d8be0c21?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'car-m3',
           name: 'Toyota Noah (Vibe / Safari)',
           price: 70000,
           desc: 'Watu 7 • Familia & Safari',
-          imageUrl: 'https://images.unsplash.com/photo-1533473359331-0135ef1b58bf?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         }
       ]);
       session.details.optionsList = cars;
@@ -10957,21 +10976,21 @@ async function routeToServiceFlow(
           name: 'Shear Illusions Executive Salon',
           price: 20000,
           desc: 'Hair Treatment & Wash',
-          imageUrl: 'https://images.unsplash.com/photo-1560066984-138dadb4c035?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'sal-m2',
           name: 'Glamour Nails & Makeup Lounge',
           price: 25000,
           desc: 'Manicure & Nails gel',
-          imageUrl: 'https://images.unsplash.com/photo-1604654894610-df63bc536371?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'sal-m3',
           name: 'VIP Barber & Facial Scrub',
           price: 10000,
           desc: 'Premium Shaving & Scrub',
-          imageUrl: 'https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         }
       ]);
       session.details.optionsList = salons;
@@ -11115,7 +11134,7 @@ async function routeToServiceFlow(
           name: '🔥 Gesi 6KG Kubadili (Oryx / Taifa Gas)',
           price: 23000,
           desc: 'Tunafuata mtungi mtupu na kukuletea uliojaa dk 30',
-          imageUrl: 'https://images.unsplash.com/photo-1585771724684-38269d6639fd?auto=format&fit=crop&w=800&q=80',
+          imageUrl: PAPO_BRAND_CARD_IMAGE,
           isOpen: true,
         },
         {
@@ -11125,7 +11144,7 @@ async function routeToServiceFlow(
           name: '🔥 Gesi 15KG Kubadili (Oryx / Taifa Gas)',
           price: 56000,
           desc: 'Mtungi mkubwa wa familia • Express mlangoni',
-          imageUrl: 'https://images.unsplash.com/photo-1621905252507-b35492cc74b4?auto=format&fit=crop&w=800&q=80',
+          imageUrl: PAPO_BRAND_CARD_IMAGE,
           isOpen: true,
         },
         {
@@ -11135,7 +11154,7 @@ async function routeToServiceFlow(
           name: '💧 Maji Safi ya Kunywa (Dumu 20L x 2)',
           price: 7500,
           desc: 'Madumu 2 ya Lita 20 yaliyofungwa salama',
-          imageUrl: 'https://images.unsplash.com/photo-1548839140-29a749e1cf4d?auto=format&fit=crop&w=800&q=80',
+          imageUrl: PAPO_BRAND_CARD_IMAGE,
           isOpen: true,
         }
       ];
@@ -11146,21 +11165,21 @@ async function routeToServiceFlow(
           name: 'Nyanya Kiboksi (Safi)',
           price: 3500,
           desc: 'Sokoni Fresh',
-          imageUrl: 'https://images.unsplash.com/photo-1546094096-0df4bcaaa337?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'grc-m2',
           name: 'Vitunguu Fungo Kubwa (Sokoni)',
           price: 2000,
           desc: 'Vitunguu Maji Bora',
-          imageUrl: 'https://images.unsplash.com/photo-1618512496248-a07fe83aa8cb?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'grc-m3',
           name: 'Mchele Grade I (Sumbawanga - 5KG)',
           price: 12500,
           desc: 'Mchele Mzuri wa Mbeya/Sumbawanga',
-          imageUrl: 'https://images.unsplash.com/photo-1586201375761-83865001e31c?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         }
       ]);
       const items = isGasOrWaterSearch
@@ -11379,21 +11398,21 @@ async function routeToServiceFlow(
           name: 'Panadol Advance (Kopo 24)',
           price: 3000,
           desc: 'Maumivu & Homa (OTC)',
-          imageUrl: 'https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'med-m2',
           name: 'Vitamin C + Zinc Boosters',
           price: 4500,
           desc: 'Kinga ya Mwili',
-          imageUrl: 'https://images.unsplash.com/photo-1550572017-edd951b55104?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'med-m3',
           name: 'First Aid & Bandage Kit',
           price: 6500,
           desc: 'Huduma ya Kwanza',
-          imageUrl: 'https://images.unsplash.com/photo-1603398938378-e54eab446dde?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         }
       ]);
       const combinedMedOptions = [
@@ -12067,7 +12086,7 @@ async function routeToServiceFlow(
           name: 'Sneakers Classic Sports (Original)',
           price: 45000,
           desc: 'Size 39–44 • Rangi Mbalimbali',
-          imageUrl: 'https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'mall-m2',
@@ -12075,7 +12094,7 @@ async function routeToServiceFlow(
           name: 'Smart Watch Ultra Pro (Calls & Fitness)',
           price: 65000,
           desc: 'Bluetooth • Water Resistant',
-          imageUrl: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         },
         {
           id: 'mall-m3',
@@ -12083,7 +12102,7 @@ async function routeToServiceFlow(
           name: 'Wireless Earbuds Bass Pro',
           price: 35000,
           desc: 'Betri Saa 24 • Noise Canceling',
-          imageUrl: 'https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=800&q=80'
+          imageUrl: PAPO_BRAND_CARD_IMAGE
         }
       ]);
       session.details.optionsList = products;
@@ -12200,7 +12219,7 @@ async function routeToServiceFlow(
         title: 'Kariakoo Derby: Simba SC vs Yanga SC',
         venue: 'Uwanja wa Benjamin Mkapa, Dar',
         date: 'Jumamosi • 17:00 EAT',
-        imageUrl: 'https://images.unsplash.com/photo-1508098682722-e99c43a406b2?w=800&auto=format&fit=crop',
+        imageUrl: PAPO_BRAND_CARD_IMAGE,
         tiers: [
           { name: 'Mzunguko (Regular)', price: 10000 },
           { name: 'VIP B & C', price: 30000 },
@@ -12212,7 +12231,7 @@ async function routeToServiceFlow(
         title: 'Dar Mega Bongo Flava Live Concert',
         venue: 'Mlimani City Arena, Dar',
         date: 'Ijumaa • 20:00 EAT',
-        imageUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800&auto=format&fit=crop',
+        imageUrl: PAPO_BRAND_CARD_IMAGE,
         tiers: [
           { name: 'Regular Pass', price: 20000 },
           { name: 'VIP Ticket', price: 60000 },
@@ -12224,7 +12243,7 @@ async function routeToServiceFlow(
         title: 'Usiku wa Vichekesho (Standup Laugh Fest)',
         venue: 'JNICC, Posta Dar',
         date: 'Jumapili • 19:00 EAT',
-        imageUrl: 'https://images.unsplash.com/photo-1585699324551-f6c309eedeca?w=800&auto=format&fit=crop',
+        imageUrl: PAPO_BRAND_CARD_IMAGE,
         tiers: [
           { name: 'Kiti cha Kawaida', price: 25000 },
           { name: 'VIP Front Row', price: 75000 }
@@ -16176,325 +16195,21 @@ export function getLastWhatsAppPhoneNumberId(senderId?: string): string {
   return globalLastWhatsAppPhoneNumberId || '';
 }
 
-export interface MetaWelcomeCommand {
-  command_name: string;
-  command_description: string;
-}
-
-export interface MetaWelcomeSettings {
-  enableWelcomeMessage: boolean;
-  welcomeIntroSw: string;
-  welcomeIntroEn: string;
-  iceBreakers: string[];
-  commands: MetaWelcomeCommand[];
-  phoneNumberId?: string;
-  lastSyncedAt?: number;
-  lastSyncStatus?: 'synced' | 'local_only' | 'error';
-  lastSyncMessage?: string;
-  updatedAt?: number;
-}
-
-export const DEFAULT_META_WELCOME_SETTINGS: MetaWelcomeSettings = {
-  enableWelcomeMessage: true,
-  welcomeIntroSw:
-    '👋 Karibu *Papo Hapo*! Mimi ni Msaidizi wako wa papo hapo.\nTuma pesa kwa *PapoPay* 💳, ita *PapoRide* 🚖, lipa *LUKU* ⚡ au agiza *Chakula* 🍔 hapa hapa WhatsApp.',
-  welcomeIntroEn:
-    '👋 Welcome to *Papo Hapo*! Your instant super-app assistant.\nSend money with *PapoPay* 💳, book *PapoRide* 🚖, pay *LUKU* ⚡ or order *Food* 🍔 right here on WhatsApp.',
-  iceBreakers: [
-    '💳 Tuma Pesa (PapoPay)',
-    '🚖 Ita Usafiri (PapoRide)',
-    '⚡ Lipa LUKU / Bili',
-    '🍔 Agiza Chakula',
-  ],
-  commands: [
-    { command_name: 'papopay', command_description: 'Fungua pochi ya PapoPay kutuma pesa, kuweka au kutoa' },
-    { command_name: 'usafiri', command_description: 'Ita Bodaboda, Bajaji au Teksi kupitia PapoRide' },
-    { command_name: 'luku', command_description: 'Lipa bili ya umeme LUKU, maji DAWASA au nunua vocha' },
-    { command_name: 'chakula', command_description: 'Agiza chakula moto au weka meza ya mgahawa' },
-    { command_name: 'oda', command_description: 'Fuatilia hali ya oda, risiti au safari zako' },
-    { command_name: 'menu', command_description: 'Fungua menyu kuu ya huduma zote za Papo Hapo' },
-  ],
-};
-
-function sanitizeWelcomeSettings(raw: Partial<MetaWelcomeSettings> | undefined | null): MetaWelcomeSettings {
-  const data = raw && typeof raw === 'object' ? raw : {};
-  const rawPrompts = Array.isArray(data.iceBreakers)
-    ? data.iceBreakers
-    : DEFAULT_META_WELCOME_SETTINGS.iceBreakers;
-  const cleanPrompts = rawPrompts
-    .map((p) => String(p || '').replace(/\s+/g, ' ').trim().slice(0, 80))
-    .filter(Boolean)
-    .slice(0, 4);
-
-  const rawCommands = Array.isArray(data.commands) && data.commands.length > 0
-    ? data.commands
-    : DEFAULT_META_WELCOME_SETTINGS.commands;
-  const cleanCommands = rawCommands
-    .map((c) => ({
-      command_name: String(c?.command_name || '')
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]/g, '')
-        .slice(0, 32),
-      command_description: String(c?.command_description || '').trim().slice(0, 256),
-    }))
-    .filter((c) => c.command_name && c.command_description)
-    .slice(0, 30);
-
-  return {
-    enableWelcomeMessage:
-      typeof data.enableWelcomeMessage === 'boolean'
-        ? data.enableWelcomeMessage
-        : DEFAULT_META_WELCOME_SETTINGS.enableWelcomeMessage,
-    welcomeIntroSw:
-      typeof data.welcomeIntroSw === 'string' && data.welcomeIntroSw.trim()
-        ? data.welcomeIntroSw.trim().slice(0, 1000)
-        : DEFAULT_META_WELCOME_SETTINGS.welcomeIntroSw,
-    welcomeIntroEn:
-      typeof data.welcomeIntroEn === 'string' && data.welcomeIntroEn.trim()
-        ? data.welcomeIntroEn.trim().slice(0, 1000)
-        : DEFAULT_META_WELCOME_SETTINGS.welcomeIntroEn,
-    iceBreakers: cleanPrompts.length > 0 ? cleanPrompts : [...DEFAULT_META_WELCOME_SETTINGS.iceBreakers],
-    commands: cleanCommands.length > 0 ? cleanCommands : [...DEFAULT_META_WELCOME_SETTINGS.commands],
-    ...(typeof data.phoneNumberId === 'string' && data.phoneNumberId.trim()
-      ? { phoneNumberId: data.phoneNumberId.trim() }
-      : {}),
-    ...(typeof data.lastSyncedAt === 'number' ? { lastSyncedAt: data.lastSyncedAt } : {}),
-    ...(data.lastSyncStatus ? { lastSyncStatus: data.lastSyncStatus } : {}),
-    ...(typeof data.lastSyncMessage === 'string' ? { lastSyncMessage: data.lastSyncMessage } : {}),
-    ...(typeof data.updatedAt === 'number' ? { updatedAt: data.updatedAt } : {}),
-  };
-}
-
-export async function getMetaWelcomeSettings(dbAdmin?: any): Promise<MetaWelcomeSettings> {
-  if (dbAdmin) {
-    try {
-      const snap = await dbAdmin.collection('config').doc('meta_welcome').get();
-      if (snap.exists) {
-        return sanitizeWelcomeSettings(snap.data());
-      }
-    } catch (err) {
-      console.warn('[Meta Welcome Config] Firestore read warning:', err);
-    }
-  }
-  try {
-    const localPath = path.join(process.cwd(), 'meta_config.json');
-    if (fs.existsSync(localPath)) {
-      const parsed = JSON.parse(fs.readFileSync(localPath, 'utf8'));
-      if (parsed?.welcomeSettings) {
-        return sanitizeWelcomeSettings(parsed.welcomeSettings);
-      }
-    }
-  } catch (err) {
-    console.warn('[Meta Welcome Config] Local file read warning:', err);
-  }
-  return sanitizeWelcomeSettings(DEFAULT_META_WELCOME_SETTINGS);
-}
-
-export async function saveMetaWelcomeSettings(
-  partial: Partial<MetaWelcomeSettings>,
-  dbAdmin?: any
-): Promise<MetaWelcomeSettings> {
-  const current = await getMetaWelcomeSettings(dbAdmin);
-  const merged = sanitizeWelcomeSettings({
-    ...current,
-    ...partial,
-    updatedAt: Date.now(),
-  });
-
-  if (dbAdmin) {
-    try {
-      await dbAdmin.collection('config').doc('meta_welcome').set(cleanUndefined(merged), { merge: true });
-    } catch (err) {
-      console.warn('[Meta Welcome Config] Firestore save warning:', err);
-    }
-  }
-
-  try {
-    const localPath = path.join(process.cwd(), 'meta_config.json');
-    let existing: Record<string, any> = {};
-    if (fs.existsSync(localPath)) {
-      try {
-        existing = JSON.parse(fs.readFileSync(localPath, 'utf8')) || {};
-      } catch {
-        existing = {};
-      }
-    }
-    existing.welcomeSettings = merged;
-    fs.writeFileSync(localPath, JSON.stringify(existing, null, 2), 'utf8');
-  } catch (err) {
-    console.warn('[Meta Welcome Config] Local save warning:', err);
-  }
-
-  return merged;
-}
-
 export async function syncMetaConversationalAutomation(
   params: Partial<MetaWelcomeSettings> & { phoneNumberId?: string },
   dbAdmin?: any
-): Promise<{
-  settings: MetaWelcomeSettings;
-  synced: boolean;
-  status: 'synced' | 'local_only' | 'error';
-  message: string;
-  phoneNumberId?: string;
-  metaResponse?: any;
-}> {
-  const saved = await saveMetaWelcomeSettings(params, dbAdmin);
-
-  const accessToken = (
-    process.env.META_WHATSAPP_ACCESS_TOKEN ||
-    process.env.WHATSAPP_ACCESS_TOKEN ||
-    process.env.META_ACCESS_TOKEN ||
-    ''
-  ).trim();
-
-  const resolvedPhoneId = (
-    params.phoneNumberId ||
-    saved.phoneNumberId ||
-    process.env.META_WHATSAPP_PHONE_NUMBER_ID ||
-    process.env.WHATSAPP_PHONE_NUMBER_ID ||
-    globalLastWhatsAppPhoneNumberId ||
-    ''
-  ).trim();
-
-  if (!accessToken || !resolvedPhoneId) {
-    const msg = !accessToken
-      ? 'Mipangilio imehifadhiwa kwenye mfumo. Ili iwashwe moja kwa moja kwenye Meta WhatsApp, weka META_WHATSAPP_ACCESS_TOKEN kwenye Environment Variables za server.'
-      : 'Mipangilio imehifadhiwa kwenye mfumo. Weka WhatsApp Phone Number ID (META_WHATSAPP_PHONE_NUMBER_ID) ili kuwasha kwenye Meta WhatsApp.';
-    const updated = await saveMetaWelcomeSettings(
-      {
-        lastSyncStatus: 'local_only',
-        lastSyncMessage: msg,
-        ...(resolvedPhoneId ? { phoneNumberId: resolvedPhoneId } : {}),
-      },
-      dbAdmin
-    );
-    return {
-      settings: updated,
-      synced: false,
-      status: 'local_only',
-      message: msg,
-      ...(resolvedPhoneId ? { phoneNumberId: resolvedPhoneId } : {}),
-    };
-  }
-
-  try {
-    const payload = {
-      enable_welcome_message: Boolean(saved.enableWelcomeMessage),
-      prompts: saved.iceBreakers.slice(0, 4),
-      commands: saved.commands.slice(0, 30),
-    };
-    const resp = await fetch(
-      `https://graph.facebook.com/v21.0/${encodeURIComponent(resolvedPhoneId)}/conversational_automation`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      }
-    );
-    const metaData = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const errMsg = metaData?.error?.message || `Meta API HTTP ${resp.status}`;
-      const updated = await saveMetaWelcomeSettings(
-        {
-          phoneNumberId: resolvedPhoneId,
-          lastSyncStatus: 'error',
-          lastSyncMessage: errMsg,
-        },
-        dbAdmin
-      );
-      return {
-        settings: updated,
-        synced: false,
-        status: 'error',
-        message: errMsg,
-        phoneNumberId: resolvedPhoneId,
-        metaResponse: metaData,
-      };
-    }
-
-    const okMsg = 'Ujumbe wa Karibu (Welcome Message) na Ice Breakers zimewashwa moja kwa moja kwenye Meta WhatsApp Cloud API!';
-    const updated = await saveMetaWelcomeSettings(
-      {
-        phoneNumberId: resolvedPhoneId,
-        lastSyncedAt: Date.now(),
-        lastSyncStatus: 'synced',
-        lastSyncMessage: okMsg,
-      },
-      dbAdmin
-    );
-    return {
-      settings: updated,
-      synced: true,
-      status: 'synced',
-      message: okMsg,
-      phoneNumberId: resolvedPhoneId,
-      metaResponse: metaData,
-    };
-  } catch (err: any) {
-    const errMsg = err?.message || 'Network error calling Meta Graph API';
-    const updated = await saveMetaWelcomeSettings(
-      {
-        phoneNumberId: resolvedPhoneId,
-        lastSyncStatus: 'error',
-        lastSyncMessage: errMsg,
-      },
-      dbAdmin
-    );
-    return {
-      settings: updated,
-      synced: false,
-      status: 'error',
-      message: errMsg,
-      phoneNumberId: resolvedPhoneId,
-    };
-  }
+) {
+  return syncMetaConversationalAutomationImpl(
+    { ...params, fallbackPhoneNumberId: globalLastWhatsAppPhoneNumberId },
+    dbAdmin
+  );
 }
 
-export async function getMetaConversationalAutomationStatus(phoneNumberId?: string): Promise<{
-  hasAccessToken: boolean;
-  hasPhoneNumberId: boolean;
-  resolvedPhoneNumberId: string;
-  remoteConfig?: any;
-}> {
-  const accessToken = (
-    process.env.META_WHATSAPP_ACCESS_TOKEN ||
-    process.env.WHATSAPP_ACCESS_TOKEN ||
-    process.env.META_ACCESS_TOKEN ||
-    ''
-  ).trim();
-  const resolvedPhoneNumberId = (
-    phoneNumberId ||
-    process.env.META_WHATSAPP_PHONE_NUMBER_ID ||
-    process.env.WHATSAPP_PHONE_NUMBER_ID ||
-    globalLastWhatsAppPhoneNumberId ||
-    ''
-  ).trim();
-
-  let remoteConfig: any = undefined;
-  if (accessToken && resolvedPhoneNumberId) {
-    try {
-      const resp = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(resolvedPhoneNumberId)}?fields=conversational_automation,verified_name,display_phone_number`,
-        {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        }
-      );
-      if (resp.ok) {
-        remoteConfig = await resp.json().catch(() => undefined);
-      }
-    } catch {}
-  }
-
-  return {
-    hasAccessToken: Boolean(accessToken),
-    hasPhoneNumberId: Boolean(resolvedPhoneNumberId),
-    resolvedPhoneNumberId,
-    ...(remoteConfig ? { remoteConfig } : {}),
-  };
+export async function getMetaConversationalAutomationStatus(phoneNumberId?: string) {
+  return getMetaConversationalAutomationStatusImpl(
+    phoneNumberId,
+    globalLastWhatsAppPhoneNumberId
+  );
 }
 
 export interface MetaAdminCustomerRecord {
@@ -18672,384 +18387,6 @@ async function handleVendorWhatsAppOrderDecision(
   );
 }
 
-export interface ExtractedMetaWebhookMessage {
-  channel: 'whatsapp' | 'messenger' | 'instagram';
-  senderId: string;
-  textBody: string;
-  phoneNumberId: string;
-  messageId: string;
-  senderName?: string;
-  mediaAttachment?: {
-    kind: 'audio' | 'image' | 'video' | 'document';
-    mediaId: string;
-    mimeType?: string;
-    caption?: string;
-    filename?: string;
-  };
-  catalogOrder?: {
-    catalogId?: string;
-    text?: string;
-    productItems: Array<{
-      product_retailer_id: string;
-      quantity: number;
-      item_price?: number;
-      currency?: string;
-    }>;
-  };
-}
 
-const processedMetaMessageIds = new Map<string, number>();
-const META_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
-const metaSenderQueues = new Map<string, Promise<void>>();
-
-/**
- * Extracts all actionable incoming messages from a Meta webhook payload
- * (WhatsApp Cloud API, Facebook Messenger, Instagram Messaging), skipping
- * status callbacks, delivery receipts, and echo events.
- */
-export function extractMetaWebhookMessages(body: any): ExtractedMetaWebhookMessage[] {
-  const results: ExtractedMetaWebhookMessage[] = [];
-  if (!body || typeof body !== 'object') return results;
-
-  const entries = Array.isArray(body.entry) ? body.entry : [];
-
-  if (body.object === 'whatsapp_business_account') {
-    for (const entry of entries) {
-      const changes = Array.isArray(entry?.changes) ? entry.changes : [];
-      for (const change of changes) {
-        const value = change?.value;
-        if (!value || !Array.isArray(value.messages) || value.messages.length === 0) {
-          continue;
-        }
-        const phoneNumberId = String(value?.metadata?.phone_number_id || '');
-        const contactNameMap = new Map<string, string>();
-        if (Array.isArray(value.contacts)) {
-          for (const contact of value.contacts) {
-            const waId = String(contact?.wa_id || '').trim();
-            const profileName = String(contact?.profile?.name || '').trim();
-            if (waId && profileName) {
-              contactNameMap.set(waId, profileName);
-            }
-          }
-        }
-        for (const message of value.messages) {
-          const senderId = String(message?.from || '').trim();
-          const messageId = String(message?.id || '').trim();
-          const senderName = contactNameMap.get(senderId) || '';
-
-          const pickInteractiveReply = (replyObj?: { id?: string; title?: string }): string => {
-            if (!replyObj) return '';
-            const rid = String(replyObj.id || '').trim();
-            const rtitle = String(replyObj.title || '').trim();
-            const normalizedRid = rid.replace(/#c\d+(?:_\d+)?$/i, '');
-            const legacyMap: Record<string, string> = {
-              MENUPAGE1: '__MENU_PAGE_1__',
-              MENUPAGE2: '__MENU_PAGE_2__',
-              ASKGPSPIN: '__ASK_GPS_PIN__',
-              LISTPAGENEXT: '__LIST_PAGE_NEXT__',
-              LISTPAGEPREV: '__LIST_PAGE_PREV__',
-              MY_ORDERS: 'oda zangu',
-              'CMD:MY_ORDERS': 'oda zangu',
-              REGISTER_SHOP: 'sajili duka',
-              'CMD:REGISTER_SHOP': 'sajili duka',
-              REGISTER_DRIVER: 'sajili dereva',
-              'CMD:REGISTER_DRIVER': 'sajili dereva',
-              REGISTER_FUNDI: 'sajili fundi',
-              'CMD:REGISTER_FUNDI': 'sajili fundi',
-              MY_SHOP: 'duka langu',
-              'CMD:MY_SHOP': 'duka langu',
-              DRIVER_HUB: 'dereva',
-              'CMD:DRIVER_HUB': 'dereva',
-              LOYALTY_INFO: 'pointi',
-              'CMD:LOYALTY_INFO': 'pointi',
-              REORDER_LAST: 'agiza tena',
-              'CMD:REORDER_LAST': 'agiza tena',
-              FUNDI_HUB: 'ufundi wangu',
-              'CMD:FUNDI_HUB': 'ufundi wangu',
-              FUNDI_JOBS: 'CMD:FUNDI_JOBS',
-              'CMD:FUNDI_JOBS': 'CMD:FUNDI_JOBS',
-              FUNDI_TOGGLE_OPEN: 'CMD:FUNDI_TOGGLE_OPEN',
-              'CMD:FUNDI_TOGGLE_OPEN': 'CMD:FUNDI_TOGGLE_OPEN',
-              HUMAN_HANDOVER: 'ongea na mhudumu',
-              'CMD:HUMAN_HANDOVER': 'ongea na mhudumu',
-              END_HANDOVER: 'rudi kwa boti',
-              'CMD:END_HANDOVER': 'rudi kwa boti',
-              SCHEDULE_RIDE: 'ratiba',
-              'CMD:SCHEDULE_RIDE': 'ratiba',
-              SCHED_DO_CONFIRM: 'SCHED_DO_CONFIRM',
-              OPEN_CATALOG: 'katalogi',
-              'CMD:OPEN_CATALOG': 'katalogi',
-              VIEW_CART: 'kikapu',
-              'CMD:VIEW_CART': 'kikapu',
-              CLEAR_CART: 'safisha kikapu',
-              'CMD:CLEAR_CART': 'safisha kikapu',
-              CHECKOUT_CART: 'lipia kikapu',
-              'CMD:CHECKOUT_CART': 'lipia kikapu',
-              REFERRAL_INFO: 'alika rafiki',
-              'CMD:REFERRAL_INFO': 'alika rafiki',
-              REDEEM_POINTS: 'komboa',
-              'CMD:REDEEM_POINTS': 'komboa',
-              GET_RECEIPT: 'risiti',
-              'CMD:GET_RECEIPT': 'risiti',
-              RIDE_SOS: 'sos',
-              'CMD:RIDE_SOS': 'sos',
-              SHARE_TRIP: 'shiriki safari',
-              'CMD:SHARE_TRIP': 'shiriki safari',
-              SET_SOS_CONTACT: 'mtu wa dharura',
-              'CMD:SET_SOS_CONTACT': 'mtu wa dharura',
-            };
-            const upperNoSpace = normalizedRid.toUpperCase();
-            if (legacyMap[upperNoSpace]) {
-              return legacyMap[upperNoSpace];
-            }
-            if (
-              normalizedRid &&
-              (/^(\d{1,2}|M\d+|lugha|ruka|papomed|papofix|REORDER_CONF_(?:CASH|MOMO)|SCHED_DO_CONFIRM|__[A-Z0-9_]+__)$/i.test(normalizedRid) ||
-                /^(?:CMD:)?VENDOR_(?:ACCEPT|REJECT|READY):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
-                /^(?:CMD:)?PRD_TOGGLE:[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
-                /^(?:CMD:)?DRV_(?:CLAIM|SKIP):(?:ride|order):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
-                /^(?:CMD:)?DRV_(?:RIDE_ARRIVED|RIDE_START|RIDE_DONE|ORD_PICKED|ORD_ARRIVED|ORD_POD|ORD_DONE):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
-                /^(?:CMD:)?FND_(?:ACCEPT|QUOTE|START|DONE):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
-                /^(?:CMD:)?CUST_(?:ACCEPT|REJECT)_QUOTE:[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
-                /^(?:CMD:)?CAT_ADD:[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
-                /^(?:CMD:)?RATE_ORD:[A-Za-z0-9_-]+:[1-5]$/i.test(normalizedRid) ||
-                normalizedRid.startsWith('CMD:'))
-            ) {
-              return normalizedRid.startsWith('CMD:') ? normalizedRid.slice(4) : normalizedRid;
-            }
-            if (/^(?:➡️\s*)?(?:huduma zaidi|huduma nyingine|more services|more\s*\(\d+)/i.test(rtitle)) {
-              return '__MENU_PAGE_2__';
-            }
-            if (/^(?:⬅️\s*)?(?:huduma kuu|main services)/i.test(rtitle)) {
-              return '__MENU_PAGE_1__';
-            }
-            if (/tafuta wa karibu gps|find nearest gps|tuma gps/i.test(rtitle)) {
-              return '__ASK_GPS_PIN__';
-            }
-            return rtitle || normalizedRid;
-          };
-
-          const nfmRaw = message?.interactive?.nfm_reply?.response_json;
-          const nfmText = typeof nfmRaw === 'string' && nfmRaw.trim() ? `__FLOW_DATA__:${nfmRaw.trim()}` : '';
-          const msgType = String(message?.type || '').toLowerCase();
-          const isWelcomeRequest = msgType === 'request_welcome';
-
-          let mediaAttachment: ExtractedMetaWebhookMessage['mediaAttachment'] | undefined;
-          let catalogOrder: ExtractedMetaWebhookMessage['catalogOrder'] | undefined;
-          let mediaOrOrderText = '';
-
-          if (message?.audio?.id || msgType === 'audio') {
-            const mediaId = String(message?.audio?.id || '').trim();
-            if (mediaId) {
-              mediaAttachment = {
-                kind: 'audio',
-                mediaId,
-                mimeType: String(message?.audio?.mime_type || 'audio/ogg').split(';')[0].trim(),
-              };
-              mediaOrOrderText = '__WA_VOICE_NOTE__';
-            }
-          } else if (message?.image?.id || msgType === 'image') {
-            const mediaId = String(message?.image?.id || '').trim();
-            if (mediaId) {
-              const caption = String(message?.image?.caption || '').trim();
-              mediaAttachment = {
-                kind: 'image',
-                mediaId,
-                mimeType: String(message?.image?.mime_type || 'image/jpeg').split(';')[0].trim(),
-                ...(caption ? { caption } : {}),
-              };
-              mediaOrOrderText = caption ? `__WA_IMAGE__:${caption}` : '__WA_IMAGE__';
-            }
-          } else if (message?.video?.id || msgType === 'video') {
-            const mediaId = String(message?.video?.id || '').trim();
-            if (mediaId) {
-              const caption = String(message?.video?.caption || '').trim();
-              mediaAttachment = {
-                kind: 'video',
-                mediaId,
-                mimeType: String(message?.video?.mime_type || 'video/mp4').split(';')[0].trim(),
-                ...(caption ? { caption } : {}),
-              };
-              mediaOrOrderText = caption ? `__WA_VIDEO__:${caption}` : '__WA_VIDEO__';
-            }
-          } else if (message?.document?.id || msgType === 'document') {
-            const mediaId = String(message?.document?.id || '').trim();
-            if (mediaId) {
-              const caption = String(message?.document?.caption || message?.document?.filename || '').trim();
-              mediaAttachment = {
-                kind: 'document',
-                mediaId,
-                mimeType: String(message?.document?.mime_type || 'application/pdf').split(';')[0].trim(),
-                ...(caption ? { caption } : {}),
-                ...(message?.document?.filename ? { filename: String(message.document.filename) } : {}),
-              };
-              mediaOrOrderText = caption ? `__WA_DOCUMENT__:${caption}` : '__WA_DOCUMENT__';
-            }
-          } else if (Array.isArray(message?.order?.product_items) && message.order.product_items.length > 0) {
-            catalogOrder = {
-              catalogId: message.order.catalog_id ? String(message.order.catalog_id) : undefined,
-              text: message.order.text ? String(message.order.text) : undefined,
-              productItems: message.order.product_items.map((pi: any) => ({
-                product_retailer_id: String(pi?.product_retailer_id || '').trim(),
-                quantity: Math.max(1, Number(pi?.quantity || 1)),
-                ...(pi?.item_price !== undefined ? { item_price: Number(pi.item_price) } : {}),
-                ...(pi?.currency ? { currency: String(pi.currency) } : {}),
-              })),
-            };
-            mediaOrOrderText = `__WA_CATALOG_ORDER__:${JSON.stringify(catalogOrder)}`;
-          } else if (Array.isArray(message?.contacts) && message.contacts.length > 0) {
-            const firstContact = message.contacts[0] || {};
-            const phoneEntry = Array.isArray(firstContact.phones) ? firstContact.phones[0] : null;
-            const sharedPhone = String(phoneEntry?.wa_id || phoneEntry?.phone || '').trim();
-            const sharedName = String(
-              firstContact?.name?.formatted_name ||
-                [firstContact?.name?.first_name, firstContact?.name?.last_name].filter(Boolean).join(' ') ||
-                ''
-            )
-              .replace(/\|/g, ' ')
-              .trim();
-            if (sharedPhone) {
-              mediaOrOrderText = `__WA_CONTACT__:${sharedPhone}|${sharedName}`;
-            }
-          }
-
-          const rawTextOrInteractive = String(
-            (isWelcomeRequest ? '__REQUEST_WELCOME__' : '') ||
-              message?.text?.body ||
-              pickInteractiveReply(message?.interactive?.button_reply) ||
-              pickInteractiveReply(message?.interactive?.list_reply) ||
-              nfmText ||
-              pickInteractiveReply({ id: message?.button?.payload, title: message?.button?.text }) ||
-              (message?.location
-                ? `__GPS_PIN__:${message.location.latitude},${message.location.longitude}|${message.location.name || ''}|${message.location.address || ''}`
-                : '') ||
-              mediaOrOrderText ||
-              ''
-          ).trim();
-
-          let textBody = rawTextOrInteractive;
-          if (message?.referral && typeof message.referral === 'object') {
-            const refHeadline = String(message.referral.headline || '').replace(/\|/g, ' ').trim();
-            const refBody = String(message.referral.body || '').replace(/\|/g, ' ').trim();
-            textBody = `__AD_REFERRAL__:${refHeadline}|${refBody}|${rawTextOrInteractive}`;
-          }
-
-          if (senderId && textBody) {
-            results.push({
-              channel: 'whatsapp',
-              senderId,
-              textBody,
-              phoneNumberId,
-              messageId,
-              ...(senderName ? { senderName } : {}),
-              ...(mediaAttachment ? { mediaAttachment } : {}),
-              ...(catalogOrder ? { catalogOrder } : {}),
-            });
-          }
-        }
-      }
-    }
-  } else if (body.object === 'page' || body.object === 'instagram') {
-    const channel: 'messenger' | 'instagram' = body.object === 'instagram' ? 'instagram' : 'messenger';
-    for (const entry of entries) {
-      const messagingEvents = Array.isArray(entry?.messaging) ? entry.messaging : [];
-      for (const messaging of messagingEvents) {
-        const isEcho = Boolean(messaging?.message?.is_echo);
-        if (!messaging || isEcho) continue;
-        const senderId = String(messaging?.sender?.id || '').trim();
-        const messageId = String(messaging?.message?.mid || '').trim();
-        const textBody = String(
-          messaging?.message?.text ||
-            messaging?.message?.quick_reply?.payload ||
-            messaging?.postback?.title ||
-            messaging?.postback?.payload ||
-            ''
-        ).trim();
-
-        if (senderId && textBody) {
-          results.push({
-            channel,
-            senderId,
-            textBody,
-            phoneNumberId: '',
-            messageId,
-          });
-        }
-      }
-    }
-  }
-
-  return results;
-}
-
-/**
- * Claims a Meta webhook message ID synchronously in-memory and persistently in
- * Firestore (`meta_sessions/dedup_*`) so webhook retries or duplicate deliveries
- * never send a double reply. Returns `true` only the first time a message ID is seen.
- */
-export async function claimMetaWebhookMessage(
-  messageId: string | undefined,
-  dbAdmin: any
-): Promise<boolean> {
-  const key = (messageId || '').trim();
-  if (!key) return true;
-
-  const now = Date.now();
-  if (processedMetaMessageIds.size > 5000) {
-    for (const [k, ts] of processedMetaMessageIds.entries()) {
-      if (now - ts > META_DEDUP_TTL_MS) {
-        processedMetaMessageIds.delete(k);
-      }
-    }
-  }
-
-  const prevTs = processedMetaMessageIds.get(key);
-  if (prevTs && now - prevTs < META_DEDUP_TTL_MS) {
-    return false;
-  }
-
-  // Synchronously claim BEFORE any await to stop concurrent duplicate deliveries
-  processedMetaMessageIds.set(key, now);
-
-  if (dbAdmin) {
-    const safeId = `dedup_${key.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110)}`;
-    try {
-      const docRef = dbAdmin.collection('meta_sessions').doc(safeId);
-      const existing = await docRef.get();
-      if (existing?.exists) {
-        return false;
-      }
-      await docRef.set({
-        type: 'webhook_dedup',
-        messageId: key,
-        processedAt: now,
-      });
-    } catch (err) {
-      console.warn('[Meta Dedup] Firestore dedup check warning (continuing via memory lock):', err);
-    }
-  }
-
-  return true;
-}
-
-/**
- * Runs async webhook tasks for the same sender strictly sequentially so
- * session reads/writes never race when messages arrive close together.
- */
-export function enqueueMetaSenderTask(senderKey: string, task: () => Promise<void>): void {
-  const previous = metaSenderQueues.get(senderKey) || Promise.resolve();
-  const next = previous
-    .catch(() => undefined)
-    .then(task)
-    .catch((err) => {
-      console.error(`[Meta Queue] Error processing task for ${senderKey}:`, err);
-    })
-    .finally(() => {
-      if (metaSenderQueues.get(senderKey) === next) {
-        metaSenderQueues.delete(senderKey);
-      }
-    });
-  metaSenderQueues.set(senderKey, next);
-}
 
 

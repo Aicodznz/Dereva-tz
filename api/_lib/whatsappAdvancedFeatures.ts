@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import { PAPO_BRAND_CARD_IMAGE } from './meta/mediaFallback.js';
 import {
   renderBookingPassVisualDataUrl,
   renderPapoPayVisualReceiptDataUrl,
@@ -1773,10 +1774,10 @@ export async function handleMultiItemCatalogCart(params: {
     }
     if (products.length === 0) {
       products = [
-        { id: 'cat-1', name: 'Chips Kuku Choma + Soda', price: 9500, vendorId: 'papo-food-official', vendorName: 'PapoFast Food', imageUrl: 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=800&q=80' },
-        { id: 'cat-2', name: 'Biryani ya Ng\'ombe Special', price: 11000, vendorId: 'papo-food-official', vendorName: 'Swahili Cuisine', imageUrl: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?auto=format&fit=crop&w=800&q=80' },
-        { id: 'cat-3', name: 'Sneakers Classic Original', price: 45000, vendorId: 'papo-mall-official', vendorName: 'PapoMall Store', imageUrl: 'https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=800&q=80' },
-        { id: 'cat-4', name: 'Smart Watch Ultra Pro', price: 65000, vendorId: 'papo-mall-official', vendorName: 'PapoMall Store', imageUrl: 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=800&q=80' },
+        { id: 'cat-1', name: 'Chips Kuku Choma + Soda', price: 9500, vendorId: 'papo-food-official', vendorName: 'PapoFast Food', imageUrl: PAPO_BRAND_CARD_IMAGE },
+        { id: 'cat-2', name: 'Biryani ya Ng\'ombe Special', price: 11000, vendorId: 'papo-food-official', vendorName: 'Swahili Cuisine', imageUrl: PAPO_BRAND_CARD_IMAGE },
+        { id: 'cat-3', name: 'Sneakers Classic Original', price: 45000, vendorId: 'papo-mall-official', vendorName: 'PapoMall Store', imageUrl: PAPO_BRAND_CARD_IMAGE },
+        { id: 'cat-4', name: 'Smart Watch Ultra Pro', price: 65000, vendorId: 'papo-mall-official', vendorName: 'PapoMall Store', imageUrl: PAPO_BRAND_CARD_IMAGE },
       ];
     }
 
@@ -1820,10 +1821,35 @@ export async function handlePromoOptInToggle(params: {
   cleanInput: string;
   channel: PartnerMetaChannel;
   dbAdmin: any;
+  hasActiveService?: boolean;
 }): Promise<string | null> {
   const trimmed = params.cleanInput.trim();
-  const stopMatch = /^(?:acha\s*matangazo|stop\s*promo|unsubscribe\s*promo|zima\s*ofa)$/i.test(trimmed);
-  const startMatch = /^(?:ruhusu\s*ofa|ruhusu\s*matangazo|start\s*promo|subscribe\s*promo)$/i.test(trimmed);
+  const explicitStopMatch =
+    /^(?:stop|unsubscribe|acha\s*matangazo|stop\s*promo|unsubscribe\s*promo|zima\s*ofa|sitisha\s*(?:ofa|matangazo)|ondoa\s*(?:ofa|matangazo))$/i.test(trimmed);
+  const shortIdleStopMatch =
+    !params.hasActiveService && /^(?:acha|sitisha|ondoka)$/i.test(trimmed);
+  const explicitStartMatch =
+    /^(?:ruhusu\s*ofa|ruhusu\s*matangazo|start\s*promo|subscribe\s*promo|washa\s*(?:ofa|matangazo))$/i.test(trimmed);
+  const shortStartMatch =
+    !params.hasActiveService && /^(?:start|washa|endelea)$/i.test(trimmed);
+
+  const stopMatch = explicitStopMatch || shortIdleStopMatch;
+  let startMatch = explicitStartMatch;
+
+  if (!stopMatch && !startMatch && shortStartMatch && params.dbAdmin) {
+    try {
+      const snap = await params.dbAdmin
+        .collection('meta_customers')
+        .doc(`${params.channel}_${params.senderId}`)
+        .get();
+      if (snap?.exists && snap.data()?.promoOptIn === false) {
+        startMatch = true;
+      }
+    } catch {
+      // Ignore lookup failures and fall through to normal greeting/menu handling
+    }
+  }
+
   if (!stopMatch && !startMatch) return null;
 
   const optIn = startMatch;
@@ -1836,7 +1862,7 @@ export async function handlePromoOptInToggle(params: {
   }
   return optIn
     ? `🔔 *Umefungua Taarifa za Ofa!* Utapokea kuponi za punguzo na ofa za msimu kupitia WhatsApp.`
-    : `🔕 *Umeondoa Taarifa za Matangazo.* Hutapokea ujumbe wa matangazo tena (andika *RUHUSU OFA* wakati wowote kurudisha).`;
+    : `🔕 *Umeondoa Taarifa za Matangazo.* Hutapokea ujumbe wa matangazo tena (andika *RUHUSU OFA* au *START* wakati wowote kurudisha).`;
 }
 
 export async function sendWhatsAppPromoBroadcast(

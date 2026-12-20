@@ -5,7 +5,7 @@ import dotenv from "dotenv";
 import fs from "fs";
 import { GoogleGenAI } from "@google/genai";
 import { handleSMSInput, getSession, saveSession } from "./api/_lib/smsBot";
-import { handleMetaInputWithMedia, sendMetaOutboundMessage, sendWhatsAppReadAndTyping, notifyRideStatusToMeta, notifyVendorNewOrderToWhatsApp, notifyCustomerOrderStatusToMeta, notifyMongikePaymentPaidToWhatsApp, notifyPartnerApprovedToWhatsApp, notifyDriversNewJobToWhatsApp, notifyFundisNewJobToWhatsApp, processDueScheduledBookings, sendWhatsAppPromoBroadcast, generateVisualReceiptQrBuffer, clearMetaHumanHandoverState, extractMetaWebhookMessages, claimMetaWebhookMessage, enqueueMetaSenderTask, lookupCustomerAllTrackables, recordInboundMetaPhoneNumberId, getMetaWelcomeSettings, saveMetaWelcomeSettings, syncMetaConversationalAutomation, getMetaConversationalAutomationStatus, listMetaCustomersForAdmin, setMetaCustomerBlockedState, deleteMetaCustomerCompletely, processAbandonedSessionsRecovery, listSosAlerts, resolveSosAlert, getMetaTemplateSettings, saveMetaTemplateSettings } from "./api/_lib/metaBot";
+import { handleMetaInputWithMedia, sendMetaOutboundMessage, sendWhatsAppReadAndTyping, notifyRideStatusToMeta, notifyVendorNewOrderToWhatsApp, notifyCustomerOrderStatusToMeta, notifyMongikePaymentPaidToWhatsApp, notifyPartnerApprovedToWhatsApp, notifyDriversNewJobToWhatsApp, notifyFundisNewJobToWhatsApp, processDueScheduledBookings, sendWhatsAppPromoBroadcast, generateVisualReceiptQrBuffer, clearMetaHumanHandoverState, extractMetaWebhookMessages, claimMetaWebhookMessage, enqueueMetaSenderTask, verifyMetaVerifyToken, lookupCustomerAllTrackables, recordInboundMetaPhoneNumberId, getMetaWelcomeSettings, saveMetaWelcomeSettings, syncMetaConversationalAutomation, getMetaConversationalAutomationStatus, listMetaCustomersForAdmin, setMetaCustomerBlockedState, deleteMetaCustomerCompletely, processAbandonedSessionsRecovery, listSosAlerts, resolveSosAlert, getMetaTemplateSettings, saveMetaTemplateSettings } from "./api/_lib/metaBot";
 import { getFirestoreDb, subscribeCollectionChanges } from "./api/_lib/getFirestoreDb";
 import { getHistory, addMessageToHistory, clearHistory } from "./api/_lib/historyStore";
 import { initiateMongikePayment, isMongikeLiveConfigured, MONGIKE_TANZANIA_MOMO_ENDPOINT, PAPO_LIPA_NAMBA, processMongikeWebhook, confirmManualOrderPayment } from "./api/_lib/mongike";
@@ -406,7 +406,7 @@ async function startServer() {
     const receivedToken = String(token).trim();
 
     if (mode || receivedToken || challenge) {
-      if (mode === "subscribe" && receivedToken && receivedToken === expectedToken) {
+      if (mode === "subscribe" && verifyMetaVerifyToken(receivedToken, expectedToken)) {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         return res.status(200).send(String(challenge || "OK"));
       }
@@ -419,6 +419,7 @@ async function startServer() {
   });
 
   // POST Meta Webhook Event Handler (WhatsApp, Messenger, Instagram)
+  let warnedMissingMetaAppSecret = false;
   app.post("/api/meta/webhook", (req: any, res) => {
     const appSecret = String(process.env.META_APP_SECRET || "").trim();
     if (appSecret) {
@@ -426,6 +427,9 @@ async function startServer() {
       if (!verifyMetaXHubSignature(req.rawBody, sig, appSecret)) {
         return res.status(401).json({ error: "Invalid X-Hub-Signature-256" });
       }
+    } else if (process.env.NODE_ENV === "production" && !warnedMissingMetaAppSecret) {
+      warnedMissingMetaAppSecret = true;
+      console.warn("[Meta Webhook] META_APP_SECRET is not set; configure it in server environment variables to verify Meta webhook signatures.");
     }
     const incomingMessages = extractMetaWebhookMessages(req.body);
 

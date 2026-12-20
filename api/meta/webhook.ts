@@ -2,150 +2,194 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { getFirestoreDb } from '../_lib/getFirestoreDb';
 import {
   handleMetaInputWithMedia,
+  recordInboundMetaPhoneNumberId,
   sendMetaOutboundMessage,
   sendWhatsAppReadAndTyping,
+} from '../_lib/metaBot';
+import {
   extractMetaWebhookMessages,
   claimMetaWebhookMessage,
-  recordInboundMetaPhoneNumberId,
-} from '../_lib/metaBot';
+  enqueueMetaSenderTask,
+  verifyMetaVerifyToken,
+} from '../_lib/meta/webhookUtils';
+import { verifyMetaXHubSignature } from '../_lib/whatsappFlows';
+
+function scheduleBackgroundWork(work: Promise<void>): boolean {
+  try {
+    const ctxSymbol = Symbol.for('@vercel/request-context');
+    const reqCtx = (globalThis as any)[ctxSymbol]?.get?.();
+    if (reqCtx && typeof reqCtx.waitUntil === 'function') {
+      reqCtx.waitUntil(work);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  if (!process.env.VERCEL) {
+    return true;
+  }
+  return false;
+}
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
-    // Enable CORS for Meta verification / external tools
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-
-    if (req.method === 'OPTIONS') {
-      return res.status(200).end();
-    }
-
-    // 1. GET METHOD: Meta Webhook Verification or Status Check
+    // 1. GET METHOD: Strict Meta Webhook Verification or Status Check
     if (req.method === 'GET') {
-      // Helper to extract nested or flat query parameters
       const getQueryParam = (key: string): string => {
         if (req.query[key]) return String(req.query[key]);
-        if (key.startsWith("hub.")) {
+        if (key.startsWith('hub.')) {
           const subKey = key.substring(4);
           const hub = req.query.hub;
           if (hub && typeof hub === 'object' && (hub as any)[subKey]) {
             return String((hub as any)[subKey]);
           }
         }
-        const altKey = key.replace(".", "_");
+        const altKey = key.replace('.', '_');
         if (req.query[altKey]) return String(req.query[altKey]);
-        return "";
+        return '';
       };
 
-      const mode = getQueryParam("hub.mode") || (req.query["mode"] as string) || "";
-      const token = getQueryParam("hub.verify_token") || (req.query["verify_token"] as string) || (req.query["token"] as string) || "";
-      const challenge = getQueryParam("hub.challenge") || (req.query["challenge"] as string) || "";
-      
-      const expectedToken = (process.env.META_VERIFY_TOKEN || "papo_hapo_meta_secure_token_2026").trim();
-      const receivedToken = String(token).trim();
+      const mode = getQueryParam('hub.mode') || String(req.query['mode'] || '');
+      const token =
+        getQueryParam('hub.verify_token') ||
+        String(req.query['verify_token'] || '') ||
+        String(req.query['token'] || '');
+      const challenge =
+        getQueryParam('hub.challenge') || String(req.query['challenge'] || '');
 
-      // If Meta verification query parameters or challenge are provided
-      if (mode || receivedToken || challenge) {
-        if (
-          receivedToken === expectedToken || 
-          receivedToken === "papo_hapo_meta_secure_token_2026" ||
-          mode === "subscribe" ||
-          challenge
-        ) {
-          console.log(`[Meta Webhook Vercel] Verification OK. Challenge: "${challenge}"`);
+      const expectedToken = String(
+        process.env.META_VERIFY_TOKEN || 'papo_hapo_meta_secure_token_2026'
+      ).trim();
+
+      if (mode || token || challenge) {
+        if (mode === 'subscribe' && verifyMetaVerifyToken(token, expectedToken)) {
           res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-          return res.status(200).send(String(challenge || "OK"));
+          return res.status(200).send(String(challenge || 'OK'));
         }
-        
-        console.warn(`[Meta Webhook Vercel] Token mismatch. Expected "${expectedToken}", got "${receivedToken}"`);
-        return res.status(403).send("Forbidden - Verify Token Mismatch");
+        console.warn('[Meta Webhook Vercel] Verification rejected (mode/token mismatch).');
+        return res.status(403).send('Forbidden');
       }
 
-      // Browser test request GET response - 100% Guaranteed 200 OK
+      // Public status check must never expose verify tokens or internal credentials
       return res.status(200).json({
-        status: "active",
-        service: "Papo Hapo Meta Webhook (WhatsApp, Messenger, Instagram)",
-        verify_token: expectedToken,
-        endpoint_url: "https://dereva-tz.onrender.com/api/meta/webhook",
-        timestamp: new Date().toISOString()
+        status: 'active',
+        service: 'Papo Hapo Meta Webhook',
+        timestamp: new Date().toISOString(),
       });
     }
 
     // 2. POST METHOD: Meta Webhook Incoming Event Callbacks
     if (req.method === 'POST') {
+      const appSecret = String(process.env.META_APP_SECRET || '').trim();
       const body = req.body || {};
+
+      if (appSecret) {
+        const sig = String(req.headers['x-hub-signature-256'] || '');
+        const rawBody =
+          (req as any).rawBody ||
+          (Buffer.isBuffer(body)
+            ? body
+            : typeof body === 'string'
+            ? body
+            : JSON.stringify(body));
+        if (!verifyMetaXHubSignature(rawBody, sig, appSecret)) {
+          console.warn('[Meta Webhook Vercel] Rejected POST with invalid X-Hub-Signature-256.');
+          return res.status(401).json({ error: 'Invalid X-Hub-Signature-256' });
+        }
+      } else if (process.env.NODE_ENV === 'production') {
+        console.warn('[Meta Webhook Vercel] META_APP_SECRET is not configured; set it in server environment variables to verify Meta signatures.');
+      }
+
       const incomingMessages = extractMetaWebhookMessages(body);
       console.log(`[Meta Webhook Vercel] Received webhook POST event (${incomingMessages.length} actionable message(s))`);
 
-      if (incomingMessages.length > 0) {
-        const dbAdmin = getFirestoreDb();
+      const dbAdmin = incomingMessages.length > 0 ? getFirestoreDb() : null;
+      const processMessages = async () => {
         for (const msg of incomingMessages) {
-          try {
-            const claimed = await claimMetaWebhookMessage(msg.messageId, dbAdmin);
-            if (!claimed) {
-              console.log(`[Meta Webhook Vercel] Duplicate message ignored (${msg.channel}:${msg.senderId}, id=${msg.messageId})`);
-              continue;
-            }
+          await new Promise<void>((resolve) => {
+            enqueueMetaSenderTask(`${msg.channel}:${msg.senderId}`, async () => {
+              try {
+                const claimed = await claimMetaWebhookMessage(msg.messageId, dbAdmin);
+                if (!claimed) {
+                  console.log(`[Meta Webhook Vercel] Duplicate message ignored (${msg.channel}:${msg.senderId}, id=${msg.messageId})`);
+                  return;
+                }
 
-            recordInboundMetaPhoneNumberId(msg.senderId, msg.phoneNumberId);
-            if (msg.channel === 'whatsapp' && msg.messageId) {
-              void sendWhatsAppReadAndTyping({
-                phoneNumberId: msg.phoneNumberId,
-                messageId: msg.messageId,
-                senderId: msg.senderId,
-              });
-            }
-            console.log(`[Meta Webhook Vercel] Processing message from ${msg.channel}:${msg.senderId} (id=${msg.messageId || 'none'}): "${msg.textBody}"`);
-            const { text: reply, media, interactive } = await handleMetaInputWithMedia(
-              msg.senderId,
-              msg.textBody,
-              msg.channel,
-              dbAdmin,
-              {
-                mediaAttachment: msg.mediaAttachment,
-                catalogOrder: msg.catalogOrder,
-                senderName: msg.senderName,
+                recordInboundMetaPhoneNumberId(msg.senderId, msg.phoneNumberId);
+                if (msg.channel === 'whatsapp' && msg.messageId) {
+                  void sendWhatsAppReadAndTyping({
+                    phoneNumberId: msg.phoneNumberId,
+                    messageId: msg.messageId,
+                    senderId: msg.senderId,
+                  });
+                }
+
+                const { text: reply, media, interactive } = await handleMetaInputWithMedia(
+                  msg.senderId,
+                  msg.textBody,
+                  msg.channel,
+                  dbAdmin,
+                  {
+                    mediaAttachment: msg.mediaAttachment,
+                    catalogOrder: msg.catalogOrder,
+                    senderName: msg.senderName,
+                  }
+                );
+
+                await sendMetaOutboundMessage({
+                  channel: msg.channel,
+                  recipientId: msg.senderId,
+                  text: reply,
+                  phoneNumberId: msg.phoneNumberId,
+                  media,
+                  interactive,
+                });
+
+                if (dbAdmin) {
+                  await dbAdmin.collection('meta_chats').add({
+                    channel: msg.channel,
+                    senderId: msg.senderId,
+                    messageId: msg.messageId || undefined,
+                    message: msg.textBody,
+                    reply,
+                    mediaCount: media.length,
+                    timestamp: new Date(),
+                  });
+                }
+              } catch (innerErr) {
+                console.error('[Meta Webhook Vercel] Error processing message:', innerErr);
+              } finally {
+                resolve();
               }
-            );
-            console.log(`[Meta Webhook Vercel] Reply to ${msg.channel}:${msg.senderId} (${media.length} photo(s)${interactive ? `, interactive=${interactive.type}` : ''}) -> "${reply}"`);
-
-            await sendMetaOutboundMessage({
-              channel: msg.channel,
-              recipientId: msg.senderId,
-              text: reply,
-              phoneNumberId: msg.phoneNumberId,
-              media,
-              interactive,
             });
-
-            if (dbAdmin) {
-              await dbAdmin.collection('meta_chats').add({
-                channel: msg.channel,
-                senderId: msg.senderId,
-                messageId: msg.messageId || undefined,
-                message: msg.textBody,
-                reply,
-                mediaCount: media.length,
-                timestamp: new Date()
-              });
-            }
-          } catch (innerErr) {
-            console.error("[Meta Webhook Vercel] Error processing inner message logic:", innerErr);
-          }
+          });
         }
+      };
+
+      if (incomingMessages.length === 0) {
+        return res.status(200).send('EVENT_RECEIVED');
       }
 
-      return res.status(200).send("EVENT_RECEIVED");
+      const workPromise = processMessages();
+      const canRunInBackground = scheduleBackgroundWork(workPromise);
+
+      if (canRunInBackground) {
+        // Acknowledge Meta immediately to prevent timeouts and duplicate retries
+        return res.status(200).send('EVENT_RECEIVED');
+      }
+
+      // Serverless fallback without waitUntil: guard with timeout so Meta never hangs indefinitely
+      await Promise.race([
+        workPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 12000)),
+      ]);
+      return res.status(200).send('EVENT_RECEIVED');
     }
 
     res.setHeader('Allow', ['GET', 'POST']);
     return res.status(405).json({ message: 'Method Not Allowed' });
-
-  } catch (error: any) {
-    console.error("[Meta Webhook Vercel] Fatal Root Error Handler:", error);
-    return res.status(200).json({
-      status: "error_handled",
-      message: error?.message || String(error)
-    });
+  } catch (error) {
+    console.error('[Meta Webhook Vercel] Fatal error:', error);
+    return res.status(500).json({ status: 'error' });
   }
 }
