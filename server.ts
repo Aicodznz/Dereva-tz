@@ -24,6 +24,7 @@ import {
 } from "./api/_lib/snippe";
 import { computeDepositFeeBreakdown } from "./src/lib/papopayFees";
 import { verifyAdminRequest } from "./api/_lib/adminAuth";
+import { fetchNextSmsBalance, getNextSmsConfigStatus, sendNextSms } from "./api/_lib/nextsms";
 import { processPapoPayWhatsAppCheckout } from "./api/_lib/papopayWhatsAppCheckout";
 import { processWhatsAppFaceCheckoutFromWeb } from "./api/_lib/whatsappFacePay";
 import {
@@ -164,10 +165,19 @@ process.on("uncaughtException", (err) => {
 
 async function startServer() {
   const app = express();
+  const args = process.argv.slice(2);
+  const readArg = (flag: string): string | undefined => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
+  };
+  const cliPort = readArg("--port") ? parseInt(readArg("--port")!, 10) : NaN;
+  const HOST = readArg("--host") || "0.0.0.0";
   const envPort = process.env.PORT ? parseInt(process.env.PORT, 10) : NaN;
   const nginxPort = process.env.NGINX_PORT ? parseInt(process.env.NGINX_PORT, 10) : NaN;
   const PORT =
-    Number.isFinite(envPort) && envPort > 0 && (!Number.isFinite(nginxPort) || envPort !== nginxPort)
+    Number.isFinite(cliPort) && cliPort > 0
+      ? cliPort
+      : Number.isFinite(envPort) && envPort > 0 && (!Number.isFinite(nginxPort) || envPort !== nginxPort)
       ? envPort
       : parseInt(process.env.DEFAULT_APP_PORT || "3000", 10);
 
@@ -4878,6 +4888,87 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     }
   });
 
+  // NextSMS Tanzania Bulk & Transactional SMS Admin Routes
+  app.get("/api/sms/nextsms/status", async (req, res) => {
+    try {
+      const auth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if (!auth.ok) {
+        return res.status(auth.status).json({ ok: false, error: auth.error });
+      }
+      const status = getNextSmsConfigStatus();
+      let recentLogs: any[] = [];
+      if (dbAdmin) {
+        try {
+          const snap = await dbAdmin
+            .collection("sms_logs")
+            .orderBy("createdAtMs", "desc")
+            .limit(15)
+            .get();
+          recentLogs = snap.docs.map((d: any) => ({ id: d.id, ...(d.data() || {}) }));
+        } catch {
+          recentLogs = [];
+        }
+      }
+      return res.json({ ok: true, ...status, recentLogs });
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindikana kusoma hali ya NextSMS." });
+    }
+  });
+
+  app.get("/api/sms/nextsms/balance", async (req, res) => {
+    try {
+      const auth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if (!auth.ok) {
+        return res.status(auth.status).json({ ok: false, error: auth.error });
+      }
+      const bal = await fetchNextSmsBalance();
+      return res.status(bal.ok ? 200 : 502).json(bal);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Imeshindikana kusoma salio la NextSMS." });
+    }
+  });
+
+  app.post("/api/sms/nextsms/send", async (req, res) => {
+    try {
+      const auth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if (!auth.ok) {
+        return res.status(auth.status).json({ ok: false, error: auth.error });
+      }
+      const body = req.body || {};
+      const result = await sendNextSms({
+        to: body.to,
+        text: body.text,
+        from: typeof body.from === "string" ? body.from : undefined,
+        reference: typeof body.reference === "string" ? body.reference : undefined,
+      });
+
+      if (dbAdmin && result.recipientCount > 0) {
+        await dbAdmin
+          .collection("sms_logs")
+          .add({
+            provider: "nextsms",
+            senderId: result.senderId,
+            recipientCount: result.recipientCount,
+            recipientsMasked: result.recipients.slice(0, 10),
+            segments: result.segments,
+            preview: String(body.text || "").trim().slice(0, 80),
+            status: result.ok ? result.providerStatus || "SENT" : "FAILED",
+            messageId: result.messageId || null,
+            error: result.ok ? null : result.error || null,
+            sentByEmail: auth.admin.email,
+            sentByUid: auth.admin.uid,
+            createdAtMs: Date.now(),
+            createdAt: new Date().toISOString(),
+          })
+          .catch(() => {});
+      }
+
+      return res.status(result.status).json(result);
+    } catch {
+      return res.status(500).json({ ok: false, error: "Hitilafu wakati wa kutuma SMS kupitia NextSMS." });
+    }
+  });
+
   // Mobile Money / Unified Gateway Webhook Callback Endpoint
   app.post("/api/payments/webhook", async (req: any, res) => {
     const payload = req.body || {};
@@ -6328,15 +6419,20 @@ The JSON output must contain the following keys:
   });
 
   // Non-blocking Vite middleware initialization so Express binds TCP port immediately without health-check timeouts
+  let activeViteServer: { close: () => Promise<void> } | null = null;
   if (process.env.NODE_ENV !== "production") {
     const viteReadyPromise = import("vite").then(({ createServer: createViteServer }) =>
       createViteServer({
         server: {
           middlewareMode: true,
           hmr: false,
+          ws: false,
           watch: { ignored: ["**/*"] },
         },
         appType: "spa",
+      }).then((server) => {
+        activeViteServer = server;
+        return server;
       })
     );
     viteReadyPromise.catch((err) => {
@@ -6355,12 +6451,12 @@ The JSON output must contain the following keys:
     });
   }
 
-  const httpServer = app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = app.listen(PORT, HOST, () => {
     console.log(`Server running at http://localhost:${PORT}`);
     console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
 
     // Defer background Firestore watchers slightly so initial HTTP/pre-warm requests return immediately
-    setTimeout(() => {
+    const bootTimer = setTimeout(() => {
     // Real-time Firestore backup watcher for WhatsApp/Meta rides (fires even if client HTTP fails)
     subscribeCollectionChanges(
       'rides',
@@ -6549,7 +6645,7 @@ The JSON output must contain the following keys:
     getMetaTemplateSettings(dbAdmin).catch(() => {});
 
     // Scheduled rides & Admin Ops Briefing + real-time triggers processor (every 60s)
-    setInterval(() => {
+    const minuteTimer = setInterval(() => {
       processDueScheduledBookings(dbAdmin, sendMetaOutboundMessage).catch((err) => {
         console.warn('[Scheduled Rides Processor] Warning:', err?.message || err);
       });
@@ -6560,15 +6656,37 @@ The JSON output must contain the following keys:
         console.warn('[Ops Realtime Trigger] Warning:', err?.message || err);
       });
     }, 60_000);
+    minuteTimer.unref?.();
 
     // Abandoned cart & unfinished booking recovery scheduler (every 5 minutes)
-    setInterval(() => {
+    const recoveryTimer = setInterval(() => {
       processAbandonedSessionsRecovery(dbAdmin, sendMetaOutboundMessage).catch((err) => {
         console.warn('[Abandoned Recovery Processor] Warning:', err?.message || err);
       });
     }, 5 * 60_000);
+    recoveryTimer.unref?.();
     }, 2500);
+    bootTimer.unref?.();
   });
+
+  httpServer.on("error", (err: any) => {
+    console.error("[Server] HTTP server error:", err?.message || err);
+    if (err?.code === "EADDRINUSE") {
+      process.exit(1);
+    }
+  });
+
+  const gracefulShutdown = (signal: string) => {
+    console.log(`[Server] Received ${signal}, shutting down cleanly...`);
+    const forceTimer = setTimeout(() => process.exit(0), 3000);
+    forceTimer.unref?.();
+    Promise.allSettled([
+      new Promise<void>((resolve) => httpServer.close(() => resolve())),
+      activeViteServer ? activeViteServer.close() : Promise.resolve(),
+    ]).finally(() => process.exit(0));
+  };
+  process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.once("SIGINT", () => gracefulShutdown("SIGINT"));
 
   // Prevent Node's default 5s keepAliveTimeout from causing "connection reset by peer" behind Go/Nginx proxies
   httpServer.keepAliveTimeout = 65_000;

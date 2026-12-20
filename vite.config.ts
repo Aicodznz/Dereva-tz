@@ -89,6 +89,7 @@ export default defineConfig(({mode}) => {
     server: {
       // HMR is disabled in AI Studio to prevent WebSocket port collisions and watcher stalls during edits.
       hmr: process.env.ENABLE_HMR === 'true',
+      ws: process.env.ENABLE_HMR === 'true',
       watch:
         process.env.ENABLE_HMR === 'true'
           ? {

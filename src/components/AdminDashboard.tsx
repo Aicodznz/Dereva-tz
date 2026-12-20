@@ -36,6 +36,7 @@ import { TwilioResponderTab } from './TwilioResponderTab';
 import { MetaMcpHub } from './admin/MetaMcpHub';
 import { MongikeGatewayCard } from './admin/MongikeGatewayCard';
 import { AdminOpsBriefingCard } from './admin/AdminOpsBriefingCard';
+import { NextSmsCard } from './admin/NextSmsCard';
 import { LiveUsersMonitor } from './admin/LiveUsersMonitor';
 import { DriverProfileDetails } from './admin/DriverProfileDetails';
 import AdminPapoShareStendi from './admin/AdminPapoShareStendi';
@@ -1721,6 +1722,7 @@ export default function AdminDashboard() {
 
               <MongikeGatewayCard />
               <AdminOpsBriefingCard />
+              <NextSmsCard />
             </div>
           </motion.div>
         )}
