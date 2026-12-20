@@ -358,16 +358,26 @@ export async function claimMetaWebhookMessage(
     const safeId = `dedup_${key.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110)}`;
     try {
       const docRef = dbAdmin.collection('meta_sessions').doc(safeId);
-      const existing = await docRef.get();
-      if (existing?.exists) {
-        return false;
-      }
-      await docRef.set({
+      const payload = {
         type: 'webhook_dedup',
         messageId: key,
         processedAt: now,
-      });
-    } catch (err) {
+      };
+      if (typeof docRef.create === 'function') {
+        await docRef.create(payload);
+      } else {
+        const existing = await docRef.get();
+        if (existing?.exists) {
+          return false;
+        }
+        await docRef.set(payload);
+      }
+    } catch (err: any) {
+      const code = err?.code;
+      const msg = String(err?.message || '');
+      if (code === 6 || code === 'already-exists' || /already exists/i.test(msg)) {
+        return false;
+      }
       console.warn('[Meta Dedup] Firestore dedup check warning (continuing via memory lock):', err);
     }
   }
@@ -541,3 +551,154 @@ export async function listRecentMetaMessageStatuses(
     .sort((a, b) => b.timestampMs - a.timestampMs)
     .slice(0, safeLimit);
 }
+
+const senderRateBuckets = new Map<string, number[]>();
+const MAX_RATE_BUCKETS = 5000;
+
+/**
+ * Sliding-window per-sender burst limiter to protect the webhook and Gemini/Meta
+ * quotas from rapid spam floods.
+ */
+export function checkMetaSenderRateLimit(
+  senderKey: string,
+  opts?: { maxEvents?: number; windowMs?: number }
+): boolean {
+  const key = String(senderKey || '').trim() || 'unknown';
+  const maxEvents = Math.max(1, opts?.maxEvents ?? 20);
+  const windowMs = Math.max(1000, opts?.windowMs ?? 60_000);
+  const now = Date.now();
+
+  if (senderRateBuckets.size > MAX_RATE_BUCKETS) {
+    for (const [k, list] of senderRateBuckets.entries()) {
+      const active = list.filter((ts) => now - ts < windowMs);
+      if (active.length === 0) {
+        senderRateBuckets.delete(k);
+      } else {
+        senderRateBuckets.set(k, active);
+      }
+    }
+  }
+
+  const prev = (senderRateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (prev.length >= maxEvents) {
+    senderRateBuckets.set(key, prev);
+    return false;
+  }
+  prev.push(now);
+  senderRateBuckets.set(key, prev);
+  return true;
+}
+
+const ALLOWED_META_MEDIA_HOST_SUFFIXES = [
+  'fbsbx.com',
+  'fbcdn.net',
+  'facebook.com',
+  'whatsapp.net',
+  'instagram.com',
+  'cdninstagram.com',
+];
+
+/**
+ * Ensures media download URLs returned by Meta Graph API use HTTPS and belong
+ * to an official Meta media host before sending our Bearer access token.
+ */
+export function isSafeMetaMediaUrl(rawUrl: string): boolean {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host || host === 'localhost' || /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':')) {
+      return false;
+    }
+    return ALLOWED_META_MEDIA_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads a fetch Response body up to a strict byte limit so oversized inbound
+ * media cannot exhaust server memory.
+ */
+export async function readResponseBytesWithLimit(
+  resp: Response,
+  maxBytes = 12 * 1024 * 1024
+): Promise<Buffer | null> {
+  const contentLengthHeader = resp.headers?.get?.('content-length');
+  if (contentLengthHeader) {
+    const declaredBytes = Number(contentLengthHeader);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      return null;
+    }
+  }
+
+  if (resp.body && typeof (resp.body as any).getReader === 'function') {
+    const reader = (resp.body as ReadableStream<Uint8Array>).getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+    } catch (err) {
+      console.warn('[Meta Media] Stream read error:', err);
+      return null;
+    }
+  }
+
+  const arrBuf = await resp.arrayBuffer();
+  if (arrBuf.byteLength > maxBytes) return null;
+  return Buffer.from(arrBuf);
+}
+
+/**
+ * Evaluates Meta X-Hub-Signature-256 policy:
+ * - Whenever META_APP_SECRET is set, verification is strictly required (401 on failure).
+ * - In production without META_APP_SECRET, requests fail closed (503) unless
+ *   META_ALLOW_UNSIGNED_WEBHOOK=true is explicitly set.
+ */
+export function evaluateMetaWebhookSignaturePolicy(params: {
+  appSecret: string;
+  signatureHeader: string;
+  rawBody: string | Buffer | undefined;
+  verifyFn: (raw: string | Buffer | undefined, sig: string, secret: string) => boolean;
+  isProduction?: boolean;
+  allowUnsigned?: boolean;
+}): { allowed: true } | { allowed: false; status: 401 | 503; error: string } {
+  const secret = String(params.appSecret || '').trim();
+  const isProd = params.isProduction ?? process.env.NODE_ENV === 'production';
+  const allowUnsigned =
+    params.allowUnsigned ?? String(process.env.META_ALLOW_UNSIGNED_WEBHOOK || '').trim() === 'true';
+
+  if (secret) {
+    if (!params.verifyFn(params.rawBody, params.signatureHeader, secret)) {
+      return { allowed: false, status: 401, error: 'Invalid X-Hub-Signature-256' };
+    }
+    return { allowed: true };
+  }
+
+  if (isProd && !allowUnsigned) {
+    return {
+      allowed: false,
+      status: 503,
+      error: 'Webhook signature verification is not configured',
+    };
+  }
+
+  return { allowed: true };
+}
+

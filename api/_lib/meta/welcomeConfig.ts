@@ -318,7 +318,9 @@ export async function getMetaConversationalAutomationStatus(
       if (resp.ok) {
         remoteConfig = await resp.json().catch(() => undefined);
       }
-    } catch {}
+    } catch (err: any) {
+      console.warn('[Meta Welcome Status] Could not fetch remote conversational automation:', err?.message || err);
+    }
   }
 
   return {

@@ -7,6 +7,8 @@ import {
   sendWhatsAppReadAndTyping,
 } from '../_lib/metaBot';
 import {
+  checkMetaSenderRateLimit,
+  evaluateMetaWebhookSignaturePolicy,
   extractMetaWebhookMessages,
   extractMetaWebhookStatuses,
   claimMetaWebhookMessage,
@@ -85,21 +87,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const appSecret = String(process.env.META_APP_SECRET || '').trim();
       const body = req.body || {};
 
-      if (appSecret) {
-        const sig = String(req.headers['x-hub-signature-256'] || '');
-        const rawBody =
-          (req as any).rawBody ||
-          (Buffer.isBuffer(body)
-            ? body
-            : typeof body === 'string'
-            ? body
-            : JSON.stringify(body));
-        if (!verifyMetaXHubSignature(rawBody, sig, appSecret)) {
-          console.warn('[Meta Webhook Vercel] Rejected POST with invalid X-Hub-Signature-256.');
-          return res.status(401).json({ error: 'Invalid X-Hub-Signature-256' });
-        }
-      } else if (process.env.NODE_ENV === 'production') {
-        console.warn('[Meta Webhook Vercel] META_APP_SECRET is not configured; set it in server environment variables to verify Meta signatures.');
+      const sig = String(req.headers['x-hub-signature-256'] || '');
+      const rawBody =
+        (req as any).rawBody ||
+        (Buffer.isBuffer(body)
+          ? body
+          : typeof body === 'string'
+          ? body
+          : JSON.stringify(body));
+      const sigDecision = evaluateMetaWebhookSignaturePolicy({
+        appSecret,
+        signatureHeader: sig,
+        rawBody,
+        verifyFn: verifyMetaXHubSignature,
+      });
+      if (!sigDecision.allowed) {
+        console.warn(`[Meta Webhook Vercel] Rejected POST (${sigDecision.status}): ${sigDecision.error}`);
+        return res.status(sigDecision.status).json({ error: sigDecision.error });
       }
 
       const incomingMessages = extractMetaWebhookMessages(body);
@@ -115,6 +119,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           await new Promise<void>((resolve) => {
             enqueueMetaSenderTask(`${msg.channel}:${msg.senderId}`, async () => {
               try {
+                if (!checkMetaSenderRateLimit(`${msg.channel}:${msg.senderId}`)) {
+                  const masked = msg.senderId ? `***${msg.senderId.slice(-4)}` : 'unknown';
+                  console.warn(`[Meta Webhook Vercel] Rate limit exceeded for ${msg.channel}:${masked}`);
+                  return;
+                }
                 const claimed = await claimMetaWebhookMessage(msg.messageId, dbAdmin);
                 if (!claimed) {
                   console.log(`[Meta Webhook Vercel] Duplicate message ignored (${msg.channel}:${msg.senderId}, id=${msg.messageId})`);

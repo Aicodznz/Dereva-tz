@@ -7,6 +7,34 @@ import { cleanUndefined } from './getFirestoreDb.js';
 import { PAPO_BRAND_CARD_IMAGE, resolvePublicImageUrl } from './meta/mediaFallback.js';
 import { fetchMetaGraphWithRetry } from './meta/graphClient.js';
 import {
+  buildOrdersTrackingUrl,
+  buildPhoneVariants,
+  formatSwahiliTrackStatus,
+  formatTrackedOrdersWhatsAppMessage,
+  lookupCustomerAllTrackables,
+  normalizeEpochMs,
+  type TrackedCustomerOrder,
+} from './meta/orderTracking.js';
+import {
+  buildMediaCarouselInteractive,
+  buildPaginatedListInteractive,
+  clampMetaBodyText,
+  clampMetaIdStr,
+  clampMetaPlainStr,
+  getWhatsAppFlowAndCatalogConfig,
+  PAPO_PROMO_OFFERS,
+  parseNumberedOptionsFromText,
+  sanitizeWhatsAppInteractivePayload,
+  stripBotNavHintLines,
+} from './meta/interactiveHelpers.js';
+export {
+  buildOrdersTrackingUrl,
+  buildPhoneVariants,
+  lookupCustomerAllTrackables,
+  PAPO_PROMO_OFFERS,
+  type TrackedCustomerOrder,
+};
+import {
   deleteMetaCustomerCompletelyImpl,
   isMetaCustomerBlockedImpl,
   listMetaCustomersForAdminImpl,
@@ -28,7 +56,9 @@ import {
   enqueueMetaSenderTask,
   extractMetaWebhookMessages,
   extractMetaWebhookStatuses,
+  isSafeMetaMediaUrl,
   listRecentMetaMessageStatuses,
+  readResponseBytesWithLimit,
   recordMetaMessageStatuses,
   verifyMetaVerifyToken,
   type ExtractedMetaWebhookMessage,
@@ -716,7 +746,7 @@ function readLocalMetaCustomersMap(): Record<string, MetaCustomerProfile> {
       const parsed = JSON.parse(fs.readFileSync(localPath, 'utf8'));
       if (parsed && typeof parsed === 'object') return parsed;
     }
-  } catch {}
+  } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
   return {};
 }
 
@@ -1178,358 +1208,6 @@ function appendMediaItems(
   }
 }
 
-export function buildPhoneVariants(rawPhone?: string): { digits: string; phoneVariants: string[]; customerIdVariants: string[] } {
-  const digits = String(rawPhone || '').replace(/\D/g, '');
-  if (!digits || digits.length < 7) {
-    return { digits: '', phoneVariants: [], customerIdVariants: [] };
-  }
-  const last9 = digits.length >= 9 ? digits.slice(-9) : digits;
-  const phoneVariants = Array.from(
-    new Set([
-      digits,
-      `+${digits}`,
-      `0${last9}`,
-      `255${last9}`,
-      `+255${last9}`,
-    ])
-  ).slice(0, 10);
-
-  const customerIdVariants = Array.from(
-    new Set([
-      `whatsapp-client-255${last9}`,
-      `whatsapp-client-0${last9}`,
-      `whatsapp-client-${digits}`,
-      `app-guest-0${last9}`,
-      `app-guest-255${last9}`,
-      `app-guest-${digits}`,
-    ])
-  ).slice(0, 10);
-
-  return { digits, phoneVariants, customerIdVariants };
-}
-
-export function buildOrdersTrackingUrl(rawPhone?: string, bookingCode?: string): string {
-  const base = (process.env.APP_PUBLIC_URL || 'https://dereva-tz.onrender.com').replace(/\/+$/, '');
-  const digits = String(rawPhone || '').replace(/\D/g, '');
-  const qs = new URLSearchParams();
-  if (digits.length >= 7) {
-    qs.set('phone', digits);
-  }
-  if (bookingCode) {
-    qs.set('code', bookingCode.replace(/^#/, ''));
-  }
-  const qStr = qs.toString();
-  return `${base}/my-orders${qStr ? `?${qStr}` : ''}`;
-}
-
-function normalizeEpochMs(val: any): number {
-  if (!val) return 0;
-  if (typeof val === 'number') return val;
-  if (val instanceof Date) return val.getTime();
-  if (typeof val === 'object') {
-    if (typeof val.toMillis === 'function') {
-      try { return val.toMillis(); } catch {}
-    }
-    if (typeof val.seconds === 'number') {
-      return val.seconds * 1000;
-    }
-  }
-  const parsed = new Date(val).getTime();
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-function formatSwahiliTrackStatus(status: string, kind: string): string {
-  const s = (status || 'pending').toLowerCase();
-  if (kind === 'table' || s === 'reserved') {
-    if (s === 'reserved') return '🪑 Imeshikiliwa (Reserved)';
-    if (s === 'seated' || s === 'occupied') return '🍽️ Umeketi Mezani';
-    if (s === 'completed') return '✅ Imekamilika';
-    if (s === 'cancelled') return '❌ Imeghairiwa';
-  }
-  if (kind === 'ride') {
-    if (s === 'pending' || s === 'searching') return '⏳ Inatafuta Dereva';
-    if (s === 'accepted' || s === 'driver_assigned') return '🚖 Dereva Amekubali';
-    if (s === 'arrived') return '📍 Dereva Amefika';
-    if (s === 'in_progress' || s === 'started') return '🛣️ Safarini';
-    if (s === 'completed') return '✅ Safari Imekamilika';
-    if (s === 'cancelled') return '❌ Imeghairiwa';
-  }
-  switch (s) {
-    case 'pending': return '⏳ Imepokelewa (Inasubiri)';
-    case 'accepted': return '👍 Imethibitishwa';
-    case 'preparing': return '👨‍🍳 Inaandaliwa Jikoni';
-    case 'prepared':
-    case 'ready': return '🍲 Tayari';
-    case 'out_for_delivery':
-    case 'picked_up':
-    case 'in_transit': return '🛵 Njiani Inakuja';
-    case 'delivered':
-    case 'completed': return '✅ Imekamilika / Imefika';
-    case 'cancelled': return '❌ Imeghairiwa';
-    default: return status || 'Pending';
-  }
-}
-
-export interface TrackedCustomerOrder {
-  id: string;
-  collection: 'orders' | 'tables' | 'rides' | 'parcels';
-  code: string;
-  kind: 'food' | 'table' | 'ride' | 'parcel' | 'shop';
-  title: string;
-  subtitle: string;
-  status: string;
-  statusLabel: string;
-  totalAmount: number;
-  channel?: string;
-  vendorId?: string;
-  createdAtMs: number;
-  raw: any;
-}
-
-export async function lookupCustomerAllTrackables(
-  dbAdmin: any,
-  params: { phone?: string; uid?: string; code?: string; senderId?: string }
-): Promise<TrackedCustomerOrder[]> {
-  if (!dbAdmin) return [];
-  const { digits, phoneVariants, customerIdVariants } = buildPhoneVariants(params.phone);
-  const cleanCode = params.code ? params.code.trim().replace(/^#/, '').toUpperCase() : '';
-  const sender = (params.senderId || '').trim();
-
-  const allCustomerIds = Array.from(
-    new Set([
-      ...(params.uid ? [params.uid] : []),
-      ...customerIdVariants,
-      ...(sender ? [`whatsapp-client-${sender}`, `messenger-client-${sender}`, `instagram-client-${sender}`, `meta-client-${sender}`] : [])
-    ])
-  ).slice(0, 10);
-
-  const ordersMap = new Map<string, any>();
-  const tablesMap = new Map<string, any>();
-  const ridesMap = new Map<string, any>();
-  const parcelsMap = new Map<string, any>();
-
-  const runSafeQuery = async (colName: string, field: string, op: '==' | 'in', val: any, target: Map<string, any>) => {
-    try {
-      if (op === 'in' && (!Array.isArray(val) || val.length === 0)) return;
-      if (op === '==' && !val) return;
-      const snap = await dbAdmin.collection(colName).where(field, op, val).limit(25).get();
-      snap.forEach((d: any) => target.set(d.id, { id: d.id, ...d.data() }));
-    } catch (err) {
-      console.warn(`[Order Tracker] Query warning ${colName}.${field}:`, err);
-    }
-  };
-
-  const tasks: Promise<void>[] = [];
-
-  if (phoneVariants.length > 0) {
-    tasks.push(runSafeQuery('orders', 'customerPhone', 'in', phoneVariants, ordersMap));
-    tasks.push(runSafeQuery('tables', 'customerPhone', 'in', phoneVariants, tablesMap));
-    tasks.push(runSafeQuery('rides', 'customerInfo.phone', 'in', phoneVariants, ridesMap));
-    tasks.push(runSafeQuery('parcels', 'senderPhone', 'in', phoneVariants, parcelsMap));
-  }
-
-  if (allCustomerIds.length > 0) {
-    tasks.push(runSafeQuery('orders', 'customerId', 'in', allCustomerIds, ordersMap));
-    tasks.push(runSafeQuery('rides', 'customerId', 'in', allCustomerIds, ridesMap));
-  }
-
-  if (params.uid) {
-    tasks.push(runSafeQuery('rides', 'passengerId', '==', params.uid, ridesMap));
-    tasks.push(runSafeQuery('parcels', 'senderId', '==', params.uid, parcelsMap));
-  }
-
-  if (sender) {
-    tasks.push(runSafeQuery('rides', 'metaSenderId', '==', sender, ridesMap));
-  }
-
-  if (cleanCode) {
-    tasks.push(runSafeQuery('orders', 'bookingCode', '==', cleanCode, ordersMap));
-    tasks.push(runSafeQuery('tables', 'bookingCode', '==', cleanCode, tablesMap));
-    tasks.push(runSafeQuery('rides', 'bookingId', '==', cleanCode, ridesMap));
-    tasks.push(runSafeQuery('parcels', 'trackingNumber', '==', cleanCode, parcelsMap));
-    // Direct document ID lookup for tables/rides/orders
-    tasks.push(
-      (async () => {
-        for (const col of ['tables', 'orders', 'rides', 'parcels']) {
-          try {
-            const docSnap = await dbAdmin.collection(col).doc(cleanCode).get();
-            if (docSnap.exists) {
-              const target = col === 'tables' ? tablesMap : col === 'rides' ? ridesMap : col === 'parcels' ? parcelsMap : ordersMap;
-              target.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
-            }
-          } catch {}
-        }
-      })()
-    );
-  }
-
-  await Promise.all(tasks);
-
-  const results: TrackedCustomerOrder[] = [];
-  const seenTableCodes = new Set<string>();
-
-  for (const [id, ord] of ordersMap.entries()) {
-    const code = String(ord.bookingCode || id.slice(-6)).toUpperCase();
-    if (ord.isTableBooking && ord.bookingCode) {
-      seenTableCodes.add(ord.bookingCode.toUpperCase());
-    }
-    const isTable = Boolean(ord.isTableBooking || ord.subType === 'table_booking');
-    const isFood = ord.type === 'restaurant' || ord.type === 'food' || String(code).startsWith('FD-');
-    const kind: TrackedCustomerOrder['kind'] = isTable ? 'table' : isFood ? 'food' : ord.type === 'parcel' ? 'parcel' : 'shop';
-
-    const itemsArr = Array.isArray(ord.items) ? ord.items : [];
-    const itemsDesc = itemsArr.map((it: any) => `${it.name}${it.quantity > 1 ? ` x${it.quantity}` : ''}`).filter(Boolean).slice(0, 3).join(', ');
-    const tableInfo = isTable && ord.tableNumber ? `Meza #${ord.tableNumber} • ${ord.reservationTime || ''}` : '';
-
-    // Enrich with linked table doc status if present
-    const linkedTable = ord.bookingCode ? tablesMap.get(ord.bookingCode) : null;
-    const effectiveStatus = linkedTable?.status && ord.status === 'pending' ? linkedTable.status : (ord.status || 'pending');
-
-    results.push({
-      id,
-      collection: 'orders',
-      code,
-      kind,
-      title: ord.vendorName || (isTable ? 'Booking ya Meza' : isFood ? 'Oda ya Chakula' : 'Oda ya Papo Hapo'),
-      subtitle: tableInfo || itemsDesc || ord.deliveryAddress || ord.notes || 'Oda',
-      status: effectiveStatus,
-      statusLabel: formatSwahiliTrackStatus(effectiveStatus, kind),
-      totalAmount: Number(ord.totalAmount || 0),
-      channel: ord.orderSource || ord.channel,
-      vendorId: ord.vendorId,
-      createdAtMs: normalizeEpochMs(ord.createdAt),
-      raw: { ...ord, id, bookingCode: code, createdAtMs: normalizeEpochMs(ord.createdAt) }
-    });
-  }
-
-  for (const [id, tbl] of tablesMap.entries()) {
-    const code = String(tbl.bookingCode || id).toUpperCase();
-    if (seenTableCodes.has(code)) continue;
-    results.push({
-      id,
-      collection: 'tables',
-      code,
-      kind: 'table',
-      title: tbl.vendorName || 'Booking ya Meza',
-      subtitle: `Meza #${tbl.tableNumber || '-'} • Viti ${tbl.seatsCount || 2} • ${tbl.scheduledTime || ''}`,
-      status: tbl.status || 'reserved',
-      statusLabel: formatSwahiliTrackStatus(tbl.status || 'reserved', 'table'),
-      totalAmount: Number(tbl.totalAmount || 0),
-      channel: tbl.channel,
-      vendorId: tbl.vendorId,
-      createdAtMs: normalizeEpochMs(tbl.createdAt),
-      raw: { ...tbl, id, bookingCode: code, createdAtMs: normalizeEpochMs(tbl.createdAt) }
-    });
-  }
-
-  for (const [id, ride] of ridesMap.entries()) {
-    const code = String(ride.bookingId || `TR-${id.slice(-4)}`).toUpperCase();
-    const fromAddr = ride.pickup?.address || ride.pickupAddress || 'Kuchukuliwa';
-    const toAddr = ride.destination?.address || ride.dropoffAddress || 'Kwenda';
-    results.push({
-      id,
-      collection: 'rides',
-      code,
-      kind: 'ride',
-      title: `Safari ya ${(ride.vehicleType || 'Taxi').toUpperCase()}`,
-      subtitle: `${fromAddr} ➔ ${toAddr}`,
-      status: ride.status || 'pending',
-      statusLabel: formatSwahiliTrackStatus(ride.status || 'pending', 'ride'),
-      totalAmount: Number(ride.fare || ride.estimatedFare || 0),
-      channel: ride.channel || ride.metaChannel,
-      createdAtMs: normalizeEpochMs(ride.createdAt),
-      raw: { ...ride, id, bookingId: code, createdAtMs: normalizeEpochMs(ride.createdAt) }
-    });
-  }
-
-  for (const [id, parcel] of parcelsMap.entries()) {
-    const code = String(parcel.trackingNumber || `PR-${id.slice(-4)}`).toUpperCase();
-    results.push({
-      id,
-      collection: 'parcels',
-      code,
-      kind: 'parcel',
-      title: `Mzigo / Parcel (${parcel.category || 'Express'})`,
-      subtitle: `${parcel.pickupAddress || ''} ➔ ${parcel.dropoffAddress || ''}`,
-      status: parcel.status || 'pending',
-      statusLabel: formatSwahiliTrackStatus(parcel.status || 'pending', 'parcel'),
-      totalAmount: Number(parcel.fare || parcel.price || 0),
-      channel: parcel.channel || 'app',
-      createdAtMs: normalizeEpochMs(parcel.createdAt),
-      raw: { ...parcel, id, trackingNumber: code, createdAtMs: normalizeEpochMs(parcel.createdAt) }
-    });
-  }
-
-  results.sort((a, b) => b.createdAtMs - a.createdAtMs);
-  if (cleanCode) {
-    const matched = results.filter(
-      (r) =>
-        r.code.toUpperCase() === cleanCode ||
-        r.id.toUpperCase() === cleanCode ||
-        r.id.slice(-6).toUpperCase() === cleanCode
-    );
-    return matched;
-  }
-  return digits || params.uid ? results : [];
-}
-
-function formatTrackedOrdersWhatsAppMessage(
-  items: TrackedCustomerOrder[],
-  phone?: string,
-  filterCode?: string,
-  lang: 'sw' | 'en' = 'sw'
-): string {
-  const trackLink = buildOrdersTrackingUrl(phone, filterCode);
-  const isEn = lang === 'en';
-  if (!items || items.length === 0) {
-    if (isEn) {
-      return `[[EN_NATIVE]]📦 *YOUR ORDERS & BOOKINGS*\n\n` +
-             `No orders or bookings found ${filterCode ? `for code *#${filterCode}* ` : ''}on this number yet.\n\n` +
-             `🔗 *Track online:* ${trackLink}\n` +
-             `_(Reply *Hi* or *Menu* to place a new order)_`;
-    }
-    return `📦 *UFUATILIAJI WA ODA ZAKO*\n\n` +
-           `Hatujapata oda au booking yoyote ${filterCode ? `ya namba *#${filterCode}* ` : ''}kwa namba hii bado.\n\n` +
-           `🔗 *Fungua ukurasa wa kufuatilia:* ${trackLink}\n` +
-           `_(Andika *Hi* au *Menu* kuanza oda mpya)_`;
-  }
-
-  const topItems = items.slice(0, 8);
-  let msg = filterCode
-    ? `${isEn ? '[[EN_NATIVE]]' : ''}🔍 *${isEn ? 'ORDER STATUS' : 'HALI YA ODA'} #${filterCode.replace(/^#/, '').toUpperCase()}*\n\n`
-    : `${isEn ? '[[EN_NATIVE]]' : ''}📋 *${isEn ? `ALL YOUR ORDERS & BOOKINGS (${items.length})` : `ODA & BOOKING ZAKO ZOTE (${items.length})`}*\n\n`;
-
-  topItems.forEach((item, idx) => {
-    const codeUpper = String(item.code || '').toUpperCase();
-    const icon =
-      item.kind === 'table' ? '🪑' :
-      item.kind === 'food' ? '🍔' :
-      item.kind === 'ride' ? '🚖' :
-      item.kind === 'parcel' ? '📦' :
-      codeUpper.startsWith('PFX-') ? '🛠️' :
-      codeUpper.startsWith('TK-') ? '🎟️' :
-      codeUpper.startsWith('PP-') ? '💳' : '🛍️';
-    const priceText = item.totalAmount > 0 ? ` — *TZS ${item.totalAmount.toLocaleString()}*` : '';
-    const dateStr = item.createdAtMs
-      ? new Date(item.createdAtMs).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
-      : '';
-    msg += `*${idx + 1}. ${icon} #${item.code}* — *${item.title}*\n` +
-           `   📌 ${isEn ? 'Status' : 'Hali'}: *${item.statusLabel}*${priceText}\n` +
-           `   📝 ${item.subtitle}${dateStr ? `\n   🕒 ${dateStr}` : ''}\n\n`;
-  });
-
-  if (items.length > 8) {
-    msg += isEn
-      ? `_...and ${items.length - 8} more orders._\n\n`
-      : `_...na oda nyingine ${items.length - 8} zaidi._\n\n`;
-  }
-
-  msg += isEn
-    ? `🔗 *Live Order Tracker:*\n${trackLink}\n\n_(Reply with an order code like *FD-3441* or *Menu*)_`
-    : `🔗 *Fuatilia Live kwenye Simu/Mtandao (Oda Zote):*\n${trackLink}\n\n_(Unaweza pia kuandika namba ya oda mfano *FD-3441* au *Hi* kurudi kwenye Menu)_`;
-  return msg;
-}
-
 interface MetaRestaurantOption {
   id: string;
   name: string;
@@ -1682,7 +1360,7 @@ async function fetchRestaurantsForMeta(
                 openTablesCount += 1;
               }
             });
-          } catch {}
+          } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
 
           const vLat = typeof data.location?.lat === 'number' ? data.location.lat : undefined;
           const vLng = typeof data.location?.lng === 'number' ? data.location.lng : undefined;
@@ -3367,558 +3045,6 @@ ${clean}`;
     }
   }
   return clean;
-}
-
-function clampMetaPlainStr(raw: string, maxLen: number, ellipsis = true): string {
-  const cleaned = String(raw || '')
-    .replace(/[*_~`]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return '';
-  if (cleaned.length <= maxLen) return cleaned;
-  const targetLen = ellipsis && maxLen > 3 ? maxLen - 1 : maxLen;
-  let sliced = cleaned.slice(0, targetLen).replace(/[\uD800-\uDBFF]$/, '').trim();
-  return ellipsis && maxLen > 3 ? `${sliced}…` : sliced;
-}
-
-function clampMetaIdStr(raw: string, maxLen = 200): string {
-  const cleaned = String(raw || '').replace(/\s+/g, ' ').trim();
-  if (!cleaned) return '';
-  return cleaned.length <= maxLen ? cleaned : cleaned.slice(0, maxLen).trim();
-}
-
-function clampMetaBodyText(raw: string, maxLen = 1024): string {
-  const cleaned = String(raw || '').trim();
-  if (!cleaned) return 'Chagua hapa chini:';
-  if (cleaned.length <= maxLen) return cleaned;
-  return `${cleaned.slice(0, maxLen - 3).replace(/[\uD800-\uDBFF]$/, '').trim()}...`;
-}
-
-function stripBotNavHintLines(raw: string): string {
-  return String(raw || '')
-    .replace(/\n*_\(\s*0\.\s*Rudi nyuma\s*•\s*00\.\s*Anza upya\s*\)_\s*$/i, '')
-    .replace(/\n*_\(\s*0\.\s*Back\s*•\s*00\.\s*Start over\s*\)_\s*$/i, '')
-    .replace(/\n*_\(Andika \*Rudi\*.*\)_\s*$/i, '')
-    .replace(/\n*_\(Reply \*Back\*.*\)_\s*$/i, '')
-    .trim();
-}
-
-function getWhatsAppFlowAndCatalogConfig(): {
-  catalogId: string;
-  paymentConfiguration?: string;
-  flowIds: {
-    default?: string;
-    hub?: string;
-    papopay?: string;
-    checkout?: string;
-    register?: string;
-    ride?: string;
-    food?: string;
-    booking?: string;
-  };
-} {
-  let catalogId = String(process.env.META_WHATSAPP_CATALOG_ID || '').trim();
-  let paymentConfiguration = String(process.env.META_WHATSAPP_PAYMENT_CONFIGURATION || '').trim() || undefined;
-  const flowIds: {
-    default?: string;
-    hub?: string;
-    papopay?: string;
-    checkout?: string;
-    register?: string;
-    ride?: string;
-    food?: string;
-    booking?: string;
-  } = {
-    default: String(process.env.META_WHATSAPP_FLOW_ID || '').trim() || undefined,
-    hub: String(process.env.META_WHATSAPP_FLOW_ID_HUB || '').trim() || undefined,
-    papopay: String(process.env.META_WHATSAPP_FLOW_ID_PAPOPAY || '').trim() || undefined,
-    checkout: String(process.env.META_WHATSAPP_FLOW_ID_CHECKOUT || '').trim() || undefined,
-    register: String(process.env.META_WHATSAPP_FLOW_ID_REGISTER || '').trim() || undefined,
-    ride: String(process.env.META_WHATSAPP_FLOW_ID_RIDE || '').trim() || undefined,
-    food: String(process.env.META_WHATSAPP_FLOW_ID_FOOD || '').trim() || undefined,
-    booking: String(process.env.META_WHATSAPP_FLOW_ID_BOOKING || '').trim() || undefined,
-  };
-  try {
-    const localPath = path.join(process.cwd(), 'meta_config.json');
-    if (fs.existsSync(localPath)) {
-      const cfg = JSON.parse(fs.readFileSync(localPath, 'utf8'));
-      if (!catalogId && cfg?.catalogId) catalogId = String(cfg.catalogId).trim();
-      if (!paymentConfiguration && cfg?.paymentConfiguration) {
-        paymentConfiguration = String(cfg.paymentConfiguration).trim() || undefined;
-      }
-      if (cfg?.flowIds && typeof cfg.flowIds === 'object') {
-        flowIds.default = flowIds.default || String(cfg.flowIds.default || '').trim() || undefined;
-        flowIds.hub = flowIds.hub || String(cfg.flowIds.hub || cfg.flowIds.default || '').trim() || undefined;
-        flowIds.papopay = flowIds.papopay || String(cfg.flowIds.papopay || '').trim() || undefined;
-        flowIds.checkout = flowIds.checkout || String(cfg.flowIds.checkout || '').trim() || undefined;
-        flowIds.register = flowIds.register || String(cfg.flowIds.register || '').trim() || undefined;
-        flowIds.ride = flowIds.ride || String(cfg.flowIds.ride || '').trim() || undefined;
-        flowIds.food = flowIds.food || String(cfg.flowIds.food || '').trim() || undefined;
-        flowIds.booking = flowIds.booking || String(cfg.flowIds.booking || '').trim() || undefined;
-      }
-    }
-  } catch {}
-  return { catalogId, paymentConfiguration, flowIds };
-}
-
-function sanitizeWhatsAppInteractivePayload(
-  payload: WhatsAppInteractivePayload | undefined
-): WhatsAppInteractivePayload | undefined {
-  if (!payload) return undefined;
-
-  if (payload.type === 'button') {
-    const seen = new Set<string>();
-    const buttons = (payload.action?.buttons || [])
-      .map((b, idx) => {
-        const id = clampMetaIdStr(b?.reply?.id || String(idx + 1), 256) || String(idx + 1);
-        const title = clampMetaPlainStr(b?.reply?.title || `Chaguo ${idx + 1}`, 20);
-        return { type: 'reply' as const, reply: { id, title } };
-      })
-      .filter((b) => {
-        if (!b.reply.title || seen.has(b.reply.id)) return false;
-        seen.add(b.reply.id);
-        return true;
-      })
-      .slice(0, 3);
-    if (buttons.length === 0) return undefined;
-    return {
-      type: 'button',
-      ...(payload.header?.text ? { header: { type: 'text', text: clampMetaPlainStr(payload.header.text, 60) } } : {}),
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      ...(payload.footer?.text ? { footer: { text: clampMetaPlainStr(payload.footer.text, 60) } } : {}),
-      action: { buttons },
-    };
-  }
-
-  if (payload.type === 'list') {
-    const seen = new Set<string>();
-    let totalRows = 0;
-    const sections: Array<{ title?: string; rows: Array<{ id: string; title: string; description?: string }> }> = [];
-    for (const sec of payload.action?.sections || []) {
-      if (totalRows >= 10) break;
-      const rows: Array<{ id: string; title: string; description?: string }> = [];
-      for (const r of sec.rows || []) {
-        if (totalRows >= 10) break;
-        const id = clampMetaIdStr(r.id || String(totalRows + 1), 200) || String(totalRows + 1);
-        if (seen.has(id)) continue;
-        const title = clampMetaPlainStr(r.title || `Chaguo ${totalRows + 1}`, 24);
-        if (!title) continue;
-        const desc = r.description ? clampMetaPlainStr(r.description, 72) : undefined;
-        seen.add(id);
-        totalRows += 1;
-        rows.push({ id, title, ...(desc ? { description: desc } : {}) });
-      }
-      if (rows.length > 0) {
-        sections.push({
-          ...(sec.title ? { title: clampMetaPlainStr(sec.title, 24) } : {}),
-          rows,
-        });
-      }
-    }
-    if (totalRows === 0 || sections.length === 0) return undefined;
-    return {
-      type: 'list',
-      ...(payload.header?.text ? { header: { type: 'text', text: clampMetaPlainStr(payload.header.text, 60) } } : {}),
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      ...(payload.footer?.text ? { footer: { text: clampMetaPlainStr(payload.footer.text, 60) } } : {}),
-      action: {
-        button: clampMetaPlainStr(payload.action?.button || 'Chagua', 20) || 'Chagua',
-        sections,
-      },
-    };
-  }
-
-  if (payload.type === 'location_request_message') {
-    return {
-      type: 'location_request_message',
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      ...(payload.footer?.text ? { footer: { text: clampMetaPlainStr(payload.footer.text, 60) } } : {}),
-      action: { name: 'send_location' },
-    };
-  }
-
-  if (payload.type === 'cta_url') {
-    const url = String(payload.action?.parameters?.url || '').trim();
-    if (!/^https:\/\//i.test(url)) return undefined;
-    return {
-      type: 'cta_url',
-      ...(payload.header?.text ? { header: { type: 'text', text: clampMetaPlainStr(payload.header.text, 60) } } : {}),
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      ...(payload.footer?.text ? { footer: { text: clampMetaPlainStr(payload.footer.text, 60) } } : {}),
-      action: {
-        name: 'cta_url',
-        parameters: {
-          display_text: clampMetaPlainStr(payload.action?.parameters?.display_text || 'Fungua', 20) || 'Fungua',
-          url,
-        },
-      },
-    };
-  }
-
-  if (payload.type === 'flow') {
-    const flowId = String(payload.action?.parameters?.flow_id || '').trim();
-    if (!flowId) return undefined;
-    const cleanFallback =
-      payload.fallbackInteractive && payload.fallbackInteractive.type !== 'flow'
-        ? sanitizeWhatsAppInteractivePayload(payload.fallbackInteractive)
-        : undefined;
-    return {
-      type: 'flow',
-      ...(payload.header?.text ? { header: { type: 'text', text: clampMetaPlainStr(payload.header.text, 60) } } : {}),
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      ...(payload.footer?.text ? { footer: { text: clampMetaPlainStr(payload.footer.text, 60) } } : {}),
-      action: {
-        name: 'flow',
-        parameters: {
-          flow_message_version: '3',
-          flow_id: flowId,
-          flow_cta: clampMetaPlainStr(payload.action?.parameters?.flow_cta || 'Fungua Fomu', 20) || 'Fungua Fomu',
-          ...(payload.action?.parameters?.flow_action ? { flow_action: payload.action.parameters.flow_action } : {}),
-          ...(payload.action?.parameters?.flow_action_payload
-            ? { flow_action_payload: payload.action.parameters.flow_action_payload }
-            : {}),
-          ...(payload.action?.parameters?.flow_token ? { flow_token: payload.action.parameters.flow_token } : {}),
-          ...(payload.action?.parameters?.mode ? { mode: payload.action.parameters.mode } : {}),
-        },
-      },
-      ...(payload.papopayFlowMeta ? { papopayFlowMeta: payload.papopayFlowMeta } : {}),
-      ...(cleanFallback ? { fallbackInteractive: cleanFallback } : {}),
-    };
-  }
-
-  if (payload.type === 'catalog_message') {
-    return {
-      type: 'catalog_message',
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      ...(payload.footer?.text ? { footer: { text: clampMetaPlainStr(payload.footer.text, 60) } } : {}),
-      action: {
-        name: 'catalog_message',
-        ...(payload.action?.parameters ? { parameters: payload.action.parameters } : {}),
-      },
-    };
-  }
-
-  if (payload.type === 'carousel') {
-    const cleanFallback =
-      payload.fallbackInteractive && payload.fallbackInteractive.type !== 'carousel'
-        ? sanitizeWhatsAppInteractivePayload(payload.fallbackInteractive)
-        : undefined;
-
-    const rawCards = Array.isArray(payload.action?.cards) ? payload.action.cards : [];
-    const seenQrIds = new Set<string>();
-
-    // Determine uniform action mode from first valid card
-    let expectedMode: 'cta_url' | 'quick_reply' | null = null;
-    let expectedBtnCount = 0;
-    const cleanedCards: WhatsAppCarouselCard[] = [];
-
-    for (const rawCard of rawCards) {
-      if (cleanedCards.length >= 10) break;
-      const imgLink = String(rawCard?.header?.image?.link || '').trim();
-      const imgId = String(rawCard?.header?.image?.id || '').trim();
-      if (!imgLink && !imgId) continue;
-
-      const cardBodyText = clampMetaBodyText(rawCard?.body?.text || '', 160);
-      if (!cardBodyText) continue;
-
-      const rawAction = rawCard?.action as any;
-      if (rawAction && rawAction.name === 'cta_url') {
-        const url = String(rawAction?.parameters?.url || '').trim();
-        if (!/^https:\/\//i.test(url)) continue;
-        if (expectedMode && expectedMode !== 'cta_url') continue;
-        expectedMode = 'cta_url';
-        cleanedCards.push({
-          card_index: cleanedCards.length,
-          header: {
-            type: 'image',
-            image: imgId ? { id: imgId } : { link: imgLink },
-          },
-          body: { text: cardBodyText },
-          action: {
-            name: 'cta_url',
-            parameters: {
-              display_text: clampMetaPlainStr(rawAction?.parameters?.display_text || 'Fungua', 20) || 'Fungua',
-              url,
-            },
-          },
-        });
-      } else if (rawAction && Array.isArray(rawAction.buttons) && rawAction.buttons.length > 0) {
-        if (expectedMode && expectedMode !== 'quick_reply') continue;
-        const buttons = rawAction.buttons.slice(0, 2).map((btn: any, bIdx: number) => {
-          const qr = btn?.quick_reply || btn?.reply || {};
-          let qrId = clampMetaIdStr(qr.id || `CMD:${cleanedCards.length + 1}#c${cleanedCards.length}`, 256);
-          if (seenQrIds.has(qrId)) {
-            qrId = `${qrId}#c${cleanedCards.length}_${bIdx}`;
-          }
-          seenQrIds.add(qrId);
-          const qrTitle = clampMetaPlainStr(qr.title || `Chaguo ${bIdx + 1}`, 20) || `Chaguo ${bIdx + 1}`;
-          return {
-            type: 'quick_reply' as const,
-            quick_reply: { id: qrId, title: qrTitle },
-          };
-        });
-        if (buttons.length === 0) continue;
-        if (!expectedMode) {
-          expectedMode = 'quick_reply';
-          expectedBtnCount = buttons.length;
-        } else if (buttons.length !== expectedBtnCount) {
-          continue;
-        }
-        cleanedCards.push({
-          card_index: cleanedCards.length,
-          header: {
-            type: 'image',
-            image: imgId ? { id: imgId } : { link: imgLink },
-          },
-          body: { text: cardBodyText },
-          action: { buttons },
-        });
-      }
-    }
-
-    // Meta strictly requires 2..10 cards for interactive carousels
-    if (cleanedCards.length < 2) {
-      return cleanFallback;
-    }
-
-    return {
-      type: 'carousel',
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      action: { cards: cleanedCards },
-      ...(cleanFallback ? { fallbackInteractive: cleanFallback } : {}),
-    };
-  }
-
-  if (payload.type === 'order_details') {
-    const cleanFallback =
-      payload.fallbackInteractive && payload.fallbackInteractive.type !== 'order_details'
-        ? sanitizeWhatsAppInteractivePayload(payload.fallbackInteractive)
-        : undefined;
-    return {
-      ...payload,
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      ...(payload.footer?.text ? { footer: { text: clampMetaPlainStr(payload.footer.text, 60) } } : {}),
-      ...(cleanFallback ? { fallbackInteractive: cleanFallback } : {}),
-    };
-  }
-
-  if (payload.type === 'order_status') {
-    const cleanFallback =
-      payload.fallbackInteractive && payload.fallbackInteractive.type !== 'order_status'
-        ? sanitizeWhatsAppInteractivePayload(payload.fallbackInteractive)
-        : undefined;
-    return {
-      ...payload,
-      body: { text: clampMetaBodyText(payload.body?.text, 1024) },
-      ...(payload.footer?.text ? { footer: { text: clampMetaPlainStr(payload.footer.text, 60) } } : {}),
-      ...(cleanFallback ? { fallbackInteractive: cleanFallback } : {}),
-    };
-  }
-
-  return payload;
-}
-
-function buildPaginatedListInteractive(params: {
-  header?: string;
-  bodyText: string;
-  footer?: string;
-  buttonLabel: string;
-  sectionTitle: string;
-  items: Array<{ id: string; title: string; description?: string }>;
-  page?: number;
-  extraRows?: Array<{ sectionTitle?: string; rows: Array<{ id: string; title: string; description?: string }> }>;
-  isEn?: boolean;
-}): WhatsAppInteractivePayload | undefined {
-  const { header, bodyText, footer, buttonLabel, sectionTitle, items, page = 0, extraRows = [], isEn = false } = params;
-  const reservedExtraCount = extraRows.reduce((acc, s) => acc + s.rows.length, 0);
-  const maxMainCapacity = Math.max(1, 10 - reservedExtraCount);
-  let rowsToUse = items;
-  const navRows: Array<{ id: string; title: string; description?: string }> = [];
-
-  if (items.length > maxMainCapacity) {
-    const perPageNoNav = Math.max(1, maxMainCapacity - 2);
-    const totalPages = Math.ceil(items.length / perPageNoNav);
-    const safePage = Math.max(0, Math.min(page, totalPages - 1));
-    const start = safePage * perPageNoNav;
-    const sliceSize =
-      safePage === 0
-        ? Math.min(items.length - start, maxMainCapacity - 1)
-        : safePage === totalPages - 1
-        ? Math.min(items.length - start, maxMainCapacity - 1)
-        : perPageNoNav;
-    rowsToUse = items.slice(start, start + sliceSize);
-    if (safePage > 0) {
-      navRows.push({
-        id: '__LIST_PAGE_PREV__',
-        title: isEn ? '⬅️ Previous Page' : '⬅️ Orodha Iliyopita',
-        description: isEn ? `Show items ${Math.max(1, start - perPageNoNav + 1)}–${start}` : `Angalia machaguo yaliyotangulia`,
-      });
-    }
-    if (safePage < totalPages - 1 && start + sliceSize < items.length) {
-      navRows.push({
-        id: '__LIST_PAGE_NEXT__',
-        title: isEn ? '➡️ More Options' : '➡️ Machaguo Zaidi',
-        description: isEn
-          ? `Show ${start + sliceSize + 1}–${items.length}`
-          : `Ona zilizobaki (${start + sliceSize + 1}–${items.length})`,
-      });
-    }
-  }
-
-  const sections: Array<{ title?: string; rows: Array<{ id: string; title: string; description?: string }> }> = [
-    ...extraRows.map((ex) => ({ title: ex.sectionTitle, rows: ex.rows })),
-    {
-      title: sectionTitle,
-      rows: rowsToUse,
-    },
-  ];
-  if (navRows.length > 0) {
-    sections.push({
-      title: isEn ? 'Navigation' : 'Ukurasa',
-      rows: navRows,
-    });
-  }
-
-  return sanitizeWhatsAppInteractivePayload({
-    type: 'list',
-    ...(header ? { header: { type: 'text', text: header } } : {}),
-    body: { text: bodyText },
-    ...(footer ? { footer: { text: footer } } : {}),
-    action: {
-      button: buttonLabel,
-      sections,
-    },
-  });
-}
-
-function parseNumberedOptionsFromText(rawText: string): Array<{ id: string; title: string; description?: string }> {
-  const lines = String(rawText || '').split('\n');
-  const results: Array<{ id: string; title: string; description?: string }> = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    const m = line.match(/^(?:[^\w\d\s]{1,3}\s*)?\*?(\d{1,2})\.\s*(.+?)\*?(?:\s*[–—-]\s*(.+))?$/);
-    if (!m) continue;
-    const id = m[1];
-    let title = m[2].replace(/\*/g, '').trim();
-    let desc = m[3] ? m[3].replace(/[*_]/g, '').trim() : '';
-    const nextLine = (lines[i + 1] || '').trim();
-    if (!desc && nextLine && !/^(?:[^\w\d\s]{1,3}\s*)?\*?\d{1,2}\./.test(nextLine) && !/^Andika|^Reply|^Chagua/i.test(nextLine)) {
-      desc = nextLine.replace(/[*_]/g, '').trim();
-    }
-    if (title) {
-      results.push({ id, title, ...(desc ? { description: desc } : {}) });
-    }
-  }
-  return results;
-}
-
-export const PAPO_PROMO_OFFERS = [
-  {
-    cmd: 'PapoRide',
-    keywords: /taxi|teksi|ride|boda|bajaji|usafiri|paporide|dereva/i,
-    swTitle: '🚖 PapoRide — 20% Off',
-    enTitle: '🚖 PapoRide — 20% Off',
-    swDesc: 'Agiza Teksi, Bajaji au Boda karibu nawe haraka! Lipa Cash au Simu.',
-    enDesc: 'Fast Taxi, Bajaji & Boda pickups near you! Pay Cash or Mobile.',
-    imageUrl: PAPO_BRAND_CARD_IMAGE,
-  },
-  {
-    cmd: 'PapoFood',
-    keywords: /food|chakula|pizza|burger|biryani|mgahawa|restaurant|meza|papofood/i,
-    swTitle: '🍔 PapoFood Combos',
-    enTitle: '🍔 PapoFood Combos',
-    swDesc: 'Agiza chakula moto au weka meza migahawani papo hapo!',
-    enDesc: 'Order hot meals delivered fast or reserve a restaurant table!',
-    imageUrl: PAPO_BRAND_CARD_IMAGE,
-  },
-  {
-    cmd: 'PapoMall',
-    keywords: /mall|duka|maduka|shop|simu|watch|electronics|papomall|bidhaa/i,
-    swTitle: '🛒 PapoMall Flash Deals',
-    enTitle: '🛒 PapoMall Flash Deals',
-    swDesc: 'Simu, Saa, Electronics & Mitindo bei poa! Tunakuletea mlangoni.',
-    enDesc: 'Phones, Smartwatches & Gadgets at flash prices! Doorstep delivery.',
-    imageUrl: PAPO_BRAND_CARD_IMAGE,
-  },
-  {
-    cmd: 'PapoTicket',
-    keywords: /ticket|tiketi|mechi|simba|yanga|tamasha|concert|event|papoticket/i,
-    swTitle: '🎟️ PapoTicket Events',
-    enTitle: '🎟️ PapoTicket Events',
-    swDesc: 'Tiketi za Mechi, Tamasha & Comedy papo hapo na QR Code yako!',
-    enDesc: 'Instant Match, Concert & Comedy passes with QR e-ticket!',
-    imageUrl: PAPO_BRAND_CARD_IMAGE,
-  },
-];
-
-function buildMediaCarouselInteractive(params: {
-  bodyText: string;
-  items: Array<{
-    id: string;
-    title: string;
-    subtitle?: string;
-    imageUrl?: string;
-    primaryButtonTitle?: string;
-  }>;
-  defaultPrimaryTitle: string;
-  secondaryButton?: { id: string; title: string };
-  fallbackInteractive?: WhatsAppInteractivePayload;
-}): WhatsAppInteractivePayload | undefined {
-  const withImages = (params.items || [])
-    .map((item) => ({
-      ...item,
-      resolvedImg: resolvePublicImageUrl(item.imageUrl),
-    }))
-    .filter((item) => Boolean(item.resolvedImg))
-    .slice(0, 10);
-
-  if (withImages.length < 2) {
-    return params.fallbackInteractive;
-  }
-
-  const cards: WhatsAppCarouselCard[] = withImages.map((item, idx) => {
-    const cleanTitle = clampMetaPlainStr(item.title, 58) || `Chaguo ${idx + 1}`;
-    const cleanSub = item.subtitle ? clampMetaPlainStr(item.subtitle, 96) : '';
-    const cardText = cleanSub ? `*${cleanTitle}*\n${cleanSub}` : `*${cleanTitle}*`;
-    const primaryTitle = clampMetaPlainStr(item.primaryButtonTitle || params.defaultPrimaryTitle, 20) || '✅ Chagua';
-
-    const buttons: Array<{ type: 'quick_reply'; quick_reply: { id: string; title: string } }> = [
-      {
-        type: 'quick_reply',
-        quick_reply: {
-          id: `CMD:${item.id}#c${idx}`,
-          title: primaryTitle,
-        },
-      },
-    ];
-
-    if (params.secondaryButton?.id && params.secondaryButton?.title) {
-      buttons.push({
-        type: 'quick_reply',
-        quick_reply: {
-          id: `CMD:${params.secondaryButton.id}#c${idx}`,
-          title: clampMetaPlainStr(params.secondaryButton.title, 20) || 'Menyu',
-        },
-      });
-    }
-
-    return {
-      card_index: idx,
-      header: {
-        type: 'image',
-        image: { link: item.resolvedImg },
-      },
-      body: { text: clampMetaBodyText(cardText, 160) },
-      action: { buttons },
-    };
-  });
-
-  return sanitizeWhatsAppInteractivePayload({
-    type: 'carousel',
-    body: { text: clampMetaBodyText(params.bodyText, 1024) },
-    action: { cards },
-    ...(params.fallbackInteractive ? { fallbackInteractive: params.fallbackInteractive } : {}),
-  });
 }
 
 export function buildWhatsAppInteractive(
@@ -5885,7 +5011,10 @@ async function downloadWhatsAppMediaAsBase64(
     const mimeType = String(metaJson?.mime_type || fallbackMimeType || 'application/octet-stream')
       .split(';')[0]
       .trim();
-    if (!mediaUrl) return null;
+    if (!mediaUrl || !isSafeMetaMediaUrl(mediaUrl)) {
+      console.warn('[WhatsApp Media] Blocked unsafe or empty media URL');
+      return null;
+    }
 
     const binResp = await fetchMetaGraphWithRetry(
       mediaUrl,
@@ -5898,8 +5027,12 @@ async function downloadWhatsAppMediaAsBase64(
       console.warn('[WhatsApp Media] Binary download failed:', binResp.status);
       return null;
     }
-    const arrBuf = await binResp.arrayBuffer();
-    const base64Data = Buffer.from(arrBuf).toString('base64');
+    const mediaBuf = await readResponseBytesWithLimit(binResp, 12 * 1024 * 1024);
+    if (!mediaBuf) {
+      console.warn('[WhatsApp Media] Inbound media exceeded size limit or failed to read');
+      return null;
+    }
+    const base64Data = mediaBuf.toString('base64');
     return { base64Data, mimeType };
   } catch (err: any) {
     console.warn('[WhatsApp Media] Download error:', err?.message || err);
@@ -6106,7 +5239,7 @@ async function resolveWhatsAppCatalogOrderIntoSession(
       if (!snap.empty) {
         vendorProducts = snap.docs.map((d: any) => ({ id: d.id, ...(d.data() || {}) }));
       }
-    } catch {}
+    } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
   }
 
   const resolvedCart = items.map((pi) => {
@@ -6205,7 +5338,7 @@ export async function handleMetaInputWithMedia(
   if (!incomingCatalogOrder && typeof effectiveInput === 'string' && effectiveInput.startsWith('__WA_CATALOG_ORDER__:')) {
     try {
       incomingCatalogOrder = JSON.parse(effectiveInput.slice('__WA_CATALOG_ORDER__:'.length));
-    } catch {}
+    } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
   }
   if (incomingCatalogOrder) {
     let text = await resolveWhatsAppCatalogOrderIntoSession(initialSession, incomingCatalogOrder, dbAdmin, initialLang);
@@ -6477,10 +5610,10 @@ export async function handleMetaInputWithMedia(
       try {
         const bizSnap = await dbAdmin.collection('config').doc('business').get();
         if (bizSnap.exists) servicesConfig = bizSnap.data().services || {};
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       try {
         liveStatusMap = await getMetaServicesLiveStatusMap(dbAdmin, servicesConfig);
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     }
     interactive = buildWhatsAppInteractive(text, session, { servicesConfig, liveStatusMap });
     if (
@@ -6733,7 +5866,7 @@ async function processMetaInputCore(
       try {
         const bizSnap = await dbAdmin.collection('config').doc('business').get();
         if (bizSnap.exists) servicesConfig = bizSnap.data().services || {};
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     }
     await saveMetaSession(session, dbAdmin);
     const l = session.details.lang || 'sw';
@@ -7411,7 +6544,7 @@ async function processMetaInputCore(
                 sendMetaOutboundMessage
               ).catch(() => {});
             }
-          } catch {}
+          } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
         }
 
         await attachBookingQrMedia(mediaCollector, {
@@ -7561,7 +6694,7 @@ async function processMetaInputCore(
           try {
             const bizSnap = await dbAdmin.collection('config').doc('business').get();
             if (bizSnap.exists) servicesCfg = bizSnap.data().services || {};
-          } catch {}
+          } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
         }
         const l = session.details.lang || 'sw';
         const liveStatusMap = await getMetaServicesLiveStatusMap(dbAdmin, servicesCfg);
@@ -7722,7 +6855,7 @@ async function processMetaInputCore(
       try {
         const bizSnap = await dbAdmin.collection('config').doc('business').get();
         if (bizSnap.exists) cfg = bizSnap.data().services || {};
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     }
     const liveStatusMap = await getMetaServicesLiveStatusMap(dbAdmin, cfg);
     return { servicesCfg: cfg, liveStatusMap };
@@ -8815,7 +7948,7 @@ async function processMetaInputCore(
         if (bizSnap?.exists && bizSnap.data()?.vendorSelfRegistration === false) {
           selfRegDisabled = true;
         }
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     }
     if (selfRegDisabled) {
       markSkipHistory();
@@ -12348,7 +11481,7 @@ async function routeToServiceFlow(
             });
             if (dbEvents.length > 0) eventsList = dbEvents;
           }
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
       session.details.eventOptions = eventsList;
       session.step = 'EVENT_SELECT';
@@ -12792,7 +11925,7 @@ async function routeToServiceFlow(
               wakalaMsg += `*${i + 1}. ${w.businessName || w.displayName || w.name || 'Wakala wa PapoPay'}*\n📍 ${w.address || 'Dar es Salaam'} ${w.phone ? `• 📞 ${w.phone}` : ''}\n\n`;
             });
           }
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
       if (!foundAny) {
         wakalaMsg += `Unaweza kuweka au kutoa pesa kwa Wakala yeyote mwenye alama ya *PapoPay Wakala* (Mfano: Kariakoo, Posta, Sinza, Mwenge, Ubungo).\n\n`;
@@ -13165,7 +12298,7 @@ async function routeToServiceFlow(
               { points: currPts + cashbackPoints, updatedAt: new Date().toISOString() },
               { merge: true }
             );
-          } catch {}
+          } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
         }
 
         const paidCard = buildPaidOrderStatusPayload({
@@ -13351,7 +12484,7 @@ async function routeToServiceFlow(
             text: summaryText,
           });
         }
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     };
 
     const setInsufficientBalanceQuickTopup = async () => {
@@ -14076,7 +13209,7 @@ async function routeToServiceFlow(
             })
           );
           createdOrderId = orderRef.id;
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
 
       const execRes = await executeDirectPapoWalletPayment(dbAdmin, {
@@ -14104,7 +13237,7 @@ async function routeToServiceFlow(
             { points: Number(verifiedPayer.data?.points || 0) + cashbackPts, updatedAt: new Date().toISOString() },
             { merge: true }
           );
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
 
       const paidCard = buildPaidOrderStatusPayload({
@@ -16689,7 +15822,9 @@ export async function sendMetaOutboundMessage(params: {
               },
               { timeoutMs: 10000, maxRetries: 2, label: 'Instagram Image' }
             );
-          } catch {}
+          } catch (igMediaErr: any) {
+            console.warn('[Meta Outbound] Instagram image send skipped:', igMediaErr?.message || igMediaErr);
+          }
         }
       }
 
@@ -16729,10 +15864,13 @@ export async function sendMetaOutboundMessage(params: {
         if (!item.url.startsWith('http')) continue;
         try {
           await fetchMetaGraphWithRetry(
-            `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageToken)}`,
+            `https://graph.facebook.com/v21.0/me/messages`,
             {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                Authorization: `Bearer ${pageToken}`,
+                'Content-Type': 'application/json',
+              },
               body: JSON.stringify({
                 recipient: { id: recipientId },
                 messaging_type: 'RESPONSE',
@@ -16746,15 +15884,20 @@ export async function sendMetaOutboundMessage(params: {
             },
             { timeoutMs: 10000, maxRetries: 2, label: 'Messenger Image' }
           );
-        } catch {}
+        } catch (msgMediaErr: any) {
+          console.warn('[Meta Outbound] Messenger image send skipped:', msgMediaErr?.message || msgMediaErr);
+        }
       }
     }
 
     const resp = await fetchMetaGraphWithRetry(
-      `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageToken)}`,
+      `https://graph.facebook.com/v21.0/me/messages`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          Authorization: `Bearer ${pageToken}`,
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({
           recipient: { id: recipientId },
           messaging_type: 'RESPONSE',
@@ -16946,7 +16089,7 @@ export async function notifyRideStatusToMeta(
       const custProf = await getMetaCustomerProfile(recipientId, channel, dbAdmin);
       const sess = await getMetaSession(recipientId, channel, dbAdmin);
       customerLang = sess?.details?.lang || custProf?.lang || 'sw';
-    } catch {}
+    } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     const isEn = customerLang === 'en';
 
     let message = '';
@@ -17012,7 +16155,7 @@ export async function notifyRideStatusToMeta(
         session.details.ratingDriverId = ride.driverId || driver.id || '';
         session.details.ratingDriverName = driverName;
         await saveMetaSession(session, dbAdmin);
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     } else if (canonicalStatus === 'cancelled') {
       message = isEn
         ? `❌ *Ride Cancelled* (${bookingRef})\n\nReply *Menu* or *1* to book another ride.`
@@ -17120,7 +16263,7 @@ export async function notifyRideStatusToMeta(
             reply: message,
             timestamp: new Date(),
           });
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
     } else {
       console.warn(`[Meta Ride Notify] Outbound send failed for ${dedupKey}: ${res.reason}`);
@@ -17219,7 +16362,7 @@ async function resolveVendorWhatsAppContact(
               if (norm && !candidates.includes(norm)) candidates.push(norm);
             }
           }
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
     } catch (err) {
       console.warn('[Vendor WA Resolve] Lookup warning:', err);
@@ -17291,7 +16434,7 @@ export async function notifyVendorNewOrderToWhatsApp(
       try {
         const snap = await dbAdmin.collection('orders').doc(orderId).get();
         if (snap?.exists) dbOrder = snap.data();
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     }
 
     const order: any = dbOrder || incomingOrder ? { ...(incomingOrder || {}), ...(dbOrder || {}) } : null;
@@ -17406,7 +16549,7 @@ export async function notifyVendorNewOrderToWhatsApp(
             vendorWaNotifiedAt: new Date(),
             vendorWaNotifiedPhone: whatsappPhone,
           });
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
         try {
           await dbAdmin.collection('meta_chats').add({
             channel: 'whatsapp',
@@ -17415,7 +16558,7 @@ export async function notifyVendorNewOrderToWhatsApp(
             reply: bodyText,
             timestamp: new Date(),
           });
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
       console.log(`[Vendor WA Notify] Sent order alert #${shortCode} (${orderId}) to vendor ${vendorName} (${whatsappPhone})`);
       return { notified: true, vendorPhone: whatsappPhone };
@@ -17509,7 +16652,7 @@ export async function notifyCustomerOrderStatusToMeta(
       try {
         const snap = await dbAdmin.collection('orders').doc(orderId).get();
         if (snap?.exists) dbOrder = snap.data();
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     }
 
     const order: any = dbOrder || incomingOrder ? { ...(incomingOrder || {}), ...(dbOrder || {}) } : null;
@@ -17591,7 +16734,7 @@ export async function notifyCustomerOrderStatusToMeta(
         custSession.details.ratingVendorName = vendorName;
         custSession.details.ratingOrderCode = shortCode;
         await saveMetaSession(custSession, dbAdmin);
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     } else if (canonical === 'cancelled') {
       msg =
         `❌ *Samahani, Oda Imekataliwa / Imeghairiwa* (#${shortCode})\n\n` +
@@ -17666,7 +16809,7 @@ export async function notifyCustomerOrderStatusToMeta(
             lastMetaCustomerNotifiedStatus: canonical,
             lastMetaCustomerNotifiedAt: new Date(),
           });
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
         try {
           await dbAdmin.collection('meta_chats').add({
             channel,
@@ -17675,7 +16818,7 @@ export async function notifyCustomerOrderStatusToMeta(
             reply: msg,
             timestamp: new Date(),
           });
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
     }
     return { notified: res.sent, reason: res.reason };
@@ -17904,7 +17047,7 @@ async function handleVendorWhatsAppOrderDecision(
     try {
       const snap = await dbAdmin.collection('orders').doc(orderId).get();
       if (snap?.exists) orderDoc = snap.data();
-    } catch {}
+    } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
   } else if (txtMatch) {
     const verb = txtMatch[1].toLowerCase();
     action = ['kubali', 'accept', 'thibitisha'].includes(verb) ? 'accept' : 'reject';
@@ -17918,7 +17061,7 @@ async function handleVendorWhatsAppOrderDecision(
           orderId = directSnap.id;
           orderDoc = directSnap.data();
         }
-      } catch {}
+      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
 
       if (!orderDoc) {
         try {
@@ -17927,7 +17070,7 @@ async function handleVendorWhatsAppOrderDecision(
             orderId = codeSnap.docs[0].id;
             orderDoc = codeSnap.docs[0].data();
           }
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
 
       if (!orderDoc) {
@@ -17940,7 +17083,7 @@ async function handleVendorWhatsAppOrderDecision(
               break;
             }
           }
-        } catch {}
+        } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
       }
     } else {
       // Bare "KUBALI" / "KATAA": ONLY intercept if this WhatsApp number actually has a pending order notified to it

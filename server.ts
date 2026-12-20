@@ -6,7 +6,13 @@ import fs from "fs";
 import { GoogleGenAI } from "@google/genai";
 import { handleSMSInput, getSession, saveSession } from "./api/_lib/smsBot";
 import { handleMetaInputWithMedia, sendMetaOutboundMessage, sendWhatsAppReadAndTyping, notifyRideStatusToMeta, notifyVendorNewOrderToWhatsApp, notifyCustomerOrderStatusToMeta, notifyMongikePaymentPaidToWhatsApp, notifyPartnerApprovedToWhatsApp, notifyDriversNewJobToWhatsApp, notifyFundisNewJobToWhatsApp, processDueScheduledBookings, sendWhatsAppPromoBroadcast, generateVisualReceiptQrBuffer, clearMetaHumanHandoverState, extractMetaWebhookMessages, claimMetaWebhookMessage, enqueueMetaSenderTask, verifyMetaVerifyToken, lookupCustomerAllTrackables, recordInboundMetaPhoneNumberId, getMetaWelcomeSettings, saveMetaWelcomeSettings, syncMetaConversationalAutomation, getMetaConversationalAutomationStatus, listMetaCustomersForAdmin, setMetaCustomerBlockedState, deleteMetaCustomerCompletely, processAbandonedSessionsRecovery, listSosAlerts, resolveSosAlert, getMetaTemplateSettings, saveMetaTemplateSettings } from "./api/_lib/metaBot";
-import { extractMetaWebhookStatuses, listRecentMetaMessageStatuses, recordMetaMessageStatuses } from "./api/_lib/meta/webhookUtils";
+import {
+  checkMetaSenderRateLimit,
+  evaluateMetaWebhookSignaturePolicy,
+  extractMetaWebhookStatuses,
+  listRecentMetaMessageStatuses,
+  recordMetaMessageStatuses,
+} from "./api/_lib/meta/webhookUtils";
 import { getFirestoreDb, subscribeCollectionChanges } from "./api/_lib/getFirestoreDb";
 import { getHistory, addMessageToHistory, clearHistory } from "./api/_lib/historyStore";
 import { initiateMongikePayment, isMongikeLiveConfigured, MONGIKE_TANZANIA_MOMO_ENDPOINT, PAPO_LIPA_NAMBA, processMongikeWebhook, confirmManualOrderPayment } from "./api/_lib/mongike";
@@ -420,17 +426,18 @@ async function startServer() {
   });
 
   // POST Meta Webhook Event Handler (WhatsApp, Messenger, Instagram)
-  let warnedMissingMetaAppSecret = false;
   app.post("/api/meta/webhook", (req: any, res) => {
     const appSecret = String(process.env.META_APP_SECRET || "").trim();
-    if (appSecret) {
-      const sig = String(req.headers["x-hub-signature-256"] || "");
-      if (!verifyMetaXHubSignature(req.rawBody, sig, appSecret)) {
-        return res.status(401).json({ error: "Invalid X-Hub-Signature-256" });
-      }
-    } else if (process.env.NODE_ENV === "production" && !warnedMissingMetaAppSecret) {
-      warnedMissingMetaAppSecret = true;
-      console.warn("[Meta Webhook] META_APP_SECRET is not set; configure it in server environment variables to verify Meta webhook signatures.");
+    const sig = String(req.headers["x-hub-signature-256"] || "");
+    const sigDecision = evaluateMetaWebhookSignaturePolicy({
+      appSecret,
+      signatureHeader: sig,
+      rawBody: req.rawBody,
+      verifyFn: verifyMetaXHubSignature,
+    });
+    if (!sigDecision.allowed) {
+      console.warn(`[Meta Webhook] Rejected POST (${sigDecision.status}): ${sigDecision.error}`);
+      return res.status(sigDecision.status).json({ error: sigDecision.error });
     }
     const incomingMessages = extractMetaWebhookMessages(req.body);
     const incomingStatuses = extractMetaWebhookStatuses(req.body);
@@ -446,6 +453,11 @@ async function startServer() {
 
     for (const msg of incomingMessages) {
       enqueueMetaSenderTask(`${msg.channel}:${msg.senderId}`, async () => {
+        if (!checkMetaSenderRateLimit(`${msg.channel}:${msg.senderId}`)) {
+          const masked = msg.senderId ? `***${msg.senderId.slice(-4)}` : 'unknown';
+          console.warn(`[Meta Webhook] Rate limit exceeded for ${msg.channel}:${masked}`);
+          return;
+        }
         const claimed = await claimMetaWebhookMessage(msg.messageId, dbAdmin);
         if (!claimed) {
           console.log(`[Meta Webhook] Duplicate message ignored (${msg.channel}:${msg.senderId}, id=${msg.messageId})`);

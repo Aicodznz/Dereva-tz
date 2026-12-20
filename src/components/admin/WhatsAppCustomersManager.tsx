@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 import { getAuthHeaders } from '../../lib/authHeaders';
+import { WhatsAppDeliveryStatusesCard } from './WhatsAppDeliveryStatusesCard';
 import {
   AlertTriangle,
   Ban,
@@ -733,6 +734,7 @@ export const WhatsAppCustomersManager: React.FC<WhatsAppCustomersManagerProps> =
         )}
       </CardContent>
     </Card>
+    <WhatsAppDeliveryStatusesCard />
     </div>
   );
 };
