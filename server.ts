@@ -1787,7 +1787,13 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     const maskedName = cleanName
       ? `${cleanName.slice(0, 1)}${"*".repeat(Math.min(4, Math.max(2, cleanName.length - 1)))}`
       : "Mteja";
-    const digits = String(phone || "").replace(/\D/g, "");
+    const normDigits = String(phone || "").replace(/\D/g, "");
+    const digits =
+      normDigits.startsWith("255") && normDigits.length >= 12
+        ? `0${normDigits.slice(-9)}`
+        : normDigits.length === 9 && /^[67]/.test(normDigits)
+        ? `0${normDigits}`
+        : normDigits;
     const maskedPhone =
       digits.length >= 6 ? `${digits.slice(0, 4)}***${digits.slice(-2)}` : digits ? `***${digits.slice(-2)}` : "";
     return maskedPhone ? `${maskedName} (${maskedPhone})` : maskedName;
@@ -1836,9 +1842,11 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const result = await verifyFaceProbeServer(dbAdmin, {
         descriptor: body.descriptor,
         alternateDescriptor: body.alternateDescriptor,
+        excludeUid: typeof body.excludeUid === "string" ? body.excludeUid : undefined,
+        excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : undefined,
         terminalId: `signup_dup_face_${clientIp}`,
         purpose: "signup_duplicate_check",
-        maxDistance: 0.52,
+        maxDistance: 0.45,
       });
       if (result.statusCode === 429) {
         return res.status(429).json({ ok: false, biometricExists: false, error: result.reason });
@@ -1927,9 +1935,11 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         const faceRes = await verifyFaceProbeServer(dbAdmin, {
           descriptor: body.faceDescriptor,
           alternateDescriptor: body.alternateFaceDescriptor,
+          excludeUid: typeof body.excludeUid === "string" ? body.excludeUid : undefined,
+          excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : rawPhone || undefined,
           terminalId: `signup_reg_face_${clientIp}`,
           purpose: "signup_duplicate_check",
-          maxDistance: 0.52,
+          maxDistance: 0.45,
         }).catch(() => null);
         if (faceRes?.matched && faceRes.customer) {
           biometricExists = true;

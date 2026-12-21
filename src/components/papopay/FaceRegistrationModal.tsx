@@ -329,22 +329,15 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       const existingCustomers = await loadRegisteredFaceCustomers();
       const myNormPhone = normalizeTzPhone(phone);
       const otherCustomers = existingCustomers.filter(
-        (c) => c.normalizedPhone && c.normalizedPhone !== myNormPhone && c.isRegistered
+        (c) =>
+          c.isRegistered &&
+          c.hasFaceEnrolled !== false &&
+          (!uid || (c.id !== uid && c.uid !== uid)) &&
+          (!myNormPhone || !c.normalizedPhone || c.normalizedPhone !== myNormPhone)
       );
 
       setAnalysisProgress(65);
-      const otherRegistered = otherCustomers;
-      const flippedSample =
-        bestSample?.photoUrl?.startsWith('data:')
-          ? await extractFaceBiometrics(bestSample.photoUrl, {
-              mirrored: true,
-              isReferencePortrait: true
-            }).catch(() => null)
-          : null;
-      let dupCheck = matchFaceDescriptor(centroid, otherRegistered, 0.52);
-      if (!dupCheck.matched && otherRegistered.length > 0 && flippedSample?.ok) {
-        dupCheck = matchFaceDescriptor(flippedSample.descriptor, otherRegistered, 0.52);
-      }
+      const dupCheck = matchFaceDescriptor(centroid, otherCustomers, 0.45);
       if (dupCheck.matched && dupCheck.candidate) {
         setStep('camera_capture');
         setStageIndex(0);
@@ -356,7 +349,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         return;
       }
 
-      // Server-side authoritative duplicate check (covers encrypted records not in local cache)
+      // Server-side authoritative duplicate check (excludes current user's own UID & phone so re-enrollment works cleanly)
       try {
         const srvDupRes = await fetch('/api/auth/check-biometric-duplicate', {
           method: 'POST',
@@ -364,14 +357,18 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
           body: JSON.stringify({
             mode: 'face',
             descriptor: centroid,
-            ...(flippedSample?.ok ? { alternateDescriptor: flippedSample.descriptor } : {}),
+            ...(uid ? { excludeUid: uid } : {}),
+            ...(myNormPhone ? { excludePhone: myNormPhone } : {}),
           }),
         });
         const srvDupJson = await srvDupRes.json().catch(() => null);
         if (srvDupJson?.biometricExists) {
           const ownNorm = normalizeTzPhone(phone);
           const hintNorm = String(srvDupJson.maskedHint || '');
-          const likelySamePhone = ownNorm.length >= 6 && hintNorm.includes(ownNorm.slice(0, 4)) && hintNorm.includes(ownNorm.slice(-2));
+          const likelySamePhone =
+            ownNorm.length >= 6 &&
+            hintNorm.includes(ownNorm.slice(0, 4)) &&
+            hintNorm.includes(ownNorm.slice(-2));
           if (!likelySamePhone) {
             setStep('camera_capture');
             setStageIndex(0);
@@ -383,7 +380,9 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
             return;
           }
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[FaceRegistrationModal] Server duplicate check skipped:', err);
+      }
 
       setAnalysisProgress(85);
       const avgQuality = Math.round(templates.reduce((s, t) => s + t.qualityScore, 0) / templates.length);

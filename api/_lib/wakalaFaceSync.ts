@@ -512,7 +512,16 @@ function sanitizeTemplatesServer(raw: any): Array<{ label: string; descriptor: n
 
 function sanitizeDescriptorServer(raw: any): number[] | undefined {
   if (!Array.isArray(raw) || raw.length !== 128) return undefined;
-  return raw.map((v: any) => Number(v) || 0);
+  const nums: number[] = [];
+  let sumSq = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const v = Number(raw[i]);
+    if (!Number.isFinite(v)) return undefined;
+    nums.push(v);
+    sumSq += v * v;
+  }
+  if (Math.sqrt(sumSq) < 1e-4) return undefined;
+  return nums;
 }
 
 function sanitizePalmDescriptorServer(raw: any): number[] | undefined {
@@ -972,6 +981,8 @@ export async function verifyFaceProbeServer(
     customerId?: string;
     targetUid?: string;
     targetPhone?: string;
+    excludeUid?: string;
+    excludePhone?: string;
     terminalId?: string;
     purpose?: string;
     maxDistance?: number;
@@ -1016,8 +1027,12 @@ export async function verifyFaceProbeServer(
   });
   const targetCustomerId = String(params.customerId || params.targetUid || '').trim();
   const targetNormPhone = normalizeTzPhoneServer(params.targetPhone);
+  const excludeUid = String(params.excludeUid || '').trim();
+  const excludeNormPhone = normalizeTzPhoneServer(params.excludePhone);
   const candidates = allRecords.filter((rec) => {
     if (!rec.dto.hasFaceEnrolled) return false;
+    if (excludeUid && (rec.dto.id === excludeUid || rec.dto.uid === excludeUid)) return false;
+    if (excludeNormPhone && rec.dto.normalizedPhone && rec.dto.normalizedPhone === excludeNormPhone) return false;
     if (targetCustomerId && rec.dto.id !== targetCustomerId && rec.dto.uid !== targetCustomerId) return false;
     if (targetNormPhone && rec.dto.normalizedPhone !== targetNormPhone) return false;
     return Boolean(rec.faceDescriptor || (rec.faceTemplates && rec.faceTemplates.length > 0));
@@ -1026,6 +1041,8 @@ export async function verifyFaceProbeServer(
   if (candidates.length === 0) {
     const needsReenrollRec = allRecords.find((rec) => {
       if (!rec.hasUndecryptableFace) return false;
+      if (excludeUid && (rec.dto.id === excludeUid || rec.dto.uid === excludeUid)) return false;
+      if (excludeNormPhone && rec.dto.normalizedPhone && rec.dto.normalizedPhone === excludeNormPhone) return false;
       if (targetCustomerId && rec.dto.id !== targetCustomerId && rec.dto.uid !== targetCustomerId) return false;
       if (targetNormPhone && rec.dto.normalizedPhone !== targetNormPhone) return false;
       return true;
@@ -1088,24 +1105,45 @@ export async function verifyFaceProbeServer(
 
   const reqMax = Number(params.maxDistance);
   const isSignupDupCheck = params.purpose === 'signup_duplicate_check';
-  // Duplicate check allows slightly wider tolerance across lighting/mirrored angles; payment/POS stays strict (0.47-0.48)
+  // Keep duplicate check calibrated strictly against ResNet-34 impostor distribution so
+  // unregistered people are never falsely flagged as "already registered".
   const MAX_FACE_DIST = isSignupDupCheck
     ? Number.isFinite(reqMax)
-      ? Math.min(0.54, Math.max(0.40, reqMax))
-      : 0.52
+      ? Math.min(0.46, Math.max(0.38, reqMax))
+      : 0.45
     : Number.isFinite(reqMax)
     ? Math.min(0.48, Math.max(0.36, reqMax))
     : 0.47;
   const minCosine = isSignupDupCheck
-    ? Math.max(0.85, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2)
+    ? Math.max(0.895, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2)
     : Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
+  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.03 : MAX_FACE_DIST + 0.065;
   const MIN_AMBIGUITY_GAP = 0.045;
+
+  // For signup duplicate checks, verify centroid closeness OR matching at least 2 distinct
+  // enrolled templates so a single noisy angled/blink template cannot falsely block a new user.
+  let hasCorroboratedDupMatch = true;
+  if (isSignupDupCheck && top) {
+    const tplVectors = (top.rec.faceTemplates || [])
+      .map((t) => sanitizeDescriptorServer(t?.descriptor))
+      .filter((d): d is number[] => Boolean(d))
+      .map(l2NormalizeServer);
+    const matchingTplCount = tplVectors.reduce((count, tv) => {
+      const hit = probeVectors.some(
+        (pv) => euclideanDistance(pv, tv) <= MAX_FACE_DIST + 0.015 && cosineSimilarity(pv, tv) >= minCosine - 0.01
+      );
+      return count + (hit ? 1 : 0);
+    }, 0);
+    const centroidStrong = top.centroidDist <= MAX_FACE_DIST + 0.01;
+    hasCorroboratedDupMatch = centroidStrong || (tplVectors.length >= 2 && matchingTplCount >= 2) || tplVectors.length < 2;
+  }
 
   if (
     !top ||
     top.bestDist > MAX_FACE_DIST ||
     top.bestCos < minCosine ||
-    top.centroidDist > MAX_FACE_DIST + 0.065
+    top.centroidDist > maxCentroidDist ||
+    !hasCorroboratedDupMatch
   ) {
     return {
       ok: true,

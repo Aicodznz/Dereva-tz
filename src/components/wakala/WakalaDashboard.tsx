@@ -1987,19 +1987,12 @@ export default function WakalaDashboard() {
         return;
       }
 
-      // Check duplicate face against existing customers with different phone numbers
+      // Check duplicate face against existing face-enrolled customers with different phone numbers
       const existingAll = await loadRegisteredFaceCustomers();
-      const otherEnrolled = existingAll.filter(c => c.isRegistered && c.normalizedPhone !== normPhone);
-      let dupCheck = matchFaceDescriptor(descriptor, otherEnrolled, 0.52);
-      if (!dupCheck.matched && photo.startsWith('data:')) {
-        const flippedRes = await extractFaceBiometrics(photo, {
-          mirrored: true,
-          isReferencePortrait: true
-        });
-        if (flippedRes.ok) {
-          dupCheck = matchFaceDescriptor(flippedRes.descriptor, otherEnrolled, 0.52);
-        }
-      }
+      const otherEnrolled = existingAll.filter(
+        (c) => c.isRegistered && c.hasFaceEnrolled !== false && c.normalizedPhone !== normPhone
+      );
+      const dupCheck = matchFaceDescriptor(descriptor, otherEnrolled, 0.45);
       if (dupCheck.matched && dupCheck.candidate) {
         toast.warning(
           `Uso huu tayari umesajiliwa kwa jina la ${dupCheck.candidate.name} (${dupCheck.candidate.phone}).`,
