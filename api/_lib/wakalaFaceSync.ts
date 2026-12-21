@@ -993,6 +993,7 @@ export async function verifyFaceProbeServer(
   ok: boolean;
   matched: boolean;
   unregistered?: boolean;
+  checkedCount?: number;
   statusCode?: number;
   customer?: WakalaFaceCustomerDTO;
   confidencePct?: number;
@@ -1052,6 +1053,7 @@ export async function verifyFaceProbeServer(
         ok: true,
         matched: false,
         unregistered: false,
+        checkedCount: 0,
         reasonCode: 'needs_reenroll',
         reason: 'Usajili wako wa uso ulihifadhiwa na ufunguo wa zamani. Tafadhali fanya usajili mpya wa uso mara moja kwenye Wasifu au Wakala.',
       };
@@ -1060,6 +1062,7 @@ export async function verifyFaceProbeServer(
       ok: true,
       matched: false,
       unregistered: true,
+      checkedCount: 0,
       reasonCode: 'no_enrolled_vectors',
       reason: 'Uso huu haujasajiliwa kwenye PapoPay.',
     };
@@ -1105,19 +1108,17 @@ export async function verifyFaceProbeServer(
 
   const reqMax = Number(params.maxDistance);
   const isSignupDupCheck = params.purpose === 'signup_duplicate_check';
-  // Keep duplicate check calibrated strictly against ResNet-34 impostor distribution so
-  // unregistered people are never falsely flagged as "already registered".
+  // Balanced ResNet-34 boundary: recognizes registered users across lighting/camera differences
+  // (up to 0.47, cosine >= 0.885) while keeping strangers rejected via centroid + template corroboration.
   const MAX_FACE_DIST = isSignupDupCheck
     ? Number.isFinite(reqMax)
-      ? Math.min(0.46, Math.max(0.38, reqMax))
-      : 0.45
+      ? Math.min(0.48, Math.max(0.38, reqMax))
+      : 0.47
     : Number.isFinite(reqMax)
     ? Math.min(0.48, Math.max(0.36, reqMax))
     : 0.47;
-  const minCosine = isSignupDupCheck
-    ? Math.max(0.895, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2)
-    : Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
-  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.03 : MAX_FACE_DIST + 0.065;
+  const minCosine = Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
+  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.045 : MAX_FACE_DIST + 0.065;
   const MIN_AMBIGUITY_GAP = 0.045;
 
   // For signup duplicate checks, verify centroid closeness OR matching at least 2 distinct
@@ -1134,7 +1135,7 @@ export async function verifyFaceProbeServer(
       );
       return count + (hit ? 1 : 0);
     }, 0);
-    const centroidStrong = top.centroidDist <= MAX_FACE_DIST + 0.01;
+    const centroidStrong = top.centroidDist <= MAX_FACE_DIST + 0.025;
     hasCorroboratedDupMatch = centroidStrong || (tplVectors.length >= 2 && matchingTplCount >= 2) || tplVectors.length < 2;
   }
 
@@ -1149,6 +1150,7 @@ export async function verifyFaceProbeServer(
       ok: true,
       matched: false,
       unregistered: true,
+      checkedCount: candidates.length,
       reasonCode: 'below_threshold',
       distance: top?.bestDist,
       cosineSimilarity: top ? Number(top.bestCos.toFixed(4)) : 0,
@@ -1168,6 +1170,7 @@ export async function verifyFaceProbeServer(
       ok: true,
       matched: false,
       unregistered: false,
+      checkedCount: candidates.length,
       reasonCode: 'ambiguous_match',
       distance: top.bestDist,
       cosineSimilarity: Number(top.bestCos.toFixed(4)),
@@ -1180,6 +1183,7 @@ export async function verifyFaceProbeServer(
     return {
       ok: false,
       matched: false,
+      checkedCount: candidates.length,
       statusCode: 403,
       reasonCode: 'biometric_blocked',
       reason: top.rec.dto.biometricBlockedReason
@@ -1198,6 +1202,7 @@ export async function verifyFaceProbeServer(
   return {
     ok: true,
     matched: true,
+    checkedCount: candidates.length,
     reasonCode: 'matched',
     customer: top.rec.dto,
     confidencePct,

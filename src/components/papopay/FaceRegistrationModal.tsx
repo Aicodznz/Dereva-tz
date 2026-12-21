@@ -337,7 +337,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       );
 
       setAnalysisProgress(65);
-      const dupCheck = matchFaceDescriptor(centroid, otherCustomers, 0.45);
+      const dupCheck = matchFaceDescriptor(centroid, otherCustomers, 0.47);
       if (dupCheck.matched && dupCheck.candidate) {
         setStep('camera_capture');
         setStageIndex(0);

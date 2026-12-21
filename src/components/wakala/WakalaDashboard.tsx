@@ -1992,7 +1992,7 @@ export default function WakalaDashboard() {
       const otherEnrolled = existingAll.filter(
         (c) => c.isRegistered && c.hasFaceEnrolled !== false && c.normalizedPhone !== normPhone
       );
-      const dupCheck = matchFaceDescriptor(descriptor, otherEnrolled, 0.45);
+      const dupCheck = matchFaceDescriptor(descriptor, otherEnrolled, 0.47);
       if (dupCheck.matched && dupCheck.candidate) {
         toast.warning(
           `Uso huu tayari umesajiliwa kwa jina la ${dupCheck.candidate.name} (${dupCheck.candidate.phone}).`,

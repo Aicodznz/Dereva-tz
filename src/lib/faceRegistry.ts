@@ -749,7 +749,7 @@ export async function checkDuplicateBiometricServer(
         descriptor,
         handedness: opts?.handedness,
         purpose: 'duplicate_check',
-        maxDistance: opts?.maxDistance ?? (mode === 'face' ? 0.45 : 0.68),
+        maxDistance: opts?.maxDistance ?? (mode === 'face' ? 0.47 : 0.68),
       })
     });
     if (!res.ok) return { duplicate: false };

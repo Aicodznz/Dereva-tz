@@ -256,8 +256,11 @@ export default function RegisterCustomer() {
         return { exists: true, message: msg, maskedHint: json.maskedHint };
       }
 
-      // Only fall back to local-browser comparison when the authoritative server check fails/is unreachable.
-      if (!res.ok) {
+      // Fall back to local-browser comparison when the server check is unreachable OR returned
+      // checkedCount === 0 (e.g. no Firebase Admin SDK / empty server vault after restart).
+      const serverCheckedZero =
+        res.ok && json && typeof json.checkedCount === 'number' && json.checkedCount === 0;
+      if (!res.ok || serverCheckedZero) {
         try {
           const { readLocalRegisteredCustomers } = await import('../../lib/faceRegistry');
           const localCustomers = readLocalRegisteredCustomers();
@@ -267,7 +270,7 @@ export default function RegisterCustomer() {
               const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
               return v.map((x) => x / norm);
             };
-            const normProbe = l2(descriptor);
+            const probes = [l2(descriptor), ...(alternateDescriptor ? [l2(alternateDescriptor)] : [])];
             for (const cust of localCustomers) {
               if (
                 !cust.isRegistered ||
@@ -288,9 +291,17 @@ export default function RegisterCustomer() {
               }
               if (!candDesc) continue;
               const normCand = l2(candDesc);
-              const dist = euclideanDistance(normProbe, normCand);
-              const cos = cosineSimilarity(normProbe, normCand);
-              if (dist <= 0.44 && cos >= 0.90) {
+              let bestDist = Infinity;
+              let bestCos = -1;
+              for (const p of probes) {
+                const d = euclideanDistance(p, normCand);
+                const c = cosineSimilarity(p, normCand);
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestCos = c;
+                }
+              }
+              if (bestDist <= 0.47 && bestCos >= 0.885) {
                 const hint = maskLocalOwnerHint(cust.name, cust.phone);
                 const msg =
                   'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) badala ya kufungua akaunti mpya.';
@@ -383,6 +394,7 @@ export default function RegisterCustomer() {
       if (mode === 'face') {
         const { captureFrozenVideoCanvas, extractFaceBiometrics } = await import('../../lib/faceBiometrics');
         const primaryCanvas = captureFrozenVideoCanvas(videoRef.current, isMirrored, 640);
+        const altCanvas = captureFrozenVideoCanvas(videoRef.current, !isMirrored, 640);
         if (!primaryCanvas) return;
 
         // Require a clear, steady frontal frame before duplicate probing so blurry angles
@@ -395,7 +407,21 @@ export default function RegisterCustomer() {
         });
         if (!res.ok) return;
 
-        const dup = await checkSignupBiometricDuplicate('face', res.descriptor);
+        const altRes = altCanvas
+          ? await extractFaceBiometrics(altCanvas, {
+              mirrored: false,
+              requireSingleFace: true,
+              allowAngledPose: false,
+              enforceQuality: true,
+            }).catch(() => null)
+          : null;
+
+        const dup = await checkSignupBiometricDuplicate(
+          'face',
+          res.descriptor,
+          undefined,
+          altRes?.ok ? altRes.descriptor : undefined
+        );
         if (dup.exists) {
           toast.error(dup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });
           speakPrompt('Tahadhari: Uso huu tayari umesajiliwa kwenye PapoPay. Tafadhali ingia kwenye akaunti yako.');
@@ -548,6 +574,7 @@ export default function RegisterCustomer() {
       );
 
       const frozenPrimary = captureFrozenVideoCanvas(videoRef.current, isMirrored, 640);
+      const frozenAlt = idx === 0 ? captureFrozenVideoCanvas(videoRef.current, !isMirrored, 640) : null;
 
       const res = await extractFaceBiometrics(frozenPrimary || videoRef.current, {
         mirrored: frozenPrimary ? false : isMirrored,
@@ -571,9 +598,22 @@ export default function RegisterCustomer() {
         return;
       }
 
-      // First stage: verify whether this aligned frontal face is already registered on PapoPay
+      // First stage: verify whether this aligned frontal face (mirrored or unmirrored) is already registered
       if (idx === 0) {
-        const dup = await checkSignupBiometricDuplicate('face', res.descriptor);
+        const altRes = frozenAlt
+          ? await extractFaceBiometrics(frozenAlt, {
+              mirrored: false,
+              requireSingleFace: true,
+              allowAngledPose: false,
+              enforceQuality: !manualTrigger,
+            }).catch(() => null)
+          : null;
+        const dup = await checkSignupBiometricDuplicate(
+          'face',
+          res.descriptor,
+          undefined,
+          altRes?.ok ? altRes.descriptor : undefined
+        );
         if (dup.exists) {
           toast.error(dup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });
           speakPrompt('Tahadhari: Uso huu tayari umesajiliwa kwenye PapoPay. Tafadhali ingia kwenye akaunti yako.');

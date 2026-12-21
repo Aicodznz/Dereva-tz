@@ -1846,7 +1846,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : undefined,
         terminalId: `signup_dup_face_${clientIp}`,
         purpose: "signup_duplicate_check",
-        maxDistance: 0.45,
+        maxDistance: 0.47,
       });
       if (result.statusCode === 429) {
         return res.status(429).json({ ok: false, biometricExists: false, error: result.reason });
@@ -1859,6 +1859,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         ok: true,
         mode: "face",
         biometricExists: matched,
+        checkedCount: Number(result.checkedCount ?? 0),
         confidencePct: matched ? result.confidencePct : 0,
         maskedHint: matched ? maskBiometricOwnerHint(result.customer?.name, result.customer?.phone) : "",
         message: matched
@@ -1939,7 +1940,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : rawPhone || undefined,
           terminalId: `signup_reg_face_${clientIp}`,
           purpose: "signup_duplicate_check",
-          maxDistance: 0.45,
+          maxDistance: 0.47,
         }).catch(() => null);
         if (faceRes?.matched && faceRes.customer) {
           biometricExists = true;
