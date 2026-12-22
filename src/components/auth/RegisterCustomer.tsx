@@ -165,6 +165,12 @@ export default function RegisterCustomer() {
   const liveFaceStableCountRef = useRef(0);
   const livePalmStableCountRef = useRef(0);
   const isBackgroundProbingRef = useRef(false);
+  const bioCheckEpochRef = useRef(0);
+  const lastMatchedFaceDescRef = useRef<number[] | null>(null);
+  const lastFaceSeenAtRef = useRef(0);
+  const noFaceFramesRef = useRef(0);
+  const lastPalmSeenAtRef = useRef(0);
+  const noPalmFramesRef = useRef(0);
   const localPhotoDescCacheRef = useRef<Map<string, number[]>>(new Map());
 
   faceStageIdxRef.current = faceStageIdx;
@@ -199,6 +205,10 @@ export default function RegisterCustomer() {
     liveFaceStableCountRef.current = 0;
     livePalmStableCountRef.current = 0;
     isBackgroundProbingRef.current = false;
+    bioCheckEpochRef.current += 1;
+    lastMatchedFaceDescRef.current = null;
+    noFaceFramesRef.current = 0;
+    noPalmFramesRef.current = 0;
     setDuplicateBioMsg(null);
     setDuplicateBioHint(null);
     setFaceRegistryStatus('idle');
@@ -223,7 +233,8 @@ export default function RegisterCustomer() {
     descriptor: number[],
     handedness?: 'Left' | 'Right' | 'Any',
     alternateDescriptor?: number[]
-  ): Promise<{ exists: boolean; message?: string; maskedHint?: string }> => {
+  ): Promise<{ exists: boolean; message?: string; maskedHint?: string; stale?: boolean }> => {
+    const myEpoch = bioCheckEpochRef.current;
     setIsCheckingDuplicateBio(true);
     setFaceRegistryStatus('checking');
     faceRegistryStatusRef.current = 'checking';
@@ -242,7 +253,13 @@ export default function RegisterCustomer() {
         },
         { retries: 2, timeoutMs: 11000, retryUnsafe: true }
       );
+      if (myEpoch !== bioCheckEpochRef.current) {
+        return { exists: false, stale: true };
+      }
       const json = await res.json().catch(() => null);
+      if (myEpoch !== bioCheckEpochRef.current) {
+        return { exists: false, stale: true };
+      }
       if (json?.biometricExists) {
         const msg =
           String(json.message || '') ||
@@ -251,6 +268,7 @@ export default function RegisterCustomer() {
             : 'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login).');
         setFaceRegistryStatus('registered');
         faceRegistryStatusRef.current = 'registered';
+        if (mode === 'face') lastMatchedFaceDescRef.current = descriptor.slice();
         setDuplicateBioMsg(msg);
         setDuplicateBioHint(json.maskedHint ? String(json.maskedHint) : null);
         return { exists: true, message: msg, maskedHint: json.maskedHint };
@@ -302,11 +320,15 @@ export default function RegisterCustomer() {
                 }
               }
               if (bestDist <= 0.47 && bestCos >= 0.885) {
+                if (myEpoch !== bioCheckEpochRef.current) {
+                  return { exists: false, stale: true };
+                }
                 const hint = maskLocalOwnerHint(cust.name, cust.phone);
                 const msg =
                   'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) badala ya kufungua akaunti mpya.';
                 setFaceRegistryStatus('registered');
                 faceRegistryStatusRef.current = 'registered';
+                lastMatchedFaceDescRef.current = descriptor.slice();
                 setDuplicateBioMsg(msg);
                 setDuplicateBioHint(hint);
                 return { exists: true, message: msg, maskedHint: hint };
@@ -356,28 +378,39 @@ export default function RegisterCustomer() {
         }
       }
 
+      if (myEpoch !== bioCheckEpochRef.current) {
+        return { exists: false, stale: true };
+      }
       if (res.ok) {
         setFaceRegistryStatus('new');
         faceRegistryStatusRef.current = 'new';
+        setDuplicateBioMsg(null);
+        setDuplicateBioHint(null);
+        lastMatchedFaceDescRef.current = null;
       } else {
         setFaceRegistryStatus('idle');
         faceRegistryStatusRef.current = 'idle';
       }
       return { exists: false };
     } catch {
+      if (myEpoch !== bioCheckEpochRef.current) {
+        return { exists: false, stale: true };
+      }
       setFaceRegistryStatus('idle');
       faceRegistryStatusRef.current = 'idle';
       return { exists: false };
     } finally {
-      setIsCheckingDuplicateBio(false);
+      if (myEpoch === bioCheckEpochRef.current) {
+        setIsCheckingDuplicateBio(false);
+      }
     }
   };
 
-  const probeLiveBiometricRegistration = async (mode: 'face' | 'palm') => {
+  const probeLiveBiometricRegistration = async (mode: 'face' | 'palm', recheckAfterDuplicate = false) => {
     if (
       isBackgroundProbingRef.current ||
       isCheckingStageRef.current ||
-      duplicateBioMsgRef.current ||
+      (!recheckAfterDuplicate && duplicateBioMsgRef.current) ||
       !videoRef.current ||
       videoRef.current.readyState < 2 ||
       videoRef.current.videoWidth === 0
@@ -385,14 +418,15 @@ export default function RegisterCustomer() {
       return;
     }
     const now = Date.now();
-    if (now - lastLiveProbeAtRef.current < 3200) return;
+    const minInterval = recheckAfterDuplicate ? 2200 : 3200;
+    if (now - lastLiveProbeAtRef.current < minInterval) return;
     lastLiveProbeAtRef.current = now;
     isBackgroundProbingRef.current = true;
     const isMirrored = cameraFacingRef.current === 'user';
 
     try {
       if (mode === 'face') {
-        const { captureFrozenVideoCanvas, extractFaceBiometrics } = await import('../../lib/faceBiometrics');
+        const { captureFrozenVideoCanvas, extractFaceBiometrics, euclideanDistance } = await import('../../lib/faceBiometrics');
         const primaryCanvas = captureFrozenVideoCanvas(videoRef.current, isMirrored, 640);
         const altCanvas = captureFrozenVideoCanvas(videoRef.current, !isMirrored, 640);
         if (!primaryCanvas) return;
@@ -406,6 +440,25 @@ export default function RegisterCustomer() {
           enforceQuality: true,
         });
         if (!res.ok) return;
+
+        // If we are currently displaying a previous person's "already registered" warning,
+        // skip re-hitting the server when the exact same face is still standing there.
+        if (recheckAfterDuplicate && lastMatchedFaceDescRef.current) {
+          const samePersonDist = euclideanDistance(lastMatchedFaceDescRef.current, res.descriptor);
+          if (samePersonDist <= 0.48) {
+            return;
+          }
+          // A different face stepped in — clear previous person's lock immediately before checking!
+          bioCheckEpochRef.current += 1;
+          lastMatchedFaceDescRef.current = null;
+          faceSamplesRef.current = [];
+          faceStageIdxRef.current = 0;
+          setFaceStageIdx(0);
+          setDuplicateBioMsg(null);
+          setDuplicateBioHint(null);
+          setFaceRegistryStatus('idle');
+          faceRegistryStatusRef.current = 'idle';
+        }
 
         const altRes = altCanvas
           ? await extractFaceBiometrics(altCanvas, {
@@ -422,9 +475,12 @@ export default function RegisterCustomer() {
           undefined,
           altRes?.ok ? altRes.descriptor : undefined
         );
+        if (dup.stale) return;
         if (dup.exists) {
           toast.error(dup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });
           speakPrompt('Tahadhari: Uso huu tayari umesajiliwa kwenye PapoPay. Tafadhali ingia kwenye akaunti yako.');
+        } else if (recheckAfterDuplicate) {
+          toast.success('Uso mpya umegunduliwa! Unaweza kuendelea kujisajili.', { duration: 3000 });
         }
       } else {
         const { extractPalmBiometrics } = await import('../../lib/palmBiometrics');
@@ -532,6 +588,8 @@ export default function RegisterCustomer() {
     setIsVideoReady(false);
     isCheckingStageRef.current = false;
     steadyFramesRef.current = 0;
+    bioCheckEpochRef.current += 1;
+    lastMatchedFaceDescRef.current = null;
     stopMediaStream(streamRef.current, videoRef.current);
     streamRef.current = null;
     setIsCameraActive(false);
@@ -691,15 +749,56 @@ export default function RegisterCustomer() {
   const handleFaceTracked = (info: FaceTrackResult) => {
     setFaceTrackInfo(info);
 
-    if (
-      !isCameraActiveRef.current ||
-      bioMethodRef.current !== 'face' ||
-      Boolean(duplicateBioMsgRef.current) ||
-      !info.detected ||
-      info.spoofSuspected
-    ) {
+    if (!isCameraActiveRef.current || bioMethodRef.current !== 'face') {
       steadyFramesRef.current = 0;
       liveFaceStableCountRef.current = 0;
+      return;
+    }
+
+    // When the previous person steps out of frame, clear stale "already registered" alerts
+    // and discard any in-flight duplicate check so the next person starts completely fresh.
+    if (!info.detected) {
+      steadyFramesRef.current = 0;
+      liveFaceStableCountRef.current = 0;
+      noFaceFramesRef.current += 1;
+      const absentMs = Date.now() - lastFaceSeenAtRef.current;
+      if (
+        (duplicateBioMsgRef.current || faceRegistryStatusRef.current !== 'idle') &&
+        lastFaceSeenAtRef.current > 0 &&
+        noFaceFramesRef.current >= 4 &&
+        absentMs >= 900
+      ) {
+        bioCheckEpochRef.current += 1;
+        lastMatchedFaceDescRef.current = null;
+        faceSamplesRef.current = [];
+        faceStageIdxRef.current = 0;
+        setFaceStageIdx(0);
+        setDuplicateBioMsg(null);
+        setDuplicateBioHint(null);
+        setFaceRegistryStatus('idle');
+        faceRegistryStatusRef.current = 'idle';
+        setIsCheckingDuplicateBio(false);
+      }
+      return;
+    }
+
+    lastFaceSeenAtRef.current = Date.now();
+    noFaceFramesRef.current = 0;
+
+    if (info.spoofSuspected) {
+      steadyFramesRef.current = 0;
+      liveFaceStableCountRef.current = 0;
+      return;
+    }
+
+    // If a previous person's "already registered" alert is showing, keep gently probing
+    // so if a DIFFERENT (unregistered) person steps in directly without a blank gap,
+    // the old alert clears automatically!
+    if (duplicateBioMsgRef.current) {
+      steadyFramesRef.current = 0;
+      if (info.usingRealLandmarks && !isBackgroundProbingRef.current) {
+        probeLiveBiometricRegistration('face', true);
+      }
       return;
     }
 
@@ -756,14 +855,33 @@ export default function RegisterCustomer() {
 
   const handlePalmTracked = (info: PalmTrackResult) => {
     setPalmTrackInfo(info);
-    if (
-      !isCameraActiveRef.current ||
-      bioMethodRef.current !== 'palm' ||
-      Boolean(duplicateBioMsgRef.current) ||
-      !info.detected ||
-      !info.isPalmFacing ||
-      !info.usingRealLandmarks
-    ) {
+    if (!isCameraActiveRef.current || bioMethodRef.current !== 'palm') {
+      livePalmStableCountRef.current = 0;
+      return;
+    }
+    if (!info.detected) {
+      livePalmStableCountRef.current = 0;
+      noPalmFramesRef.current += 1;
+      const absentMs = Date.now() - lastPalmSeenAtRef.current;
+      if (
+        (duplicateBioMsgRef.current || faceRegistryStatusRef.current !== 'idle') &&
+        lastPalmSeenAtRef.current > 0 &&
+        noPalmFramesRef.current >= 4 &&
+        absentMs >= 900
+      ) {
+        bioCheckEpochRef.current += 1;
+        setDuplicateBioMsg(null);
+        setDuplicateBioHint(null);
+        setFaceRegistryStatus('idle');
+        faceRegistryStatusRef.current = 'idle';
+        setIsCheckingDuplicateBio(false);
+      }
+      return;
+    }
+    lastPalmSeenAtRef.current = Date.now();
+    noPalmFramesRef.current = 0;
+
+    if (Boolean(duplicateBioMsgRef.current) || !info.isPalmFacing || !info.usingRealLandmarks) {
       livePalmStableCountRef.current = 0;
       return;
     }
@@ -1709,7 +1827,7 @@ export default function RegisterCustomer() {
                                   onClick={resetFaceLiveness}
                                   className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold text-[11px] cursor-pointer"
                                 >
-                                  Jaribu Tena
+                                  Kagua Uso Mwingine
                                 </button>
                               </div>
                             </div>
