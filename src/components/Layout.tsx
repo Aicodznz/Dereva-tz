@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useAuth } from '../AuthContext';
 import { useCart } from '../CartContext';
 import { Button } from '@/components/ui/button';
@@ -11,9 +11,11 @@ import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { toast } from 'sonner';
 import { motion, AnimatePresence } from 'motion/react';
 import Header from './Header';
-import MayaAIChat from './MayaAIChat';
 import { useLanguage } from '../LanguageContext';
 import { useTheme } from '../ThemeContext';
+import { lazyWithRetry } from '../lib/lazyWithRetry';
+
+const MayaAIChat = lazyWithRetry(() => import('./MayaAIChat'));
 
 export default function Layout({ children }: { children?: React.ReactNode }) {
   const { profile, logout, signIn, user } = useAuth();
@@ -380,7 +382,9 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
       </AnimatePresence>
 
       {/* MAYA AI Floating Assistant */}
-      <MayaAIChat />
+      <Suspense fallback={null}>
+        <MayaAIChat />
+      </Suspense>
     </div>
   );
 }

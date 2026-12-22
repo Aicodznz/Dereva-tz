@@ -187,7 +187,7 @@ function AppContent() {
   }, []);
 
   React.useEffect(() => {
-    scheduleIdleBiometricPrefetch({ includePalm: true });
+    scheduleIdleBiometricPrefetch({ includePalm: false });
   }, []);
 
   React.useEffect(() => {

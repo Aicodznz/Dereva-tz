@@ -7,7 +7,8 @@ function isConstrainedConnection(): boolean {
   if (typeof navigator === 'undefined') return false;
   const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
   if (!conn) return false;
-  return Boolean(conn.saveData);
+  const eff = String(conn.effectiveType || '').toLowerCase();
+  return Boolean(conn.saveData || eff === 'slow-2g' || eff === '2g' || eff === '3g');
 }
 
 export async function triggerSwModelPrecache(force = false): Promise<void> {

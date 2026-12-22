@@ -8,3 +8,8 @@ coverage/
 !.env.example
 .papopay-bio-secrets.json
 .papopay-bio-vault.json
+.papopay-ledger-store.json
+meta_chat_history.json
+meta_customers_store.json
+meta_config.json
+

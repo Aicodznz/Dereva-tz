@@ -90,19 +90,19 @@ export default function AuthLayout({
       </div>
 
       {/* Top Navigation Bar */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto px-3 sm:px-8 pt-3 sm:pt-6 pb-1 flex items-center justify-between gap-3">
+      <header className="relative z-10 w-full max-w-6xl mx-auto px-3 sm:px-8 pt-2 sm:pt-6 pb-0.5 flex items-center justify-between gap-2">
         <Link
           to="/"
-          className="inline-flex items-center gap-2 min-h-[42px] px-3.5 py-2 rounded-xl bg-[#1b1c22] hover:bg-[#23252d] border border-white/[0.08] text-zinc-200 hover:text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors"
+          className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[42px] px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-[#1b1c22] hover:bg-[#23252d] border border-white/[0.08] text-zinc-200 hover:text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors"
         >
-          <ArrowLeft className="w-4 h-4 shrink-0" />
+          <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
           <span>Rudi Nyumbani</span>
         </Link>
 
         {topLink && (
           <Link
             to={topLink.to}
-            className={`inline-flex items-center min-h-[42px] px-4 py-2 rounded-xl bg-[#1b1c22] hover:bg-[#23252d] border border-white/[0.08] text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${palette.highlightText}`}
+            className={`inline-flex items-center min-h-[36px] sm:min-h-[42px] px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#1b1c22] hover:bg-[#23252d] border border-white/[0.08] text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors ${palette.highlightText}`}
           >
             {topLink.label}
           </Link>
@@ -110,26 +110,26 @@ export default function AuthLayout({
       </header>
 
       {/* Main Content Studio */}
-      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-3 sm:px-8 pt-2 pb-8 sm:py-8 flex items-start lg:items-center">
-        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-12 items-start">
+      <main className="relative z-10 flex-1 w-full max-w-6xl mx-auto px-3 sm:px-8 pt-1.5 pb-4 sm:py-8 flex items-start lg:items-center">
+        <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-2.5 lg:gap-12 items-start">
           {/* Left Column: Editorial Brand Context (Compact Header on Mobile, Full Panel on Desktop) */}
-          <section className="lg:col-span-5 lg:sticky lg:top-8 space-y-2.5 lg:space-y-5 text-center lg:text-left px-1 sm:px-0">
+          <section className="lg:col-span-5 lg:sticky lg:top-8 space-y-1.5 lg:space-y-5 text-center lg:text-left px-1 sm:px-0">
             <div className="flex justify-center lg:justify-start">
-              <div className="inline-flex items-center justify-center rounded-2xl bg-white px-3.5 py-1.5 sm:px-4 sm:py-2 shadow-lg">
+              <div className="inline-flex items-center justify-center rounded-xl sm:rounded-2xl bg-white px-2.5 py-1 sm:px-4 sm:py-2 shadow-lg">
                 <img
                   src="/brand/logo-full.png"
                   alt="Papo Hapo"
-                  className="h-8 sm:h-11 w-auto object-contain"
+                  className="h-7 sm:h-11 w-auto object-contain"
                 />
               </div>
             </div>
 
-            <div className="space-y-1 sm:space-y-2.5">
-              <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight text-balance">
+            <div className="space-y-0.5 sm:space-y-2.5">
+              <h1 className="text-xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight text-balance">
                 {title}
               </h1>
               {subtitle && (
-                <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed max-w-md mx-auto lg:mx-0 text-balance">
+                <p className="text-[11px] sm:text-sm text-zinc-400 leading-snug sm:leading-relaxed max-w-md mx-auto lg:mx-0 line-clamp-2 sm:line-clamp-none text-balance">
                   {subtitle}
                 </p>
               )}
@@ -167,7 +167,7 @@ export default function AuthLayout({
               className={`w-full ${wide ? 'max-w-xl' : 'max-w-md'}`}
             >
               <div
-                className={`bg-[#1e2027] border ${palette.cardBorder} rounded-2xl sm:rounded-[28px] p-4 sm:p-7 shadow-[0_24px_64px_rgba(0,0,0,0.48)]`}
+                className={`bg-[#1e2027] border ${palette.cardBorder} rounded-2xl sm:rounded-[28px] p-3.5 sm:p-7 shadow-[0_24px_64px_rgba(0,0,0,0.48)]`}
               >
                 {children}
               </div>

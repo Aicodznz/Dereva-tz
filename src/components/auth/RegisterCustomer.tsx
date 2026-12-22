@@ -1817,6 +1817,41 @@ export default function RegisterCustomer() {
                                   </div>
                                 );
                               })()}
+                              {(() => {
+                                if (!faceTrackInfo?.detected) {
+                                  return (
+                                    <p className="mt-2 rounded-lg bg-zinc-900/70 border border-white/10 px-2.5 py-1.5 text-[11px] text-zinc-300">
+                                      Weka uso wako katikati ya fremu na hakikisha kuna mwanga wa kutosha.
+                                    </p>
+                                  );
+                                }
+                                if (faceTrackInfo.brightness < 35) {
+                                  return (
+                                    <p className="mt-2 rounded-lg bg-amber-500/15 border border-amber-400/35 px-2.5 py-1.5 text-[11px] text-amber-200 font-medium">
+                                      Mwanga hafifu ({faceTrackInfo.brightness}%) — sogea karibu na dirisha au taa ili uso uonekane vizuri.
+                                    </p>
+                                  );
+                                }
+                                if (faceTrackInfo.brightness > 92) {
+                                  return (
+                                    <p className="mt-2 rounded-lg bg-amber-500/15 border border-amber-400/35 px-2.5 py-1.5 text-[11px] text-amber-200 font-medium">
+                                      Mwanga mkali sana — epuka jua au taa inayomulika moja kwa moja usoni.
+                                    </p>
+                                  );
+                                }
+                                if (!faceTrackInfo.qualityOk && faceTrackInfo.qualityHint) {
+                                  return (
+                                    <p className="mt-2 rounded-lg bg-cyan-500/15 border border-cyan-400/35 px-2.5 py-1.5 text-[11px] text-cyan-200 font-medium">
+                                      Kidokezo: {faceTrackInfo.qualityHint}
+                                    </p>
+                                  );
+                                }
+                                return (
+                                  <p className="mt-2 rounded-lg bg-emerald-500/15 border border-emerald-400/35 px-2.5 py-1.5 text-[11px] text-emerald-200 font-medium">
+                                    Mwanga &amp; ubora ni mzuri ({faceTrackInfo.brightness}%) — tulia kidogo.
+                                  </p>
+                                );
+                              })()}
                             </div>
                           )}
 

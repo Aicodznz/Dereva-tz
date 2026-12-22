@@ -665,11 +665,15 @@ export async function readResponseBytesWithLimit(
   return Buffer.from(arrBuf);
 }
 
+let warnedMissingMetaAppSecret = false;
+
 /**
  * Evaluates Meta X-Hub-Signature-256 policy:
  * - Whenever META_APP_SECRET is set, verification is strictly required (401 on failure).
- * - In production without META_APP_SECRET, requests fail closed (503) unless
- *   META_ALLOW_UNSIGNED_WEBHOOK=true is explicitly set.
+ * - If META_APP_SECRET is missing, requests fail closed (503) only when
+ *   META_REQUIRE_WEBHOOK_SIGNATURE=true is explicitly enabled (and
+ *   META_ALLOW_UNSIGNED_WEBHOOK=true is not set). Otherwise a warning is logged
+ *   once so existing live WhatsApp bots without META_APP_SECRET keep replying.
  */
 export function evaluateMetaWebhookSignaturePolicy(params: {
   appSecret: string;
@@ -678,11 +682,14 @@ export function evaluateMetaWebhookSignaturePolicy(params: {
   verifyFn: (raw: string | Buffer | undefined, sig: string, secret: string) => boolean;
   isProduction?: boolean;
   allowUnsigned?: boolean;
+  requireSignature?: boolean;
 }): { allowed: true } | { allowed: false; status: 401 | 503; error: string } {
   const secret = String(params.appSecret || '').trim();
   const isProd = params.isProduction ?? process.env.NODE_ENV === 'production';
   const allowUnsigned =
     params.allowUnsigned ?? String(process.env.META_ALLOW_UNSIGNED_WEBHOOK || '').trim() === 'true';
+  const requireSignature =
+    params.requireSignature ?? String(process.env.META_REQUIRE_WEBHOOK_SIGNATURE || '').trim() === 'true';
 
   if (secret) {
     if (!params.verifyFn(params.rawBody, params.signatureHeader, secret)) {
@@ -691,12 +698,19 @@ export function evaluateMetaWebhookSignaturePolicy(params: {
     return { allowed: true };
   }
 
-  if (isProd && !allowUnsigned) {
+  if (isProd && requireSignature && !allowUnsigned) {
     return {
       allowed: false,
       status: 503,
       error: 'Webhook signature verification is not configured',
     };
+  }
+
+  if (isProd && !allowUnsigned && !warnedMissingMetaAppSecret) {
+    warnedMissingMetaAppSecret = true;
+    console.warn(
+      '[Meta Webhook] WARNING: META_APP_SECRET is not set; accepting webhook request without X-Hub-Signature-256 verification. Set META_APP_SECRET in your server environment to enforce strict HMAC checks.'
+    );
   }
 
   return { allowed: true };

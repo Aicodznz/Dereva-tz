@@ -16,7 +16,7 @@
     "skipLibCheck": true,
     "isolatedModules": true,
     "moduleDetection": "force",
-    "allowJs": true,
+    "allowJs": false,
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
@@ -24,7 +24,26 @@
         "./*"
       ]
     },
-    "noEmit": false,
+    "noEmit": true,
     "types": ["vite/client", "node"]
-  }
+  },
+  "include": [
+    "src",
+    "api",
+    "components",
+    "lib/utils.ts",
+    "server.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "build",
+    "coverage",
+    "papo_hapo_grocery_vendor",
+    "python_kiosk_agent",
+    "scripts",
+    "public",
+    ".aistudio",
+    "lib/*.dart"
+  ]
 }
