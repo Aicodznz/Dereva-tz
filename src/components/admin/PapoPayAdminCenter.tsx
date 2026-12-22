@@ -180,6 +180,14 @@ export function PapoPayAdminCenter({
   const [walletReasonInput, setWalletReasonInput] = useState('');
   const [notifyWhatsApp, setNotifyWhatsApp] = useState(true);
 
+  // Single & Bulk Wallet Delete State
+  const [selectedWalletUids, setSelectedWalletUids] = useState<string[]>([]);
+  const [walletDeleteTarget, setWalletDeleteTarget] = useState<{
+    mode: 'single' | 'selected' | 'all_visible';
+    wallets: any[];
+  } | null>(null);
+  const [walletDeleteReason, setWalletDeleteReason] = useState('');
+
   // Create New Wallet Modal
   const [isCreateWalletOpen, setIsCreateWalletOpen] = useState(false);
   const [newWalletPhone, setNewWalletPhone] = useState('');
@@ -307,6 +315,56 @@ export function PapoPayAdminCenter({
     } catch (err: any) {
       toast.error(formatNetworkErrorSw(err));
       return false;
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const toggleWalletSelection = (uid: string) => {
+    setSelectedWalletUids((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
+  };
+
+  const handleConfirmDeleteWallets = async () => {
+    if (!walletDeleteTarget || walletDeleteTarget.wallets.length === 0) return;
+    const uids = walletDeleteTarget.wallets
+      .filter((w) => String(w?.role || '').toLowerCase() !== 'admin')
+      .map((w) => String(w.uid || ''))
+      .filter(Boolean);
+    if (uids.length === 0) {
+      toast.error('Akaunti za Admin haziwezi kufutwa.');
+      setWalletDeleteTarget(null);
+      return;
+    }
+    setBusyKey('delete-wallets');
+    try {
+      const headers = await getAdminHeaders(true);
+      const resp = await fetchWithRetry(
+        '/api/admin/papopay/wallets/delete',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            uids,
+            reason: walletDeleteReason.trim() || undefined,
+          }),
+        },
+        { retries: 0, timeoutMs: 25000 }
+      );
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        toast.error(json?.error || 'Imeshindikana kufuta pochi.');
+        return;
+      }
+      toast.success(json.message || 'Pochi zimefutwa kikamilifu.');
+      const deletedSet = new Set<string>(Array.isArray(json.deletedUids) ? json.deletedUids : uids);
+      setSelectedWalletUids((prev) => prev.filter((id) => !deletedSet.has(id)));
+      setWalletDeleteTarget(null);
+      setWalletDeleteReason('');
+      await fetchOverview(true);
+    } catch (err: any) {
+      toast.error(formatNetworkErrorSw(err));
     } finally {
       setBusyKey(null);
     }
@@ -1015,17 +1073,136 @@ export function PapoPayAdminCenter({
             </div>
           </div>
 
+          {(() => {
+            const visibleWallets = filteredWallets.slice(0, 100);
+            const deletableVisible = visibleWallets.filter(
+              (w) => String(w.role || '').toLowerCase() !== 'admin'
+            );
+            const selectedDeletable = filteredWallets.filter(
+              (w) =>
+                selectedWalletUids.includes(w.uid) &&
+                String(w.role || '').toLowerCase() !== 'admin'
+            );
+            const allVisibleChecked =
+              deletableVisible.length > 0 &&
+              deletableVisible.every((w) => selectedWalletUids.includes(w.uid));
+
+            return (
+              <div className="px-4 py-2.5 bg-neutral-50/80 dark:bg-neutral-800/40 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-3">
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none font-medium text-neutral-700 dark:text-neutral-200">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleChecked}
+                      disabled={deletableVisible.length === 0}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedWalletUids(deletableVisible.map((w) => w.uid));
+                        } else {
+                          setSelectedWalletUids([]);
+                        }
+                      }}
+                      className="w-4 h-4 rounded border-neutral-300 text-red-600 focus:ring-red-500 cursor-pointer"
+                    />
+                    <span>Chagua zote ({deletableVisible.length})</span>
+                  </label>
+                  {selectedDeletable.length > 0 && (
+                    <span className="text-red-600 dark:text-red-400 font-semibold">
+                      Imechaguliwa: {selectedDeletable.length}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedDeletable.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedWalletUids([])}
+                        className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 cursor-pointer"
+                      >
+                        Ondoa uchaguzi
+                      </button>
+                      <Button
+                        size="sm"
+                        disabled={busyKey === 'delete-wallets'}
+                        onClick={() => {
+                          setWalletDeleteReason('');
+                          setWalletDeleteTarget({
+                            mode: 'selected',
+                            wallets: selectedDeletable,
+                          });
+                        }}
+                        className="h-8 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Futa Zilizochaguliwa ({selectedDeletable.length})</span>
+                      </Button>
+                    </>
+                  )}
+                  {deletableVisible.length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busyKey === 'delete-wallets'}
+                      onClick={() => {
+                        setWalletDeleteReason('');
+                        const allFilteredDeletable = filteredWallets.filter(
+                          (w) => String(w.role || '').toLowerCase() !== 'admin'
+                        );
+                        setWalletDeleteTarget({
+                          mode: 'all_visible',
+                          wallets: allFilteredDeletable,
+                        });
+                      }}
+                      className="h-8 px-3 rounded-xl text-xs font-semibold text-red-600 border-red-200 hover:bg-red-50 dark:border-red-900/60 dark:hover:bg-red-950/40 gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        Futa Zote (
+                        {
+                          filteredWallets.filter(
+                            (w) => String(w.role || '').toLowerCase() !== 'admin'
+                          ).length
+                        }
+                        )
+                      </span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Mobile Wallets List */}
           <div className="md:hidden divide-y divide-neutral-100 dark:divide-neutral-800">
-            {filteredWallets.slice(0, 100).map((w) => (
-              <div key={w.uid} className="p-4 space-y-2.5 text-xs">
+            {filteredWallets.slice(0, 100).map((w) => {
+              const isAdminRow = String(w.role || '').toLowerCase() === 'admin';
+              const isChecked = selectedWalletUids.includes(w.uid);
+              return (
+              <div
+                key={w.uid}
+                className={`p-4 space-y-2.5 text-xs ${
+                  isChecked ? 'bg-red-50/50 dark:bg-red-950/20' : ''
+                }`}
+              >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-bold text-sm text-neutral-900 dark:text-white truncate">
-                      {w.displayName}
-                    </div>
-                    <div className="text-[11px] font-mono tabular-nums text-neutral-500 mt-0.5">
-                      {w.walletId} {w.username ? `· ${w.username}` : ''} · {w.phone || '-'}
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      disabled={isAdminRow}
+                      onChange={() => toggleWalletSelection(w.uid)}
+                      title={isAdminRow ? 'Akaunti ya Admin imelindwa' : 'Chagua pochi hii'}
+                      className="mt-1 w-4 h-4 rounded border-neutral-300 text-red-600 focus:ring-red-500 cursor-pointer disabled:opacity-30 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-neutral-900 dark:text-white truncate">
+                        {w.displayName}
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-neutral-500 mt-0.5">
+                        {w.walletId} {w.username ? `· ${w.username}` : ''} · {w.phone || '-'}
+                      </div>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
@@ -1092,9 +1269,25 @@ export function PapoPayAdminCenter({
                   >
                     {w.walletFrozen ? 'Fungua' : 'Zuia'}
                   </Button>
+                  {!isAdminRow && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busyKey === 'delete-wallets'}
+                      onClick={() => {
+                        setWalletDeleteReason('');
+                        setWalletDeleteTarget({ mode: 'single', wallets: [w] });
+                      }}
+                      className="min-h-[36px] h-9 px-2.5 rounded-xl text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 whitespace-nowrap gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Futa</span>
+                    </Button>
+                  )}
                 </div>
               </div>
-            ))}
+              );
+            })}
             {!loading && filteredWallets.length === 0 && (
               <p className="py-10 text-center text-xs text-neutral-400">
                 Hakuna PapoWallet iliyopatikana kwa kichujio hiki.
@@ -1106,6 +1299,9 @@ export function PapoPayAdminCenter({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 bg-neutral-50/70 dark:bg-neutral-800/40">
+                  <th className="py-3 pl-4 pr-2 w-10">
+                    <span className="sr-only">Chagua</span>
+                  </th>
                   <th className="py-3 px-4 font-semibold">Mteja / Wallet ID</th>
                   <th className="py-3 px-4 font-semibold">Mawasiliano</th>
                   <th className="py-3 px-4 font-semibold text-right">Salio Kuu (TZS)</th>
@@ -1116,8 +1312,28 @@ export function PapoPayAdminCenter({
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {filteredWallets.slice(0, 100).map((w) => (
-                  <tr key={w.uid} className="hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30">
+                {filteredWallets.slice(0, 100).map((w) => {
+                  const isAdminRow = String(w.role || '').toLowerCase() === 'admin';
+                  const isChecked = selectedWalletUids.includes(w.uid);
+                  return (
+                  <tr
+                    key={w.uid}
+                    className={
+                      isChecked
+                        ? 'bg-red-50/50 dark:bg-red-950/20'
+                        : 'hover:bg-neutral-50/80 dark:hover:bg-neutral-800/30'
+                    }
+                  >
+                    <td className="py-3 pl-4 pr-2">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        disabled={isAdminRow}
+                        onChange={() => toggleWalletSelection(w.uid)}
+                        title={isAdminRow ? 'Akaunti ya Admin imelindwa' : 'Chagua pochi hii'}
+                        className="w-4 h-4 rounded border-neutral-300 text-red-600 focus:ring-red-500 cursor-pointer disabled:opacity-30"
+                      />
+                    </td>
                     <td className="py-3 px-4">
                       <div className="font-semibold text-neutral-900 dark:text-white">{w.displayName}</div>
                       <div className="text-[11px] font-mono text-neutral-500 mt-0.5">
@@ -1201,13 +1417,29 @@ export function PapoPayAdminCenter({
                         >
                           {w.walletFrozen ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                         </Button>
+                        {!isAdminRow && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busyKey === 'delete-wallets'}
+                            onClick={() => {
+                              setWalletDeleteReason('');
+                              setWalletDeleteTarget({ mode: 'single', wallets: [w] });
+                            }}
+                            className="h-8 px-2 rounded-lg text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 whitespace-nowrap cursor-pointer"
+                            title="Futa Pochi Hii"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {!loading && filteredWallets.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-neutral-400">
+                    <td colSpan={8} className="py-10 text-center text-neutral-400">
                       Hakuna PapoWallet iliyopatikana kwa kichujio hiki.
                     </td>
                   </tr>
@@ -3972,6 +4204,120 @@ export function PapoPayAdminCenter({
           </div>
         </div>
       )}
+
+      {/* Confirm Single / Bulk Delete Wallets Modal */}
+      {walletDeleteTarget && (() => {
+        const targetCount = walletDeleteTarget.wallets.length;
+        const totalBalance = walletDeleteTarget.wallets.reduce(
+          (sum, w) => sum + Number(w.walletBalance || 0),
+          0
+        );
+        const totalEscrow = walletDeleteTarget.wallets.reduce(
+          (sum, w) => sum + Number(w.reservedBalance || 0),
+          0
+        );
+        const single = targetCount === 1 ? walletDeleteTarget.wallets[0] : null;
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-red-100 dark:bg-red-950/60 text-red-600 flex items-center justify-center shrink-0">
+                    <Trash2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                      {single
+                        ? `Futa Pochi: ${single.displayName || single.walletId}`
+                        : `Futa Pochi ${targetCount} kwa Pamoja`}
+                    </h4>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">
+                      Hatua hii itafuta rekodi za pochi, username, na data za uso za akaunti hizi.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWalletDeleteTarget(null)}
+                  className="text-neutral-400 hover:text-neutral-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {(totalBalance > 0 || totalEscrow > 0) && (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+                  <div className="font-bold">Tahadhari: Kuna salio kwenye pochi hizi!</div>
+                  <div>
+                    Salio Kuu: <span className="font-mono font-bold">TZS {totalBalance.toLocaleString()}</span>
+                    {totalEscrow > 0 && (
+                      <>
+                        {' · '}Escrow: <span className="font-mono font-bold">TZS {totalEscrow.toLocaleString()}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 p-3 text-[11px] text-neutral-600 dark:text-neutral-300 space-y-1 max-h-36 overflow-y-auto">
+                {walletDeleteTarget.wallets.slice(0, 12).map((w) => (
+                  <div key={w.uid} className="flex items-center justify-between gap-2">
+                    <span className="font-medium truncate">
+                      {w.displayName || w.walletId} {w.phone ? `· ${w.phone}` : ''}
+                    </span>
+                    <span className="font-mono text-neutral-500 shrink-0">
+                      TZS {Number(w.walletBalance || 0).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+                {targetCount > 12 && (
+                  <div className="text-neutral-400 pt-1">
+                    ...na pochi nyingine {targetCount - 12}.
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <Label className="text-xs text-neutral-500">Sababu (Hiari)</Label>
+                <Input
+                  value={walletDeleteReason}
+                  onChange={(e) => setWalletDeleteReason(e.target.value)}
+                  placeholder="Mfano: Akaunti za majaribio / nakala"
+                  className="mt-1 h-9 rounded-xl text-xs"
+                />
+              </div>
+
+              <p className="text-[11px] text-neutral-500">
+                Akaunti za <strong>Admin</strong> zinalindwa na hazitafutwa.
+              </p>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  variant="outline"
+                  onClick={() => setWalletDeleteTarget(null)}
+                  className="h-9 rounded-xl text-xs cursor-pointer"
+                >
+                  Ghairi
+                </Button>
+                <Button
+                  disabled={busyKey === 'delete-wallets'}
+                  onClick={handleConfirmDeleteWallets}
+                  className="h-9 px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold gap-1.5 cursor-pointer"
+                >
+                  {busyKey === 'delete-wallets' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {single ? 'Ndio, Futa Pochi' : `Ndio, Futa Zote (${targetCount})`}
+                  </span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

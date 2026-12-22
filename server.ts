@@ -117,6 +117,7 @@ import {
   adminManagePaymentLink,
   adminManageTerminalAndRequest,
   adminManageWakala,
+  adminDeleteWallets,
   adminPerformWalletAction,
   getPapoPayAdminOverview,
 } from "./api/_lib/papopayAdmin";
@@ -4493,6 +4494,36 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       return res.json(result);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Wallet action failed" });
+    }
+  });
+
+  // PapoPay Admin Delete Single or Multiple Wallets (Admin accounts protected)
+  app.post("/api/admin/papopay/wallets/delete", async (req, res) => {
+    try {
+      const authRes = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in authRes) {
+        return res.status(authRes.status).json({ ok: false, error: authRes.error });
+      }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+      const body = req.body || {};
+      const uids = Array.isArray(body.uids)
+        ? body.uids
+        : body.uid
+        ? [String(body.uid)]
+        : [];
+      const result = await adminDeleteWallets(dbAdmin, {
+        uids,
+        reason: body.reason,
+        actorUid: authRes.admin.uid,
+        actorEmail: authRes.admin.email,
+        callerIdToken: callerIdToken || undefined,
+      });
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindikana kufuta pochi" });
     }
   });
 

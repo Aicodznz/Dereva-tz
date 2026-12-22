@@ -697,7 +697,8 @@ export type AdminWalletAction =
   | 'approve_kyc'
   | 'revoke_kyc'
   | 'activate_wallet'
-  | 'create_wallet';
+  | 'create_wallet'
+  | 'delete_wallet';
 
 export async function adminPerformWalletAction(
   dbAdmin: any,
@@ -1105,7 +1106,181 @@ export async function adminPerformWalletAction(
     };
   }
 
+  if (params.action === 'delete_wallet') {
+    return adminDeleteWallets(dbAdmin, {
+      uids: [targetUid],
+      reason,
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+    });
+  }
+
   return { ok: false, error: 'Hatua ya pochi haijatambuliwa.' };
+}
+
+export async function adminDeleteWallets(
+  dbAdmin: any,
+  params: {
+    uids: string[];
+    reason?: string;
+    actorUid: string;
+    actorEmail?: string;
+    callerIdToken?: string;
+  }
+): Promise<{
+  ok: boolean;
+  message?: string;
+  error?: string;
+  deletedCount?: number;
+  skippedProtected?: number;
+  failedCount?: number;
+  deletedUids?: string[];
+}> {
+  if (!dbAdmin) return { ok: false, error: 'Database haipatikani.' };
+  const rawUids = Array.isArray(params.uids) ? params.uids : [];
+  const uniqueUids = Array.from(
+    new Set(
+      rawUids
+        .map((id) => String(id || '').trim())
+        .filter((id) => id.length > 0 && id.length <= 160 && !id.includes('/'))
+    )
+  ).slice(0, 200);
+
+  if (uniqueUids.length === 0) {
+    return { ok: false, error: 'Hakuna pochi iliyochaguliwa ya kufuta.' };
+  }
+
+  const reason = String(params.reason || '').trim().slice(0, 180);
+  const deletedUids: string[] = [];
+  let skippedProtected = 0;
+  let failedCount = 0;
+
+  for (const uid of uniqueUids) {
+    if (uid === params.actorUid) {
+      skippedProtected += 1;
+      continue;
+    }
+
+    try {
+      const userRef = dbAdmin.collection('users').doc(uid);
+      let snap = await userRef.get().catch(() => null);
+      let docData: Record<string, any> = snap?.exists ? snap.data() || {} : {};
+
+      if (!snap?.exists && !isFirebaseAdminSdkReady() && params.callerIdToken) {
+        const restDoc = await firestoreRestGetDoc('users', uid, params.callerIdToken).catch(() => null);
+        if (restDoc) {
+          docData = restDoc;
+        }
+      }
+
+      const roleLower = String(docData.role || '').trim().toLowerCase();
+      if (roleLower === 'admin') {
+        skippedProtected += 1;
+        continue;
+      }
+
+      const unameLower = String(docData.usernameLower || docData.username || '')
+        .trim()
+        .replace(/^@/, '')
+        .toLowerCase();
+      const canonicalWalletId = String(docData.walletId || '').trim();
+      const phone = String(docData.phone || docData.phoneNumber || '').trim();
+
+      // Remove secondary lookup indexes cleanly (best effort)
+      if (unameLower) {
+        await dbAdmin.collection('usernames').doc(unameLower).delete().catch(() => {});
+        deleteInMemoryFirestoreDoc('usernames', unameLower);
+      }
+      if (canonicalWalletId) {
+        await dbAdmin.collection('wallet_ids').doc(canonicalWalletId).delete().catch(() => {});
+        deleteInMemoryFirestoreDoc('wallet_ids', canonicalWalletId);
+      }
+
+      // Remove biometric mirror entry so deleted user does not block future face enrollment
+      try {
+        deleteWakalaFaceMirrorUser(uid, phone || undefined);
+      } catch {
+        // Non-fatal
+      }
+
+      // Delete from Firestore via Admin SDK or REST fallback, plus local memory store
+      let deletedRemote = false;
+      try {
+        await userRef.delete();
+        deletedRemote = true;
+      } catch {
+        deletedRemote = false;
+      }
+      if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+        const restDeleted = await adminPatchOrDeleteFirestoreUserRest(
+          uid,
+          params.callerIdToken,
+          null,
+          true
+        ).catch(() => false);
+        deletedRemote = deletedRemote || restDeleted;
+      }
+      deleteInMemoryFirestoreDoc('users', uid);
+
+      if (deletedRemote || !isFirebaseAdminSdkReady()) {
+        deletedUids.push(uid);
+      } else {
+        failedCount += 1;
+      }
+    } catch {
+      failedCount += 1;
+    }
+  }
+
+  if (deletedUids.length === 0 && skippedProtected > 0 && failedCount === 0) {
+    return {
+      ok: false,
+      error: 'Akaunti za Admin haziwezi kufutwa kwa usalama wa mfumo.',
+      deletedCount: 0,
+      skippedProtected,
+      failedCount,
+      deletedUids: [],
+    };
+  }
+
+  if (deletedUids.length > 0) {
+    await writeAuditLog(dbAdmin, {
+      action: 'ADMIN_WALLETS_DELETED',
+      actorUid: params.actorUid,
+      actorEmail: params.actorEmail,
+      targetUid: deletedUids.length === 1 ? deletedUids[0] : undefined,
+      details: {
+        deletedCount: deletedUids.length,
+        skippedProtected,
+        failedCount,
+        reason: reason || undefined,
+        sampleUids: deletedUids.slice(0, 20),
+      },
+    });
+  }
+
+  const parts: string[] = [];
+  if (deletedUids.length === 1) {
+    parts.push('Pochi 1 imefutwa kikamilifu.');
+  } else {
+    parts.push(`Pochi ${deletedUids.length} zimefutwa kikamilifu.`);
+  }
+  if (skippedProtected > 0) {
+    parts.push(`(${skippedProtected} ya Admin imelindwa)`);
+  }
+  if (failedCount > 0) {
+    parts.push(`(${failedCount} zimeshindikana)`);
+  }
+
+  return {
+    ok: deletedUids.length > 0,
+    deletedCount: deletedUids.length,
+    skippedProtected,
+    failedCount,
+    deletedUids,
+    message: parts.join(' '),
+    ...(deletedUids.length === 0 ? { error: 'Imeshindikana kufuta pochi zilizochaguliwa.' } : {}),
+  };
 }
 
 async function resolveOrProvisionPartnerUser(
