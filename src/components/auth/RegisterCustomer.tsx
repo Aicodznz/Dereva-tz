@@ -154,6 +154,7 @@ export default function RegisterCustomer() {
   >([]);
   const steadyFramesRef = useRef(0);
   const stageBlinkBaseRef = useRef(0);
+  const stageOpenEarRef = useRef(0);
   const isCheckingStageRef = useRef(false);
   const isCameraActiveRef = useRef(false);
   const bioMethodRef = useRef<BiometricEnrollMethod>('face');
@@ -200,6 +201,7 @@ export default function RegisterCustomer() {
     faceSamplesRef.current = [];
     steadyFramesRef.current = 0;
     stageBlinkBaseRef.current = 0;
+    stageOpenEarRef.current = 0;
     isCheckingStageRef.current = false;
     lastLiveProbeAtRef.current = 0;
     liveFaceStableCountRef.current = 0;
@@ -386,18 +388,25 @@ export default function RegisterCustomer() {
         faceRegistryStatusRef.current = 'new';
         setDuplicateBioMsg(null);
         setDuplicateBioHint(null);
+        setCameraError(null);
         lastMatchedFaceDescRef.current = null;
       } else {
         setFaceRegistryStatus('idle');
         faceRegistryStatusRef.current = 'idle';
+        setCameraError(
+          `Seva imeshindwa kukagua uso (HTTP ${res.status}). Hakikisha mtandao upo sawa au jaribu tena.`
+        );
       }
       return { exists: false };
-    } catch {
+    } catch (err: any) {
       if (myEpoch !== bioCheckEpochRef.current) {
         return { exists: false, stale: true };
       }
       setFaceRegistryStatus('idle');
       faceRegistryStatusRef.current = 'idle';
+      setCameraError(
+        `Hitilafu ya mtandao wakati wa kukagua uso: ${formatNetworkErrorSw(err)}`
+      );
       return { exists: false };
     } finally {
       if (myEpoch === bioCheckEpochRef.current) {
@@ -498,6 +507,9 @@ export default function RegisterCustomer() {
           speakPrompt('Tahadhari: Kiganja hiki tayari kimesajiliwa kwenye PapoPay.');
         }
       }
+    } catch (err: any) {
+      const msg = err?.message ? String(err.message) : 'Imeshindikana kuchambua picha ya kamera.';
+      setCameraError(`Hitilafu ya kamera/AI: ${msg}`);
     } finally {
       isBackgroundProbingRef.current = false;
     }
@@ -642,9 +654,11 @@ export default function RegisterCustomer() {
       });
 
       if (!res.ok) {
-        if (manualTrigger || res.reason === 'multiple_faces') {
+        if (manualTrigger || (res.reason && res.reason !== 'no_face')) {
           setCameraError(res.message);
-          toast.error(res.message, { icon: '⚠️' });
+          if (manualTrigger || res.reason === 'multiple_faces') {
+            toast.error(res.message, { icon: '⚠️' });
+          }
         }
         return;
       }
@@ -708,6 +722,8 @@ export default function RegisterCustomer() {
         faceStageIdxRef.current = nextIdx;
         setFaceStageIdx(nextIdx);
         stageBlinkBaseRef.current = currentBlinkCount;
+        stageOpenEarRef.current =
+          faceTrackInfo?.ear && faceTrackInfo.ear >= 0.24 ? faceTrackInfo.ear : 0;
         const nextStage = SIGNUP_FACE_STAGES[nextIdx];
         toast.success(`Hatua ${idx + 1}/5 Imekamilika ✓`, { duration: 1800 });
         speakPrompt(
@@ -740,6 +756,10 @@ export default function RegisterCustomer() {
         speakPrompt('Hongera! Uso na uhai wako vimethibitishwa kikamilifu.');
         toast.success(`Uso na hatua 5 za uhai zimenasa kikamilifu (${res.confidence}% uhakika)!`, { icon: '📸' });
       }
+    } catch (err: any) {
+      const msg = err?.message ? String(err.message) : 'Imeshindikana kuchambua hatua ya uso.';
+      setCameraError(`Hitilafu ya kamera/AI: ${msg}`);
+      if (manualTrigger) toast.error(`Hitilafu ya kamera/AI: ${msg}`, { icon: '⚠️' });
     } finally {
       isCheckingStageRef.current = false;
       setIsExtractingBio(false);
@@ -830,9 +850,17 @@ export default function RegisterCustomer() {
     if (stage.id === 'frontal') {
       stageMet = info.usingRealLandmarks && info.qualityOk && Math.abs(info.headYaw) <= 13;
     } else if (stage.id === 'blink') {
+      if (info.ear >= 0.245 && info.ear <= 0.45 && info.ear > stageOpenEarRef.current) {
+        stageOpenEarRef.current = info.ear;
+      }
+      const relativeBlinkDrop =
+        stageOpenEarRef.current >= 0.245 && stageOpenEarRef.current - info.ear >= 0.028;
       stageMet =
         info.usingRealLandmarks &&
-        (info.blinkCount > stageBlinkBaseRef.current || info.isBlinking || info.ear < 0.228);
+        (info.blinkCount > stageBlinkBaseRef.current ||
+          info.isBlinking ||
+          info.ear < 0.242 ||
+          relativeBlinkDrop);
       requiredSteady = 1;
     } else if (stage.id === 'smile') {
       stageMet = info.usingRealLandmarks && (info.isSmiling || info.smileScore >= 0.38);
@@ -905,13 +933,19 @@ export default function RegisterCustomer() {
     if (bioMethod === 'face') {
       const stage = SIGNUP_FACE_STAGES[faceStageIdx];
       if (stage && stage.id !== 'frontal' && faceTrackInfo?.detected) {
-        if (
-          stage.id === 'blink' &&
-          !(faceTrackInfo.blinkCount > stageBlinkBaseRef.current || faceTrackInfo.isBlinking || faceTrackInfo.ear < 0.228)
-        ) {
-          toast.info('Pepesa macho yako kwanza (funga na kufungua macho) mbele ya kamera.');
-          speakPrompt('Pepesa macho yako mbele ya kamera.');
-          return;
+        if (stage.id === 'blink') {
+          const relativeBlinkDrop =
+            stageOpenEarRef.current >= 0.245 && stageOpenEarRef.current - faceTrackInfo.ear >= 0.028;
+          const blinked =
+            faceTrackInfo.blinkCount > stageBlinkBaseRef.current ||
+            faceTrackInfo.isBlinking ||
+            faceTrackInfo.ear < 0.242 ||
+            relativeBlinkDrop;
+          if (!blinked) {
+            toast.info('Pepesa macho yako kwanza (funga macho kwa sekunde 1 kisha fungua) mbele ya kamera.');
+            speakPrompt('Pepesa macho yako mbele ya kamera.');
+            return;
+          }
         }
         if (stage.id === 'smile' && !(faceTrackInfo.isSmiling || faceTrackInfo.smileScore >= 0.36)) {
           toast.info('Tabasamu au cheka kidogo kwanza mbele ya kamera.');
@@ -1698,6 +1732,8 @@ export default function RegisterCustomer() {
                                 className={`min-w-0 flex-1 text-center px-2 py-1 rounded-full text-[9px] sm:text-[10px] font-mono font-bold border truncate ${
                                   duplicateBioMsg || faceRegistryStatus === 'registered'
                                     ? 'bg-rose-950/90 text-rose-200 border-rose-400/50'
+                                    : cameraError
+                                    ? 'bg-rose-950/95 text-rose-200 border-rose-400/70'
                                     : isCheckingDuplicateBio || faceRegistryStatus === 'checking'
                                     ? 'bg-cyan-950/90 text-cyan-200 border-cyan-400/40'
                                     : faceRegistryStatus === 'new'
@@ -1715,6 +1751,8 @@ export default function RegisterCustomer() {
                               >
                                 {duplicateBioMsg || faceRegistryStatus === 'registered'
                                   ? 'TAYARI UMESAJILIWA!'
+                                  : cameraError
+                                  ? `KOSA: ${cameraError}`
                                   : isCheckingDuplicateBio || faceRegistryStatus === 'checking'
                                   ? 'INAKAGUA USAJILI...'
                                   : faceRegistryStatus === 'new'
@@ -1829,6 +1867,47 @@ export default function RegisterCustomer() {
                                 >
                                   Kagua Uso Mwingine
                                 </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Immediate Camera / AI / Network Error Banner Right Under Viewfinder */}
+                          {cameraError && !duplicateBioMsg && (
+                            <div className="p-3 rounded-xl bg-rose-950/75 border-2 border-rose-500/60 text-xs text-rose-100 space-y-2 shadow-lg shadow-rose-950/40">
+                              <div className="flex items-start gap-2">
+                                <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <p className="font-extrabold text-rose-200 text-[11px] uppercase tracking-wide">
+                                    Kuna Tatizo Kwenye Kamera / Ukaguzi
+                                  </p>
+                                  <p className="font-medium text-rose-100 leading-snug">{cameraError}</p>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCameraError(null);
+                                    resetFaceLiveness();
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold text-[11px] cursor-pointer"
+                                >
+                                  Jaribu Tena
+                                </button>
+                                {bioMethod === 'face' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setBioMethod('palm');
+                                      setCameraError(null);
+                                      resetFaceLiveness();
+                                      stopCamera();
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-zinc-950 font-bold text-[11px] cursor-pointer"
+                                  >
+                                    Tumia Kiganja
+                                  </button>
+                                )}
                               </div>
                             </div>
                           )}
@@ -2110,7 +2189,7 @@ export default function RegisterCustomer() {
                         </div>
                       )}
 
-                      {cameraError && (
+                      {cameraError && !isCameraActive && (
                         <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 space-y-2">
                           <p className="font-medium">{cameraError}</p>
                           <div className="flex flex-wrap gap-2">

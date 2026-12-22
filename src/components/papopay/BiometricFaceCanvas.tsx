@@ -180,7 +180,7 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
   // Smoothed 68 landmark coordinates (in canvas pixel space)
   const smoothLandmarksRef = useRef<Array<{ x: number; y: number }>>([]);
   // Blink hysteresis state with adaptive open-eye EAR baseline
-  const blinkStateRef = useRef({ wasClosed: false, totalBlinks: 0, lastBlinkMs: 0, baselineEar: 0.29 });
+  const blinkStateRef = useRef({ wasClosed: false, closedAtMs: 0, totalBlinks: 0, lastBlinkMs: 0, baselineEar: 0.29 });
   // Rolling 3D nasal protrusion ratio samples to measure genuine live micro-parallax
   const noseDepthHistoryRef = useRef<number[]>([]);
 
@@ -246,6 +246,8 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
     let isRunning = true;
     let lastTrackNotifyTime = 0;
     let lastEmittedDetected = false;
+    let lastEmittedBlinkCount = blinkStateRef.current.totalBlinks;
+    let lastEmittedBlinking = false;
     let lastFallbackAnalysisTime = 0;
     let lastNeuralAnalysisTime = 0;
     let isDetectingNative = false;
@@ -280,19 +282,36 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
             lastNeuralSuccessTime = Date.now();
 
             const bs = blinkStateRef.current;
-            if (!bs.wasClosed && result.ear >= 0.24 && result.ear <= 0.42) {
-              bs.baselineEar = bs.baselineEar * 0.85 + result.ear * 0.15;
+            if (!bs.wasClosed && result.ear >= 0.23 && result.ear <= 0.45) {
+              // Follow wider open eyes quickly, decay gently so blinks never drag down the baseline
+              const alpha = result.ear >= bs.baselineEar ? 0.28 : 0.06;
+              bs.baselineEar = bs.baselineEar * (1 - alpha) + result.ear * alpha;
             }
-            const blinkCloseThreshold = Math.max(0.215, Math.min(0.245, bs.baselineEar * 0.80));
-            const blinkOpenThreshold = blinkCloseThreshold + 0.018;
-            if (result.ear < blinkCloseThreshold) {
-              bs.wasClosed = true;
+            const dropFromBaseline = bs.baselineEar - result.ear;
+            const blinkCloseThreshold = Math.max(0.228, Math.min(0.265, bs.baselineEar * 0.87));
+            const blinkOpenThreshold = blinkCloseThreshold + 0.012;
+            const isClosedNow =
+              result.ear < blinkCloseThreshold || dropFromBaseline >= 0.032 || result.isBlinking;
+
+            if (isClosedNow) {
+              if (!bs.wasClosed) {
+                bs.wasClosed = true;
+                bs.closedAtMs = lastNeuralSuccessTime;
+              } else if (
+                lastNeuralSuccessTime - bs.closedAtMs >= 160 &&
+                lastNeuralSuccessTime - bs.lastBlinkMs > 320
+              ) {
+                // Count a deliberate blink/eye-close even if the user holds eyes closed slightly longer
+                bs.totalBlinks += 1;
+                bs.lastBlinkMs = lastNeuralSuccessTime;
+              }
             } else if (bs.wasClosed && result.ear >= blinkOpenThreshold) {
-              if (lastNeuralSuccessTime - bs.lastBlinkMs > 280) {
+              if (lastNeuralSuccessTime - bs.lastBlinkMs > 260) {
                 bs.totalBlinks += 1;
                 bs.lastBlinkMs = lastNeuralSuccessTime;
               }
               bs.wasClosed = false;
+              bs.closedAtMs = 0;
             }
 
             if (result.landmarks.length >= 48) {
@@ -376,8 +395,9 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
       const mapY = (ny: number) => proj.offsetY + ny * proj.drawnH;
 
       if (isVideoActive && video) {
-        // 1. Trigger throttled real 68-landmark neural inference (~140ms)
-        if (areFaceModelsLoaded() && now - lastNeuralAnalysisTime > 140) {
+        // 1. Trigger throttled real 68-landmark neural inference (~70ms during blink stage so fast blinks are never missed)
+        const neuralIntervalMs = curPhase === 'blink_detect' ? 70 : 140;
+        if (areFaceModelsLoaded() && now - lastNeuralAnalysisTime > neuralIntervalMs) {
           lastNeuralAnalysisTime = now;
           runNeuralFrameCheck(video);
         }
@@ -627,7 +647,9 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
         current.lux += (target.lux - current.lux) * 0.2;
         current.dist += (target.dist - current.dist) * 0.2;
         current.sharpness += (target.sharpness - current.sharpness) * 0.25;
-        current.ear += (target.ear - current.ear) * 0.48;
+        // Snap eye-closure dips immediately so fast blinks are never erased by smoothing
+        const earLerp = target.ear < current.ear ? 0.92 : 0.52;
+        current.ear += (target.ear - current.ear) * earLerp;
         current.isBlinking = target.isBlinking;
         current.smileScore += (target.smileScore - current.smileScore) * 0.38;
         current.isSmiling = target.isSmiling;
@@ -659,9 +681,15 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
       }
 
       const detectedChanged = isStablyDetected !== lastEmittedDetected;
-      if (notifyTracked && (detectedChanged || now - lastTrackNotifyTime > 140)) {
+      const blinkCountNow = blinkStateRef.current.totalBlinks;
+      const blinkChanged =
+        blinkCountNow !== lastEmittedBlinkCount || current.isBlinking !== lastEmittedBlinking;
+      const emitIntervalMs = curPhase === 'blink_detect' ? 70 : 140;
+      if (notifyTracked && (detectedChanged || blinkChanged || now - lastTrackNotifyTime > emitIntervalMs)) {
         lastTrackNotifyTime = now;
         lastEmittedDetected = isStablyDetected;
+        lastEmittedBlinkCount = blinkCountNow;
+        lastEmittedBlinking = current.isBlinking;
         notifyTracked({
           detected: isStablyDetected,
           confidence: Math.round(current.confidence * 10) / 10,
@@ -727,54 +755,12 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
       if (!isStablyDetected) {
         const reticleW = 132 * scale;
         const reticleH = 162 * scale;
-        const rx = cx - reticleW / 2;
-        const ry = naturalHeadY - reticleH / 2 + Math.sin(t * 1.5) * 3 * scale;
-        const cornerR = 22 * scale;
-        const bracketLen = 22 * scale;
 
         ctx.save();
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.ellipse(cx, naturalHeadY, reticleW * 0.48, reticleH * 0.48, 0, 0, Math.PI * 2);
-        ctx.stroke();
-
-        const pulse = 0.55 + 0.35 * Math.sin(t * 2);
-        ctx.strokeStyle = `rgba(6, 182, 212, ${pulse * 0.85})`;
-        ctx.lineWidth = 2.5;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-
-        ctx.beginPath();
-        ctx.moveTo(rx, ry + bracketLen);
-        ctx.arcTo(rx, ry, rx + bracketLen, ry, cornerR);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(rx + reticleW - bracketLen, ry);
-        ctx.arcTo(rx + reticleW, ry, rx + reticleW, ry + bracketLen, cornerR);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(rx, ry + reticleH - bracketLen);
-        ctx.arcTo(rx, ry + reticleH, rx + bracketLen, ry + reticleH, cornerR);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(rx + reticleW - bracketLen, ry + reticleH);
-        ctx.arcTo(rx + reticleW, ry + reticleH, rx + reticleW, ry + reticleH - bracketLen, cornerR);
-        ctx.stroke();
-
-        const scanY = ry + ((Math.sin(t * 2.2) + 1) / 2) * reticleH;
-        const scanGrad = ctx.createLinearGradient(rx, scanY, rx + reticleW, scanY);
-        scanGrad.addColorStop(0, 'transparent');
-        scanGrad.addColorStop(0.5, 'rgba(6, 182, 212, 0.55)');
-        scanGrad.addColorStop(1, 'transparent');
-        ctx.strokeStyle = scanGrad;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(rx + 8, scanY);
-        ctx.lineTo(rx + reticleW - 8, scanY);
         ctx.stroke();
         ctx.restore();
 
@@ -819,46 +805,6 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
           ctx.lineTo(x3, y3);
           ctx.stroke();
         });
-      } else {
-        ctx.strokeStyle = primaryColor;
-        ctx.lineWidth = 2.4;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-
-        ctx.beginPath();
-        ctx.moveTo(bx, by + cLen);
-        ctx.arcTo(bx, by, bx + cLen, by, cornerR);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(bx + boxW - cLen, by);
-        ctx.arcTo(bx + boxW, by, bx + boxW, by + cLen, cornerR);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(bx, by + boxH - cLen);
-        ctx.arcTo(bx, by + boxH, bx + cLen, by + boxH, cornerR);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(bx + boxW - cLen, by + boxH);
-        ctx.arcTo(bx + boxW, by + boxH, bx + boxW, by + boxH - cLen, cornerR);
-        ctx.stroke();
-      }
-
-      // Sweep line across bounding box (only subtle in mesh/yolo, circular pulse in depth)
-      if (curHudMode !== 'liveness_depth') {
-        const scanY = by + ((Math.sin(t * 2.8) + 1) / 2) * boxH;
-        const scanGrad = ctx.createLinearGradient(bx, scanY, bx + boxW, scanY);
-        scanGrad.addColorStop(0, 'transparent');
-        scanGrad.addColorStop(0.5, primaryColor);
-        scanGrad.addColorStop(1, 'transparent');
-        ctx.strokeStyle = scanGrad;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(bx + 6, scanY);
-        ctx.lineTo(bx + boxW - 6, scanY);
-        ctx.stroke();
       }
 
       // Concise, non-overlapping label pill (never collides with top-left Standby/Status React pill!)

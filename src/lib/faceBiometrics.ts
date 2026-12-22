@@ -984,7 +984,7 @@ export async function detectLiveFaceFrame(
       })),
       expressions: exprObj,
       ear,
-      isBlinking: ear < 0.215,
+      isBlinking: ear < 0.238,
       smileScore,
       isSmiling: smileScore >= 0.46,
       quality,
