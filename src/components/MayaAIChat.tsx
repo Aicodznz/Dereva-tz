@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { 
   Sparkles, Send, X, Bot, User as UserIcon, ShieldCheck, 
   Car, Utensils, CreditCard, Package, RefreshCw, 
@@ -7,7 +7,7 @@ import {
   Flame, Ambulance, Wallet, HelpCircle, CornerDownLeft, Volume2, VolumeX, Pause,
   Mic, MicOff, WifiOff, Radio, Trash2, Sun, Moon, RotateCcw,
   EyeOff, Eye, ShoppingBag, Store, TrendingUp, Navigation, BarChart3, Layers,
-  ImagePlus, Home, Briefcase
+  ImagePlus, Home, Briefcase, Armchair, Footprints
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { collection, query, where, limit, onSnapshot } from 'firebase/firestore';
@@ -204,10 +204,10 @@ export default function MayaAIChat() {
 
   const HERO_CALLOUTS = [
     'Niulize chochote! ✨',
-    'Ita Boda / Taxi haraka 🚖',
-    'Tuma na lipa PapoPay 💳',
-    'Agiza chakula chapchap 🍔',
-    'Gusa mara 2 kupata ofa 🎁',
+    'Boda / Taxi chap 🚖',
+    'Lipa na PapoPay 💳',
+    'Agiza chakula 🍔',
+    'Gusa 2× kwa ofa 🎁',
   ];
 
   const DOUBLE_TAP_OFFERS = [
@@ -270,13 +270,45 @@ export default function MayaAIChat() {
   const [isBottomNavVisible, setIsBottomNavVisible] = useState<boolean>(true);
   const [hasBottomNavEl, setHasBottomNavEl] = useState<boolean>(false);
   const [navBounds, setNavBounds] = useState<{ left: number; right: number; top: number; width: number } | null>(null);
-  const [isWalkingPaused, setIsWalkingPaused] = useState<boolean>(false);
+  const [heroPosture, setHeroPosture] = useState<'walk' | 'sit' | 'stand'>(() => {
+    if (typeof window === 'undefined') return 'walk';
+    try {
+      const saved = localStorage.getItem('papo_hero_posture');
+      if (saved === 'walk' || saved === 'sit' || saved === 'stand') return saved;
+    } catch {}
+    return 'walk';
+  });
   const [isActivelyWalking, setIsActivelyWalking] = useState<boolean>(false);
   const [walkFacing, setWalkFacing] = useState<'left' | 'right'>('right');
   const [isNearNavSnap, setIsNearNavSnap] = useState<boolean>(false);
   const dockDirRef = useRef<'left' | 'right'>('right');
+  const prefersReducedMotion = useReducedMotion();
 
+  const isWalkingPaused = heroPosture !== 'walk';
   const isDockedNavActive = isMobileViewport && isDockedOnNav && hasBottomNavEl && navBounds !== null;
+  const isSittingActive = heroPosture === 'sit' && !isFabDragging && !isFabHeld && !isActivelyWalking;
+
+  const updateHeroPosture = (next: 'walk' | 'sit' | 'stand', showMood = true) => {
+    setHeroPosture(next);
+    try {
+      localStorage.setItem('papo_hero_posture', next);
+    } catch {}
+    if (next === 'walk' && isMobileViewport && hasBottomNavEl && !isDockedOnNav) {
+      setIsDockedOnNav(true);
+      try {
+        localStorage.setItem('papo_hero_docked_nav', 'true');
+      } catch {}
+    }
+    if (showMood) {
+      if (next === 'sit') {
+        triggerHeroMood('idle', 'Nimekaa hapa! 😊', 2600);
+      } else if (next === 'walk') {
+        triggerHeroMood('celebration', 'Natembea! 🚶', 2400);
+      } else {
+        triggerHeroMood('idle', 'Nimesimama hapa!', 2200);
+      }
+    }
+  };
 
   const measureBottomNav = () => {
     if (typeof window === 'undefined') return null;
@@ -379,9 +411,9 @@ export default function MayaAIChat() {
     const mascotH = 74;
     const minX = Math.round(navBounds.left + 4);
     const maxX = Math.round(Math.max(minX, navBounds.right - mascotW - 4));
-    const ledgeY = Math.round(navBounds.top - mascotH + 14);
+    const ledgeY = Math.round(navBounds.top - mascotH + (heroPosture === 'sit' ? 19 : 14));
 
-    // Ensure mascot stands cleanly on the nav bar ledge immediately
+    // Ensure mascot stands or sits cleanly on the nav bar ledge immediately
     setFabPos((prev) => {
       const nextX = Math.min(Math.max(minX, prev.x), maxX);
       if (Math.abs(prev.y - ledgeY) <= 1 && Math.abs(prev.x - nextX) <= 1) return prev;
@@ -440,6 +472,7 @@ export default function MayaAIChat() {
     isHeroQuickMenuOpen,
     isBottomNavVisible,
     isWalkingPaused,
+    heroPosture,
     isAsleep,
   ]);
 
@@ -1762,67 +1795,164 @@ export default function MayaAIChat() {
             <div className="pointer-events-none absolute -bottom-2 left-1/2 -translate-x-1/2 w-14 h-3 rounded-full bg-orange-500/60 blur-sm animate-pulse" />
           )}
           <div className="relative flex flex-col items-center">
-            {/* Hand-Powered Live Maandishi / Reaction Speech Bubble */}
+            {/* Compact, Close-Anchored & Animated Comic Speech Banner */}
             <AnimatePresence mode="wait">
               {(isFabDragging ||
                 (isFabHeld && !isHeroQuickMenuOpen) ||
-                (!isHeroQuickMenuOpen && !isOpen && (currentlySpeakingId || overrideMood || isLoading || isAsleep || showFloatingCallout))) && (
-                <motion.div
-                  key={
-                    isFabDragging
-                      ? 'drag'
-                      : isFabHeld
-                      ? 'held'
-                      : currentlySpeakingId
-                      ? `speak-${currentlySpeakingId}`
-                      : overrideMood
-                      ? `mood-${overrideMood.mood}`
-                      : isAsleep
-                      ? 'sleep'
-                      : `tip-${effectiveMood}-${calloutIndex}`
-                  }
-                  initial={{ opacity: 0, y: fabPlacement.badgeBelow ? -4 : 6, scale: 0.9 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.9 }}
-                  transition={{ duration: 0.18 }}
-                  className={`absolute ${fabPlacement.badgeBelow ? '-bottom-9' : '-top-10'} ${
-                    fabPlacement.alignRight ? 'right-0' : 'left-0'
-                  } z-30 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#151B30]/95 text-white text-[10px] font-bold border ${
-                    effectiveMood === 'payment_failed'
-                      ? 'border-red-400/70'
-                      : effectiveMood === 'payment_success' || effectiveMood === 'celebration'
-                      ? 'border-emerald-400/70'
-                      : 'border-cyan-400/50'
-                  } shadow-lg whitespace-nowrap max-w-[240px]`}
-                >
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setIsOpen(true);
-                    }}
-                    className="truncate text-left cursor-pointer hover:text-amber-300 transition-colors"
+                (!isHeroQuickMenuOpen && !isOpen && (currentlySpeakingId || overrideMood || isLoading || isAsleep || showFloatingCallout))) && (() => {
+                const bubbleBorderClass =
+                  effectiveMood === 'payment_failed'
+                    ? 'from-rose-500 via-red-400 to-orange-400'
+                    : effectiveMood === 'payment_success' || effectiveMood === 'celebration'
+                    ? 'from-emerald-400 via-teal-300 to-amber-300'
+                    : currentlySpeakingId || isLoading
+                    ? 'from-cyan-400 via-sky-300 to-orange-400'
+                    : 'from-orange-400 via-amber-300 to-cyan-400';
+                const tailColorClass =
+                  effectiveMood === 'payment_failed'
+                    ? 'border-rose-400/80'
+                    : effectiveMood === 'payment_success' || effectiveMood === 'celebration'
+                    ? 'border-emerald-400/80'
+                    : 'border-amber-300/75';
+                const viewportW = typeof window !== 'undefined' ? window.innerWidth : 390;
+                const centerX = fabPos.x + (isDockedNavActive ? 26 : 36);
+                const bubbleEdge: 'left' | 'right' | 'center' =
+                  centerX < 92 ? 'left' : centerX > viewportW - 92 ? 'right' : 'center';
+                const alignPosClass =
+                  bubbleEdge === 'left'
+                    ? 'left-0'
+                    : bubbleEdge === 'right'
+                    ? 'right-0'
+                    : 'left-1/2 -translate-x-1/2';
+                const tailPosClass =
+                  bubbleEdge === 'left'
+                    ? 'left-5'
+                    : bubbleEdge === 'right'
+                    ? 'right-5'
+                    : 'left-1/2 -translate-x-1/2';
+                const verticalPosClass = fabPlacement.badgeBelow
+                  ? 'top-full mt-1'
+                  : isDockedNavActive
+                  ? isSittingActive
+                    ? 'bottom-full -mb-2'
+                    : 'bottom-full -mb-0.5'
+                  : 'bottom-full mb-0.5';
+
+                return (
+                  <motion.div
+                    key={
+                      isFabDragging
+                        ? 'drag'
+                        : isFabHeld
+                        ? 'held'
+                        : currentlySpeakingId
+                        ? `speak-${currentlySpeakingId}`
+                        : overrideMood
+                        ? `mood-${overrideMood.mood}`
+                        : isAsleep
+                        ? 'sleep'
+                        : `tip-${effectiveMood}-${calloutIndex}`
+                    }
+                    initial={{ opacity: 0, scale: 0.4, y: fabPlacement.badgeBelow ? -8 : 10, rotate: -5 }}
+                    animate={{ opacity: 1, scale: 1, y: 0, rotate: 0 }}
+                    exit={{ opacity: 0, scale: 0.45, y: fabPlacement.badgeBelow ? -6 : 8, rotate: 4 }}
+                    transition={{ type: 'spring', stiffness: 430, damping: 24 }}
+                    style={{ transformOrigin: fabPlacement.badgeBelow ? 'top center' : 'bottom center' }}
+                    className={`absolute ${verticalPosClass} ${alignPosClass} z-30 pointer-events-auto`}
                   >
-                    {getMoodSpeechText()}
-                  </button>
-                  {!isFabDragging && !isFabHeld && !currentlySpeakingId && (
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setOverrideMood(null);
-                        setShowFloatingCallout(false);
-                      }}
-                      aria-label="Funga ujumbe"
-                      className="text-white/60 hover:text-white shrink-0 cursor-pointer"
+                    <motion.div
+                      animate={
+                        !prefersReducedMotion
+                          ? { y: [0, -2.5, 0], rotate: [-0.9, 0.9, -0.9] }
+                          : undefined
+                      }
+                      transition={
+                        !prefersReducedMotion
+                          ? { duration: 2.8, repeat: Infinity, ease: 'easeInOut' }
+                          : undefined
+                      }
+                      className={`relative rounded-[14px] p-[1.25px] bg-gradient-to-br ${bubbleBorderClass} shadow-[0_8px_18px_rgba(15,23,42,0.42)]`}
                     >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
-                  )}
-                </motion.div>
-              )}
+                      <div className="relative overflow-hidden rounded-[13px] bg-[#11182C]/95 backdrop-blur-md px-2.5 py-1.5 w-max min-w-[76px] max-w-[156px] sm:max-w-[180px]">
+                        {/* Subtle diagonal sheen sweep */}
+                        {!prefersReducedMotion && (
+                          <motion.span
+                            aria-hidden="true"
+                            initial={{ x: '-140%' }}
+                            animate={{ x: '220%' }}
+                            transition={{ duration: 1.15, repeat: Infinity, repeatDelay: 3.4, ease: 'easeInOut' }}
+                            className="pointer-events-none absolute inset-y-0 w-10 bg-gradient-to-r from-transparent via-white/20 to-transparent skew-x-[-20deg]"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setIsOpen(true);
+                          }}
+                          className="relative flex items-center gap-1.5 text-left cursor-pointer group/bubble"
+                        >
+                          {currentlySpeakingId && !prefersReducedMotion && (
+                            <span className="inline-flex items-end gap-[2px] h-2.5 shrink-0" aria-hidden="true">
+                              {[0, 0.14, 0.28].map((delay, idx) => (
+                                <motion.span
+                                  key={idx}
+                                  animate={{ scaleY: [0.35, 1, 0.4] }}
+                                  transition={{ duration: 0.55, repeat: Infinity, delay }}
+                                  className="w-[2px] h-full rounded-full bg-amber-300 origin-bottom"
+                                />
+                              ))}
+                            </span>
+                          )}
+                          {isLoading && !currentlySpeakingId && !prefersReducedMotion && (
+                            <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                              {[0, 0.15, 0.3].map((delay, idx) => (
+                                <motion.span
+                                  key={idx}
+                                  animate={{ opacity: [0.3, 1, 0.3], y: [0, -1.5, 0] }}
+                                  transition={{ duration: 0.7, repeat: Infinity, delay }}
+                                  className="w-1 h-1 rounded-full bg-cyan-300"
+                                />
+                              ))}
+                            </span>
+                          )}
+                          <span className="text-[10px] leading-[1.2] font-bold tracking-[0.01em] text-white group-hover/bubble:text-amber-300 transition-colors line-clamp-2">
+                            {getMoodSpeechText()}
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Tiny comic corner close dot (keeps banner super compact) */}
+                      {!isFabDragging && !isFabHeld && !currentlySpeakingId && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOverrideMood(null);
+                            setShowFloatingCallout(false);
+                          }}
+                          aria-label="Funga ujumbe"
+                          className="absolute -top-1.5 -right-1.5 z-10 w-4 h-4 rounded-full bg-[#1E293B] hover:bg-rose-500 text-white/80 hover:text-white border border-white/25 shadow flex items-center justify-center cursor-pointer transition-colors"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+
+                      {/* Speech pointer tail pointing directly at Papo Hero's star antenna */}
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute w-2.5 h-2.5 rotate-45 bg-[#11182C] ${tailPosClass} ${
+                          fabPlacement.badgeBelow
+                            ? `-top-1 border-t border-l ${tailColorClass}`
+                            : `-bottom-1 border-b border-r ${tailColorClass}`
+                        }`}
+                      />
+                    </motion.div>
+                  </motion.div>
+                );
+              })()}
             </AnimatePresence>
 
             {/* Long-Press Quick Hero Action Menu */}
@@ -1927,36 +2057,73 @@ export default function MayaAIChat() {
                         <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                         <span>Miondoko ya Hero</span>
                       </button>
-                      {isMobileViewport && hasBottomNavEl && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsHeroQuickMenuOpen(false);
-                            if (!isDockedOnNav) {
+                      {/* Posture Controls: Tembea / Kaa / Simama */}
+                      <div className="px-1.5 pt-1 pb-0.5 space-y-1 border-t border-white/10">
+                        <div className="text-[10px] font-semibold text-white/60 px-0.5">Mkao wa Hero</div>
+                        <div className={`grid gap-1 ${isMobileViewport && hasBottomNavEl ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                          {isMobileViewport && hasBottomNavEl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsHeroQuickMenuOpen(false);
+                                updateHeroPosture('walk');
+                              }}
+                              className={`min-h-[34px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                                heroPosture === 'walk' && isDockedOnNav
+                                  ? 'bg-orange-500 text-white'
+                                  : 'bg-white/5 hover:bg-white/15 text-white/85'
+                              }`}
+                            >
+                              <Footprints className="w-3.5 h-3.5" />
+                              <span>Tembea</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsHeroQuickMenuOpen(false);
+                              updateHeroPosture('sit');
+                            }}
+                            className={`min-h-[34px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                              heroPosture === 'sit'
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-white/5 hover:bg-white/15 text-white/85'
+                            }`}
+                          >
+                            <Armchair className="w-3.5 h-3.5" />
+                            <span>Kaa</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsHeroQuickMenuOpen(false);
+                              updateHeroPosture('stand');
+                            }}
+                            className={`min-h-[34px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                              heroPosture === 'stand'
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-white/5 hover:bg-white/15 text-white/85'
+                            }`}
+                          >
+                            <UserIcon className="w-3.5 h-3.5" />
+                            <span>Simama</span>
+                          </button>
+                        </div>
+                        {isMobileViewport && hasBottomNavEl && !isDockedOnNav && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsHeroQuickMenuOpen(false);
                               setIsDockedOnNav(true);
-                              setIsWalkingPaused(false);
                               try { localStorage.setItem('papo_hero_docked_nav', 'true'); } catch {}
-                              triggerHeroMood('welcome', 'Nimerudi juu ya menyu! 🚶', 2800);
-                            } else {
-                              setIsWalkingPaused((p) => {
-                                const next = !p;
-                                triggerHeroMood(next ? 'idle' : 'celebration', next ? 'Nimesimama hapa!' : 'Naendelea kutembea! 🚶', 2400);
-                                return next;
-                              });
-                            }
-                          }}
-                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left text-emerald-300 cursor-pointer"
-                        >
-                          <Sparkles className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                          <span>
-                            {!isDockedOnNav
-                              ? 'Kaa kwenye Menyu'
-                              : isWalkingPaused
-                              ? 'Tembea kwenye Menyu'
-                              : 'Simama Papo Hapo'}
-                          </span>
-                        </button>
-                      )}
+                              triggerHeroMood('welcome', heroPosture === 'sit' ? 'Nimekaa juu ya menyu! 😊' : 'Nimerudi juu ya menyu! 🚶', 2800);
+                            }}
+                            className="w-full min-h-[34px] px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-emerald-300 text-[11px] font-bold cursor-pointer"
+                          >
+                            Rudisha kwenye Menyu
+                          </button>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
@@ -1984,9 +2151,11 @@ export default function MayaAIChat() {
               }}
               aria-label="Ficha msaidizi wa AI pembeni"
               title="Ficha pembeni"
-              className="absolute -top-1 -right-1 z-20 w-6 h-6 rounded-full bg-[#151B30]/90 hover:bg-[#151B30] text-white/85 hover:text-white border border-white/20 shadow-md flex items-center justify-center opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+              className={`absolute z-20 ${
+                isDockedNavActive ? 'top-2 -right-2 w-5 h-5' : '-top-1 -right-1 w-6 h-6'
+              } rounded-full bg-[#151B30]/90 hover:bg-[#151B30] text-white/85 hover:text-white border border-white/20 shadow-md flex items-center justify-center opacity-75 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer`}
             >
-              <EyeOff className="w-3 h-3" />
+              <EyeOff className={isDockedNavActive ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
             </button>
 
             {/* Interactive Superhero Mascot Trigger (Tap = Chat, Hold = Quick Menu, Drag = Fly) */}
@@ -2083,13 +2252,17 @@ export default function MayaAIChat() {
                       const maxX = Math.round(Math.max(minX, currentNav.right - 62));
                       snappedPos = {
                         x: Math.min(Math.max(minX, latestPos.x), maxX),
-                        y: Math.round(currentNav.top - 74 + 14),
+                        y: Math.round(currentNav.top - 74 + (heroPosture === 'sit' ? 19 : 14)),
                       };
                       setIsDockedOnNav(true);
                       try {
                         localStorage.setItem('papo_hero_docked_nav', 'true');
                       } catch {}
-                      triggerHeroMood('celebration', 'Nimekaa hapa juu ya menyu! 🚶', 2800);
+                      triggerHeroMood(
+                        heroPosture === 'sit' ? 'idle' : 'celebration',
+                        heroPosture === 'sit' ? 'Nimekaa hapa juu ya menyu! 😊' : 'Nimekaa hapa juu ya menyu! 🚶',
+                        2800
+                      );
                     } else {
                       setIsDockedOnNav(false);
                       try {
@@ -2175,6 +2348,7 @@ export default function MayaAIChat() {
                   isDragging={isFabDragging}
                   isHeld={isFabHeld}
                   isWalking={isDockedNavActive && isActivelyWalking}
+                  isSitting={isSittingActive}
                   facing={isDockedNavActive ? walkFacing : 'right'}
                 />
               </div>
@@ -2187,6 +2361,7 @@ export default function MayaAIChat() {
                   isSpeaking={Boolean(currentlySpeakingId)}
                   isDragging={isFabDragging}
                   isHeld={isFabHeld}
+                  isSitting={isSittingActive}
                 />
               </div>
 

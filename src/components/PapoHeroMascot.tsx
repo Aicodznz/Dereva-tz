@@ -13,6 +13,7 @@ interface PapoHeroMascotProps {
   isDragging?: boolean;
   isHeld?: boolean;
   isWalking?: boolean;
+  isSitting?: boolean;
   facing?: 'left' | 'right';
   variant?: 'full' | 'peek';
   className?: string;
@@ -64,6 +65,7 @@ export default function PapoHeroMascot({
   isDragging = false,
   isHeld = false,
   isWalking = false,
+  isSitting = false,
   facing = 'right',
   variant = 'full',
   className = '',
@@ -74,9 +76,11 @@ export default function PapoHeroMascot({
   const uid = React.useId().replace(/:/g, '');
 
   const activeMood: HeroMood = isSpeaking ? 'talking' : mood;
+  const sittingActive = isSitting && !isDragging && !isHeld && !isWalking;
   const walkingActive =
     shouldAnimate &&
     isWalking &&
+    !sittingActive &&
     !isDragging &&
     !isHeld &&
     !isSpeaking &&
@@ -181,6 +185,13 @@ export default function PapoHeroMascot({
     if (isHeld) return { y: -3, scale: 1.09, rotate: 0 };
     if (!shouldAnimate) return { y: 0, rotate: 0, scale: 1, scaleY: 1 };
     if (walkingActive) return { y: [0, -3.5, 0], rotate: [-3, 3, -3], scale: 1 };
+    if (sittingActive) {
+      if (activeMood === 'sleeping') return { y: [0, 1, 0], rotate: [-2.5, 2.5, -2.5], scale: 1 };
+      if (activeMood === 'payment_success' || activeMood === 'celebration') {
+        return { y: [0, -3.5, 0], rotate: [-3, 3, -3], scale: [1, 1.04, 1] };
+      }
+      return { y: [0, -1.6, 0], rotate: [-1.1, 1.1, -1.1], scale: 1 };
+    }
 
     switch (activeMood) {
       case 'welcome':
@@ -232,6 +243,13 @@ export default function PapoHeroMascot({
     if (isDragging || isHeld) return { type: 'spring' as const, stiffness: 360, damping: 20 };
     if (!shouldAnimate) return { duration: 0.2 };
     if (walkingActive) return { duration: 0.42, repeat: Infinity, ease: 'easeInOut' as const };
+    if (sittingActive) {
+      if (activeMood === 'sleeping') return { duration: 3.4, repeat: Infinity, ease: 'easeInOut' as const };
+      if (activeMood === 'payment_success' || activeMood === 'celebration') {
+        return { duration: 0.72, repeat: Infinity, ease: 'easeInOut' as const };
+      }
+      return { duration: 2.6, repeat: Infinity, ease: 'easeInOut' as const };
+    }
 
     switch (activeMood) {
       case 'payment_success':
@@ -262,6 +280,11 @@ export default function PapoHeroMascot({
     if (isHeld) return { rotate: [-6, 6, -6] };
     if (!shouldAnimate) return undefined;
     if (walkingActive) return { rotate: [-24, 24, -24] };
+    if (sittingActive) {
+      if (activeMood === 'sleeping') return { rotate: [0, 2, 0] };
+      if (activeMood === 'celebration' || activeMood === 'payment_success') return { rotate: [-18, 20, -18] };
+      return { rotate: [-10, 14, -10] };
+    }
     switch (activeMood) {
       case 'papo_ride':
         return { rotate: [-32, 28, -32] };
@@ -285,6 +308,11 @@ export default function PapoHeroMascot({
     if (isHeld) return { rotate: [6, -6, 6] };
     if (!shouldAnimate) return undefined;
     if (walkingActive) return { rotate: [24, -24, 24] };
+    if (sittingActive) {
+      if (activeMood === 'sleeping') return { rotate: [0, -2, 0] };
+      if (activeMood === 'celebration' || activeMood === 'payment_success') return { rotate: [20, -18, 20] };
+      return { rotate: [14, -10, 14] };
+    }
     switch (activeMood) {
       case 'papo_ride':
         return { rotate: [28, -32, 28] };
@@ -309,6 +337,7 @@ export default function PapoHeroMascot({
     if (isHeld) return { rotate: [16, 30, 16] };
     if (!shouldAnimate) return undefined;
     if (walkingActive) return { rotate: [20, -20, 20] };
+    if (sittingActive && activeMood === 'idle') return { rotate: [-18, -12, -18] };
     switch (activeMood) {
       case 'welcome':
       case 'goodbye':
@@ -346,6 +375,7 @@ export default function PapoHeroMascot({
     if (isHeld) return { rotate: [-52, -70, -52] };
     if (!shouldAnimate) return undefined;
     if (walkingActive) return { rotate: [-20, 20, -20] };
+    if (sittingActive && activeMood === 'idle') return { rotate: [18, 12, 18] };
     switch (activeMood) {
       case 'welcome':
       case 'goodbye':
@@ -402,6 +432,12 @@ export default function PapoHeroMascot({
   const legDuration =
     walkingActive
       ? 0.42
+      : sittingActive
+      ? activeMood === 'celebration' || activeMood === 'payment_success'
+        ? 0.55
+        : activeMood === 'sleeping'
+        ? 3.2
+        : 1.35
       : activeMood === 'papo_ride'
       ? 0.28
       : activeMood === 'papo_send'
@@ -464,6 +500,18 @@ export default function PapoHeroMascot({
               <rect x="144" y="142" width="12" height="2.2" rx="1" fill="#F8FAFC" fillOpacity="0.85" />
             </motion.g>
           </g>
+        ) : sittingActive ? (
+          <motion.ellipse
+            cx="60"
+            cy="128"
+            rx="27"
+            ry="4.2"
+            fill="#0F172A"
+            fillOpacity="0.3"
+            animate={shouldAnimate ? { scaleX: [1, 0.94, 1], opacity: [0.3, 0.22, 0.3] } : undefined}
+            transition={shouldAnimate ? { duration: 2.6, repeat: Infinity, ease: 'easeInOut' } : undefined}
+            style={{ transformBox: 'view-box', transformOrigin: '50% 86.5%' }}
+          />
         ) : (
           <motion.ellipse
             cx="60"
@@ -491,8 +539,8 @@ export default function PapoHeroMascot({
           </motion.g>
         )}
 
-        {/* HERO CHARACTER GROUP (Shifted slightly left during transit vehicle scenes for clean spacing) */}
-        <g transform={isTransitMood ? 'translate(-12, 0)' : undefined}>
+        {/* HERO CHARACTER GROUP (Shifted left during transit, lowered onto ledge when sitting) */}
+        <g transform={sittingActive ? 'translate(0, 15)' : isTransitMood ? 'translate(-12, 0)' : undefined}>
           {/* FLOWING TANZANIA SUPERHERO CAPE */}
           <motion.g
             animate={
@@ -532,68 +580,120 @@ export default function PapoHeroMascot({
             />
           </motion.g>
 
-          {/* SUPERHERO LEGS & CHUNKY BOOTS */}
-          {/* Left Leg */}
-          <motion.g
-            animate={getLeftLegAnimate()}
-            transition={shouldAnimate ? { duration: legDuration, repeat: Infinity, ease: 'easeInOut' } : undefined}
-            style={{ transformBox: 'view-box', transformOrigin: '40% 70.27%' }}
-          >
-            <rect x="39" y="102" width="17" height="22" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.8" />
-            <path d="M47 105 L47 122" stroke={palette.glow} strokeWidth="2.4" strokeLinecap="round" />
-            <rect x="41" y="109" width="13" height="6" rx="3" fill={palette.primary} stroke="#151B30" strokeWidth="1.8" />
-            <path
-              d="M34 126 C34 121, 39 118, 47 118 C54 118, 57 121, 57 127 L57 134 C57 137, 54 139, 50 139 L36 139 C32 139, 30 135, 31 131 Z"
-              fill={`url(#boot-${uid})`}
-              stroke="#151B30"
-              strokeWidth="2.8"
-              strokeLinejoin="round"
-            />
-            <path d="M32 134 L56 134 L56 137 C56 138.5, 54 139, 51 139 L35 139 C33 139, 31.5 137, 32 134 Z" fill="#FFFFFF" stroke="#151B30" strokeWidth="1.6" />
-            <line x1="34" y1="138.2" x2="54" y2="138.2" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
-            <path d="M37 128 Q43 125 49 128" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
-            {isDragging && (
-              <motion.g
-                animate={{ scaleY: [0.85, 1.3, 0.85], opacity: [0.85, 1, 0.85] }}
-                transition={{ duration: 0.24, repeat: Infinity }}
-                style={{ transformBox: 'view-box', transformOrigin: '36.67% 94.59%' }}
-              >
-                <path d="M38 140 L44 152 L50 140 Z" fill="#00D4FF" />
-                <path d="M40.5 140 L44 148 L47.5 140 Z" fill="#FFD60A" />
-              </motion.g>
-            )}
-          </motion.g>
+          {/* SUPERHERO LEGS & CHUNKY BOOTS (Bent & Dangling over ledge when sitting) */}
+          {sittingActive ? (
+            <>
+              {/* Left Seated Thigh + Dangling Boot */}
+              <g>
+                <rect x="33" y="101" width="23" height="14" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.6" />
+                <circle cx="38" cy="108" r="3" fill={palette.primary} stroke="#151B30" strokeWidth="1.5" />
+                <motion.g
+                  animate={getLeftLegAnimate()}
+                  transition={shouldAnimate ? { duration: legDuration, repeat: Infinity, ease: 'easeInOut' } : undefined}
+                  style={{ transformBox: 'view-box', transformOrigin: '34% 74.3%' }}
+                >
+                  <rect x="34" y="108" width="15" height="16" rx="6" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.6" />
+                  <path d="M41.5 111 L41.5 122" stroke={palette.glow} strokeWidth="2" strokeLinecap="round" />
+                  <path
+                    d="M27 125 C27 120, 32 118, 40 118 C47 118, 50 121, 50 126 L50 132 C50 135, 47 137, 43 137 L30 137 C26 137, 24 133, 25 129 Z"
+                    fill={`url(#boot-${uid})`}
+                    stroke="#151B30"
+                    strokeWidth="2.6"
+                    strokeLinejoin="round"
+                  />
+                  <path d="M26 132 L49 132 L49 135 C49 136.5, 47 137, 44 137 L29 137 C27 137, 25.5 135, 26 132 Z" fill="#FFFFFF" stroke="#151B30" strokeWidth="1.5" />
+                  <line x1="28" y1="136.2" x2="47" y2="136.2" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
+                </motion.g>
+              </g>
 
-          {/* Right Leg */}
-          <motion.g
-            animate={getRightLegAnimate()}
-            transition={shouldAnimate ? { duration: legDuration, repeat: Infinity, ease: 'easeInOut' } : undefined}
-            style={{ transformBox: 'view-box', transformOrigin: '60% 70.27%' }}
-          >
-            <rect x="64" y="102" width="17" height="22" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.8" />
-            <path d="M73 105 L73 122" stroke={palette.glow} strokeWidth="2.4" strokeLinecap="round" />
-            <rect x="66" y="109" width="13" height="6" rx="3" fill={palette.primary} stroke="#151B30" strokeWidth="1.8" />
-            <path
-              d="M63 127 C63 121, 66 118, 73 118 C81 118, 86 121, 86 126 L89 131 C90 135, 88 139, 84 139 L70 139 C66 139, 63 137, 63 134 Z"
-              fill={`url(#boot-${uid})`}
-              stroke="#151B30"
-              strokeWidth="2.8"
-              strokeLinejoin="round"
-            />
-            <path d="M64 134 L88 134 C88.5 137, 87 139, 85 139 L69 139 C66 139, 64 138.5, 64 137 Z" fill="#FFFFFF" stroke="#151B30" strokeWidth="1.6" />
-            <line x1="66" y1="138.2" x2="86" y2="138.2" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
-            <path d="M71 128 Q77 125 83 128" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
-            {isDragging && (
+              {/* Right Seated Thigh + Dangling Boot */}
+              <g>
+                <rect x="64" y="101" width="23" height="14" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.6" />
+                <circle cx="82" cy="108" r="3" fill={palette.primary} stroke="#151B30" strokeWidth="1.5" />
+                <motion.g
+                  animate={getRightLegAnimate()}
+                  transition={shouldAnimate ? { duration: legDuration, repeat: Infinity, ease: 'easeInOut' } : undefined}
+                  style={{ transformBox: 'view-box', transformOrigin: '66% 74.3%' }}
+                >
+                  <rect x="71" y="108" width="15" height="16" rx="6" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.6" />
+                  <path d="M78.5 111 L78.5 122" stroke={palette.glow} strokeWidth="2" strokeLinecap="round" />
+                  <path
+                    d="M70 126 C70 121, 73 118, 80 118 C88 118, 93 120, 93 125 L95 129 C96 133, 94 137, 90 137 L77 137 C73 137, 70 135, 70 132 Z"
+                    fill={`url(#boot-${uid})`}
+                    stroke="#151B30"
+                    strokeWidth="2.6"
+                    strokeLinejoin="round"
+                  />
+                  <path d="M71 132 L94 132 C94.5 135, 93 137, 91 137 L76 137 C73 137, 71 136.5, 71 135 Z" fill="#FFFFFF" stroke="#151B30" strokeWidth="1.5" />
+                  <line x1="73" y1="136.2" x2="92" y2="136.2" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
+                </motion.g>
+              </g>
+            </>
+          ) : (
+            <>
+              {/* Left Leg */}
               <motion.g
-                animate={{ scaleY: [0.9, 1.35, 0.9], opacity: [0.85, 1, 0.85] }}
-                transition={{ duration: 0.24, repeat: Infinity }}
-                style={{ transformBox: 'view-box', transformOrigin: '63.33% 94.59%' }}
+                animate={getLeftLegAnimate()}
+                transition={shouldAnimate ? { duration: legDuration, repeat: Infinity, ease: 'easeInOut' } : undefined}
+                style={{ transformBox: 'view-box', transformOrigin: '40% 70.27%' }}
               >
-                <path d="M70 140 L76 152 L82 140 Z" fill="#00D4FF" />
-                <path d="M72.5 140 L76 148 L79.5 140 Z" fill="#FFD60A" />
+                <rect x="39" y="102" width="17" height="22" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.8" />
+                <path d="M47 105 L47 122" stroke={palette.glow} strokeWidth="2.4" strokeLinecap="round" />
+                <rect x="41" y="109" width="13" height="6" rx="3" fill={palette.primary} stroke="#151B30" strokeWidth="1.8" />
+                <path
+                  d="M34 126 C34 121, 39 118, 47 118 C54 118, 57 121, 57 127 L57 134 C57 137, 54 139, 50 139 L36 139 C32 139, 30 135, 31 131 Z"
+                  fill={`url(#boot-${uid})`}
+                  stroke="#151B30"
+                  strokeWidth="2.8"
+                  strokeLinejoin="round"
+                />
+                <path d="M32 134 L56 134 L56 137 C56 138.5, 54 139, 51 139 L35 139 C33 139, 31.5 137, 32 134 Z" fill="#FFFFFF" stroke="#151B30" strokeWidth="1.6" />
+                <line x1="34" y1="138.2" x2="54" y2="138.2" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
+                <path d="M37 128 Q43 125 49 128" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
+                {isDragging && (
+                  <motion.g
+                    animate={{ scaleY: [0.85, 1.3, 0.85], opacity: [0.85, 1, 0.85] }}
+                    transition={{ duration: 0.24, repeat: Infinity }}
+                    style={{ transformBox: 'view-box', transformOrigin: '36.67% 94.59%' }}
+                  >
+                    <path d="M38 140 L44 152 L50 140 Z" fill="#00D4FF" />
+                    <path d="M40.5 140 L44 148 L47.5 140 Z" fill="#FFD60A" />
+                  </motion.g>
+                )}
               </motion.g>
-            )}
-          </motion.g>
+
+              {/* Right Leg */}
+              <motion.g
+                animate={getRightLegAnimate()}
+                transition={shouldAnimate ? { duration: legDuration, repeat: Infinity, ease: 'easeInOut' } : undefined}
+                style={{ transformBox: 'view-box', transformOrigin: '60% 70.27%' }}
+              >
+                <rect x="64" y="102" width="17" height="22" rx="7" fill={`url(#suit-${uid})`} stroke="#151B30" strokeWidth="2.8" />
+                <path d="M73 105 L73 122" stroke={palette.glow} strokeWidth="2.4" strokeLinecap="round" />
+                <rect x="66" y="109" width="13" height="6" rx="3" fill={palette.primary} stroke="#151B30" strokeWidth="1.8" />
+                <path
+                  d="M63 127 C63 121, 66 118, 73 118 C81 118, 86 121, 86 126 L89 131 C90 135, 88 139, 84 139 L70 139 C66 139, 63 137, 63 134 Z"
+                  fill={`url(#boot-${uid})`}
+                  stroke="#151B30"
+                  strokeWidth="2.8"
+                  strokeLinejoin="round"
+                />
+                <path d="M64 134 L88 134 C88.5 137, 87 139, 85 139 L69 139 C66 139, 64 138.5, 64 137 Z" fill="#FFFFFF" stroke="#151B30" strokeWidth="1.6" />
+                <line x1="66" y1="138.2" x2="86" y2="138.2" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
+                <path d="M71 128 Q77 125 83 128" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
+                {isDragging && (
+                  <motion.g
+                    animate={{ scaleY: [0.9, 1.35, 0.9], opacity: [0.85, 1, 0.85] }}
+                    transition={{ duration: 0.24, repeat: Infinity }}
+                    style={{ transformBox: 'view-box', transformOrigin: '63.33% 94.59%' }}
+                  >
+                    <path d="M70 140 L76 152 L82 140 Z" fill="#00D4FF" />
+                    <path d="M72.5 140 L76 148 L79.5 140 Z" fill="#FFD60A" />
+                  </motion.g>
+                )}
+              </motion.g>
+            </>
+          )}
 
           {/* HERO LEFT ARM */}
           <motion.g
