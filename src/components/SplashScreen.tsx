@@ -1,9 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import splashPortraitImg from '../assets/images/papo_splash_portrait_1798056651787.jpg';
 import splashLandscapeImg from '../assets/images/papo_splash_landscape_1798056652361.jpg';
 
-const SPLASH_SESSION_KEY = 'papo_splash_seen_v1';
 const WORDMARK_LINE_1 = 'Papo';
 const WORDMARK_LINE_2 = 'Hapo';
 
@@ -56,33 +55,20 @@ export function PapoMiniLoader({ label = 'Inafungua...' }: { label?: string }) {
 
 export default function SplashScreen({
   isAppLoading = false,
-  minDurationMs = 2500,
-  forceShow = false,
+  minDurationMs = 3000,
+  forceShow = true,
   onComplete,
 }: SplashScreenProps) {
   const prefersReducedMotion = useReducedMotion();
 
-  const shouldStartVisible = useMemo(() => {
-    if (forceShow) return true;
-    try {
-      return window.sessionStorage.getItem(SPLASH_SESSION_KEY) !== '1';
-    } catch {
-      return true;
-    }
-  }, [forceShow]);
-
-  const [visible, setVisible] = useState(shouldStartVisible);
+  // Always show on a fresh page load/refresh (internal SPA route changes keep AppContent mounted so it only plays once per open)
+  const [visible, setVisible] = useState(Boolean(forceShow));
   const [minElapsed, setMinElapsed] = useState(false);
   const [activeDot, setActiveDot] = useState(0);
   const [portraitFailed, setPortraitFailed] = useState(false);
   const [landscapeFailed, setLandscapeFailed] = useState(false);
 
   const dismiss = React.useCallback(() => {
-    try {
-      window.sessionStorage.setItem(SPLASH_SESSION_KEY, '1');
-    } catch {
-      // Ignore storage errors in restricted iframes
-    }
     setVisible(false);
   }, []);
 
@@ -93,7 +79,7 @@ export default function SplashScreen({
       setActiveDot(1);
       return;
     }
-    const step1 = window.setTimeout(() => setActiveDot(1), Math.round(minDurationMs * 0.32));
+    const step1 = window.setTimeout(() => setActiveDot(1), Math.round(minDurationMs * 0.34));
     const step2 = window.setTimeout(() => setActiveDot(2), Math.round(minDurationMs * 0.68));
     return () => {
       window.clearTimeout(step1);
@@ -101,10 +87,10 @@ export default function SplashScreen({
     };
   }, [visible, minDurationMs, prefersReducedMotion]);
 
-  // Enforce minimum showcase duration (much shorter when reduced motion is preferred)
+  // Enforce minimum showcase duration so the splash never flashes away invisibly
   useEffect(() => {
     if (!visible) return;
-    const waitMs = prefersReducedMotion ? 700 : minDurationMs;
+    const waitMs = prefersReducedMotion ? Math.min(1800, minDurationMs) : minDurationMs;
     const timer = window.setTimeout(() => setMinElapsed(true), waitMs);
     return () => window.clearTimeout(timer);
   }, [visible, minDurationMs, prefersReducedMotion]);
@@ -120,10 +106,6 @@ export default function SplashScreen({
     const fallback = window.setTimeout(dismiss, 2200);
     return () => window.clearTimeout(fallback);
   }, [visible, minElapsed, isAppLoading, dismiss]);
-
-  if (!shouldStartVisible && !visible) {
-    return null;
-  }
 
   const line1Chars = WORDMARK_LINE_1.split('');
   const line2Chars = WORDMARK_LINE_2.split('');
@@ -156,6 +138,8 @@ export default function SplashScreen({
               src={splashPortraitImg}
               alt="Papo Hapo delivery mascot riding a yellow scooter along a sunlit coast"
               referrerPolicy="no-referrer"
+              loading="eager"
+              decoding="sync"
               onError={() => setPortraitFailed(true)}
               initial={prefersReducedMotion ? { scale: 1 } : { scale: 1.09, x: -12 }}
               animate={prefersReducedMotion ? { scale: 1 } : { scale: 1.0, x: 0 }}
@@ -170,6 +154,8 @@ export default function SplashScreen({
               src={splashLandscapeImg}
               alt="Papo Hapo delivery mascot riding a yellow scooter along a sunlit coastal promenade"
               referrerPolicy="no-referrer"
+              loading="eager"
+              decoding="sync"
               onError={() => setLandscapeFailed(true)}
               initial={prefersReducedMotion ? { scale: 1 } : { scale: 1.07, x: -18 }}
               animate={prefersReducedMotion ? { scale: 1 } : { scale: 1.0, x: 0 }}
