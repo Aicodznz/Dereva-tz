@@ -12,6 +12,8 @@ interface PapoHeroMascotProps {
   isSpeaking?: boolean;
   isDragging?: boolean;
   isHeld?: boolean;
+  isWalking?: boolean;
+  facing?: 'left' | 'right';
   variant?: 'full' | 'peek';
   className?: string;
 }
@@ -61,6 +63,8 @@ export default function PapoHeroMascot({
   isSpeaking = false,
   isDragging = false,
   isHeld = false,
+  isWalking = false,
+  facing = 'right',
   variant = 'full',
   className = '',
 }: PapoHeroMascotProps) {
@@ -70,6 +74,13 @@ export default function PapoHeroMascot({
   const uid = React.useId().replace(/:/g, '');
 
   const activeMood: HeroMood = isSpeaking ? 'talking' : mood;
+  const walkingActive =
+    shouldAnimate &&
+    isWalking &&
+    !isDragging &&
+    !isHeld &&
+    !isSpeaking &&
+    activeMood !== 'sleeping';
   const isPowerHands =
     isHeld ||
     isDragging ||
@@ -169,6 +180,7 @@ export default function PapoHeroMascot({
     if (isDragging) return { y: -4, rotate: 8, scale: 1.06 };
     if (isHeld) return { y: -3, scale: 1.09, rotate: 0 };
     if (!shouldAnimate) return { y: 0, rotate: 0, scale: 1, scaleY: 1 };
+    if (walkingActive) return { y: [0, -3.5, 0], rotate: [-3, 3, -3], scale: 1 };
 
     switch (activeMood) {
       case 'welcome':
@@ -219,6 +231,7 @@ export default function PapoHeroMascot({
   const getContainerTransition = () => {
     if (isDragging || isHeld) return { type: 'spring' as const, stiffness: 360, damping: 20 };
     if (!shouldAnimate) return { duration: 0.2 };
+    if (walkingActive) return { duration: 0.42, repeat: Infinity, ease: 'easeInOut' as const };
 
     switch (activeMood) {
       case 'payment_success':
@@ -248,6 +261,7 @@ export default function PapoHeroMascot({
     if (isDragging) return { rotate: [12, 18, 12] };
     if (isHeld) return { rotate: [-6, 6, -6] };
     if (!shouldAnimate) return undefined;
+    if (walkingActive) return { rotate: [-24, 24, -24] };
     switch (activeMood) {
       case 'papo_ride':
         return { rotate: [-32, 28, -32] };
@@ -270,6 +284,7 @@ export default function PapoHeroMascot({
     if (isDragging) return { rotate: [16, 22, 16] };
     if (isHeld) return { rotate: [6, -6, 6] };
     if (!shouldAnimate) return undefined;
+    if (walkingActive) return { rotate: [24, -24, 24] };
     switch (activeMood) {
       case 'papo_ride':
         return { rotate: [28, -32, 28] };
@@ -293,6 +308,7 @@ export default function PapoHeroMascot({
     if (isDragging) return { rotate: [24, 34, 24] };
     if (isHeld) return { rotate: [16, 30, 16] };
     if (!shouldAnimate) return undefined;
+    if (walkingActive) return { rotate: [20, -20, 20] };
     switch (activeMood) {
       case 'welcome':
       case 'goodbye':
@@ -329,6 +345,7 @@ export default function PapoHeroMascot({
     if (isDragging) return { rotate: [-18, -28, -18] };
     if (isHeld) return { rotate: [-52, -70, -52] };
     if (!shouldAnimate) return undefined;
+    if (walkingActive) return { rotate: [-20, 20, -20] };
     switch (activeMood) {
       case 'welcome':
       case 'goodbye':
@@ -365,7 +382,9 @@ export default function PapoHeroMascot({
   };
 
   const armDuration =
-    isDragging || activeMood === 'papo_ride' || activeMood === 'payment_success' || activeMood === 'celebration'
+    walkingActive
+      ? 0.42
+      : isDragging || activeMood === 'papo_ride' || activeMood === 'payment_success' || activeMood === 'celebration'
       ? 0.38
       : isHeld ||
         activeMood === 'welcome' ||
@@ -381,7 +400,9 @@ export default function PapoHeroMascot({
       : 1.8;
 
   const legDuration =
-    activeMood === 'papo_ride'
+    walkingActive
+      ? 0.42
+      : activeMood === 'papo_ride'
       ? 0.28
       : activeMood === 'papo_send'
       ? 0.36
@@ -402,7 +423,9 @@ export default function PapoHeroMascot({
         viewBox="0 0 120 148"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        className="w-full h-full overflow-visible drop-shadow-[0_10px_14px_rgba(15,23,42,0.34)]"
+        className={`w-full h-full overflow-visible drop-shadow-[0_10px_14px_rgba(15,23,42,0.34)] transition-transform duration-200 ${
+          facing === 'left' ? '-scale-x-100' : 'scale-x-100'
+        }`}
         aria-hidden="true"
       >
         <defs>

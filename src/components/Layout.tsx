@@ -92,6 +92,14 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent('papo-bottom-nav-visibility', {
+        detail: { visible: !hideBottomNav && isNavVisible },
+      })
+    );
+  }, [hideBottomNav, isNavVisible, location.pathname]);
+
   return (
     <div className={`${isLockedShell ? 'h-screen h-[100dvh] w-full overflow-hidden fixed inset-0 overscroll-none' : 'min-h-screen overflow-x-clip'} ${isDarkBackgroundRoute ? 'bg-[#0a0a0f] text-white animate-fade-in' : 'bg-neutral-50 dark:bg-[#0a0a0f] text-neutral-900 dark:text-[#f0eeff]'} flex flex-col font-sans selection:bg-orange-100 dark:selection:bg-orange-900/30 selection:text-orange-900 ${isRTL ? 'font-arabic' : ''}`}>
       {/* Visual Grain Overlay */}
@@ -109,6 +117,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
       {!hideBottomNav && (
         <div className={`md:hidden fixed bottom-3 left-0 right-0 z-[160] px-3 flex justify-center pointer-events-none transition-all duration-300 ease-in-out ${isNavVisible ? 'translate-y-0 opacity-100' : 'translate-y-24 opacity-0 pointer-events-none'}`}>
           <nav 
+            data-mobile-bottom-nav="true"
             className="pointer-events-auto bg-neutral-950/92 dark:bg-black/92 backdrop-blur-xl border border-white/10 rounded-2xl px-2 py-1 flex items-center justify-between w-full max-w-[310px] shadow-[0_10px_25px_rgba(0,0,0,0.4)] relative overflow-hidden touch-manipulation"
           >
             {/* Top Shine Effect */}

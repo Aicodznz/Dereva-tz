@@ -255,6 +255,63 @@ export default function MayaAIChat() {
   const fabPosRef = useRef(fabPos);
   fabPosRef.current = fabPos;
 
+  // Mobile Bottom Nav Docking & Walking Patrol
+  const [isDockedOnNav, setIsDockedOnNav] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const savedDock = localStorage.getItem('papo_hero_docked_nav');
+      if (savedDock !== null) return savedDock === 'true';
+    } catch {}
+    return window.innerWidth < 768;
+  });
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+  const [isBottomNavVisible, setIsBottomNavVisible] = useState<boolean>(true);
+  const [hasBottomNavEl, setHasBottomNavEl] = useState<boolean>(false);
+  const [navBounds, setNavBounds] = useState<{ left: number; right: number; top: number; width: number } | null>(null);
+  const [isWalkingPaused, setIsWalkingPaused] = useState<boolean>(false);
+  const [isActivelyWalking, setIsActivelyWalking] = useState<boolean>(false);
+  const [walkFacing, setWalkFacing] = useState<'left' | 'right'>('right');
+  const [isNearNavSnap, setIsNearNavSnap] = useState<boolean>(false);
+  const dockDirRef = useRef<'left' | 'right'>('right');
+
+  const isDockedNavActive = isMobileViewport && isDockedOnNav && hasBottomNavEl && navBounds !== null;
+
+  const measureBottomNav = () => {
+    if (typeof window === 'undefined') return null;
+    const isMob = window.innerWidth < 768;
+    setIsMobileViewport(isMob);
+    if (!isMob) {
+      setHasBottomNavEl(false);
+      setNavBounds(null);
+      return null;
+    }
+    const navEl = document.querySelector('[data-mobile-bottom-nav="true"]') as HTMLElement | null;
+    if (!navEl) {
+      setHasBottomNavEl(false);
+      setNavBounds(null);
+      return null;
+    }
+    const rect = navEl.getBoundingClientRect();
+    const bounds = { left: rect.left, right: rect.right, top: rect.top, width: rect.width };
+    setHasBottomNavEl(true);
+    setNavBounds(bounds);
+    return bounds;
+  };
+
+  useEffect(() => {
+    const onNavVis = (e: Event) => {
+      const detail = (e as CustomEvent<{ visible?: boolean }>).detail;
+      setIsBottomNavVisible(detail?.visible !== false);
+      if (detail?.visible !== false) {
+        requestAnimationFrame(() => measureBottomNav());
+      }
+    };
+    window.addEventListener('papo-bottom-nav-visibility', onNavVis);
+    return () => window.removeEventListener('papo-bottom-nav-visibility', onNavVis);
+  }, []);
+
   const computePlacement = (x: number, y: number, w = 74) => {
     if (typeof window === 'undefined') {
       return { openDown: false, alignRight: false, badgeBelow: false };
@@ -284,18 +341,107 @@ export default function MayaAIChat() {
 
   useEffect(() => {
     const handleResize = () => {
+      measureBottomNav();
       setFabPos((prev) => {
         const clamped = getClampedFabPos(prev.x, prev.y);
         updateFabPlacementAt(clamped.x, clamped.y);
         return clamped;
       });
     };
+    const timer = setTimeout(() => {
+      measureBottomNav();
+    }, 80);
     window.addEventListener('resize', handleResize);
     return () => {
+      clearTimeout(timer);
       window.removeEventListener('resize', handleResize);
       pointerCleanupsRef.current?.();
     };
   }, []);
+
+  // Keep mascot positioned right on top of the mobile bottom nav bar & patrol left/right
+  useEffect(() => {
+    if (
+      !isDockedNavActive ||
+      !navBounds ||
+      isOpen ||
+      isFabHidden ||
+      isFabDragging ||
+      isFabHeld ||
+      isHeroQuickMenuOpen ||
+      !isBottomNavVisible
+    ) {
+      setIsActivelyWalking(false);
+      return;
+    }
+
+    const mascotW = 58;
+    const mascotH = 74;
+    const minX = Math.round(navBounds.left + 4);
+    const maxX = Math.round(Math.max(minX, navBounds.right - mascotW - 4));
+    const ledgeY = Math.round(navBounds.top - mascotH + 14);
+
+    // Ensure mascot stands cleanly on the nav bar ledge immediately
+    setFabPos((prev) => {
+      const nextX = Math.min(Math.max(minX, prev.x), maxX);
+      if (Math.abs(prev.y - ledgeY) <= 1 && Math.abs(prev.x - nextX) <= 1) return prev;
+      updateFabPlacementAt(nextX, ledgeY);
+      return { x: nextX, y: ledgeY };
+    });
+
+    if (isWalkingPaused || isAsleep || maxX <= minX + 12) {
+      setIsActivelyWalking(false);
+      return;
+    }
+
+    let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const scheduleStep = () => {
+      if (cancelled) return;
+      const goingRight = dockDirRef.current === 'right';
+      const targetX = goingRight ? maxX : minX;
+      setWalkFacing(goingRight ? 'right' : 'left');
+      setIsActivelyWalking(true);
+      setFabPos({ x: targetX, y: ledgeY });
+      updateFabPlacementAt(targetX, ledgeY);
+
+      // Pause briefly at the end of the bar to wave/look around
+      pauseTimer = setTimeout(() => {
+        if (cancelled) return;
+        setIsActivelyWalking(false);
+        pauseTimer = setTimeout(() => {
+          if (cancelled) return;
+          dockDirRef.current = goingRight ? 'left' : 'right';
+          scheduleStep();
+        }, 1500);
+      }, 3100);
+    };
+
+    const startTimer = setTimeout(() => {
+      if (!cancelled) scheduleStep();
+    }, 850);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(startTimer);
+      if (pauseTimer) clearTimeout(pauseTimer);
+      setIsActivelyWalking(false);
+    };
+  }, [
+    isDockedNavActive,
+    navBounds?.left,
+    navBounds?.right,
+    navBounds?.top,
+    isOpen,
+    isFabHidden,
+    isFabDragging,
+    isFabHeld,
+    isHeroQuickMenuOpen,
+    isBottomNavVisible,
+    isWalkingPaused,
+    isAsleep,
+  ]);
 
   useEffect(() => {
     if (isOpen || isFabHidden) return;
@@ -499,6 +645,11 @@ export default function MayaAIChat() {
     window.addEventListener('pointerdown', handleOutside);
     return () => window.removeEventListener('pointerdown', handleOutside);
   }, [isHeroQuickMenuOpen]);
+
+  useEffect(() => {
+    const t = setTimeout(() => measureBottomNav(), 120);
+    return () => clearTimeout(t);
+  }, [location.pathname]);
 
   // Automatic AI Role Detection (Strict auth check + route-aware customer storefront guard)
   useEffect(() => {
@@ -1577,16 +1728,39 @@ export default function MayaAIChat() {
 
   return (
     <>
-      {/* FLOATING DRAGGABLE PAPO HERO AI MASCOT OR PEEKING EDGE TAB */}
+      {/* FLOATING / NAV-DOCKED PAPO HERO AI MASCOT WITH PLAYFUL DEPARTURE & RETURN ANIMATIONS */}
+      <AnimatePresence mode="wait">
       {!isFabHidden ? (
-        <div
+        <motion.div
+          key="papo-hero-fab"
           ref={fabContainerRef}
           data-maya-fab="true"
+          initial={{ scale: 0.4, opacity: 0, y: 36, rotate: -14 }}
+          animate={
+            isDockedNavActive && !isBottomNavVisible && !isFabDragging && !isOpen
+              ? { scale: 0.45, opacity: 0, y: 56, rotate: -18 }
+              : { scale: 1, opacity: 1, y: 0, rotate: 0 }
+          }
+          exit={{ scale: 0.4, opacity: 0, x: 72, y: -24, rotate: 24 }}
+          transition={
+            isDockedNavActive && !isBottomNavVisible
+              ? { duration: 0.28, ease: 'easeInOut' }
+              : { type: 'spring', stiffness: 320, damping: 22 }
+          }
           style={{ left: `${fabPos.x}px`, top: `${fabPos.y}px` }}
           className={`maya-ai-fab-container fixed ${fabZClass} touch-none select-none group ${
-            !isFabDragging ? 'transition-[left,top] duration-200 ease-out' : ''
+            isDockedNavActive && !isBottomNavVisible && !isFabDragging ? 'pointer-events-none' : ''
+          } ${
+            isFabDragging
+              ? ''
+              : isDockedNavActive && isActivelyWalking
+              ? 'transition-[left,top] duration-[3000ms] ease-in-out'
+              : 'transition-[left,top] duration-300 ease-out'
           }`}
         >
+          {isNearNavSnap && isFabDragging && (
+            <div className="pointer-events-none absolute -bottom-2 left-1/2 -translate-x-1/2 w-14 h-3 rounded-full bg-orange-500/60 blur-sm animate-pulse" />
+          )}
           <div className="relative flex flex-col items-center">
             {/* Hand-Powered Live Maandishi / Reaction Speech Bubble */}
             <AnimatePresence mode="wait">
@@ -1753,6 +1927,36 @@ export default function MayaAIChat() {
                         <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                         <span>Miondoko ya Hero</span>
                       </button>
+                      {isMobileViewport && hasBottomNavEl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsHeroQuickMenuOpen(false);
+                            if (!isDockedOnNav) {
+                              setIsDockedOnNav(true);
+                              setIsWalkingPaused(false);
+                              try { localStorage.setItem('papo_hero_docked_nav', 'true'); } catch {}
+                              triggerHeroMood('welcome', 'Nimerudi juu ya menyu! 🚶', 2800);
+                            } else {
+                              setIsWalkingPaused((p) => {
+                                const next = !p;
+                                triggerHeroMood(next ? 'idle' : 'celebration', next ? 'Nimesimama hapa!' : 'Naendelea kutembea! 🚶', 2400);
+                                return next;
+                              });
+                            }
+                          }}
+                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left text-emerald-300 cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                          <span>
+                            {!isDockedOnNav
+                              ? 'Kaa kwenye Menyu'
+                              : isWalkingPaused
+                              ? 'Tembea kwenye Menyu'
+                              : 'Simama Papo Hapo'}
+                          </span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -1840,6 +2044,17 @@ export default function MayaAIChat() {
                       fabContainerRef.current.style.left = `${clamped.x}px`;
                       fabContainerRef.current.style.top = `${clamped.y}px`;
                     }
+                    const currentNav = measureBottomNav();
+                    if (currentNav) {
+                      const nearBottom =
+                        clamped.y + 74 >= currentNav.top - 76 &&
+                        clamped.y <= currentNav.top + 40 &&
+                        clamped.x + 58 >= currentNav.left - 32 &&
+                        clamped.x <= currentNav.right + 32;
+                      setIsNearNavSnap(nearBottom);
+                    } else {
+                      setIsNearNavSnap(false);
+                    }
                     updateFabPlacementAt(clamped.x, clamped.y);
                   }
                 };
@@ -1852,22 +2067,49 @@ export default function MayaAIChat() {
                   }
                   setIsFabHeld(false);
                   setIsFabDragging(false);
+                  setIsNearNavSnap(false);
                   if (moved) {
-                    // Magnetic edge snap within 44px of left or right viewport borders
                     let snappedPos = { ...latestPos };
-                    if (typeof window !== 'undefined') {
-                      const elW = fabContainerRef.current?.offsetWidth || 74;
-                      const maxX = Math.max(8, window.innerWidth - elW - 8);
-                      if (snappedPos.x <= 44) {
-                        snappedPos.x = 10;
-                      } else if (snappedPos.x >= maxX - 36) {
-                        snappedPos.x = maxX;
+                    const currentNav = measureBottomNav();
+                    const nearNav =
+                      Boolean(currentNav) &&
+                      latestPos.y + 74 >= (currentNav?.top || 0) - 76 &&
+                      latestPos.y <= (currentNav?.top || 0) + 40 &&
+                      latestPos.x + 58 >= (currentNav?.left || 0) - 32 &&
+                      latestPos.x <= (currentNav?.right || 0) + 32;
+
+                    if (nearNav && currentNav) {
+                      const minX = Math.round(currentNav.left + 4);
+                      const maxX = Math.round(Math.max(minX, currentNav.right - 62));
+                      snappedPos = {
+                        x: Math.min(Math.max(minX, latestPos.x), maxX),
+                        y: Math.round(currentNav.top - 74 + 14),
+                      };
+                      setIsDockedOnNav(true);
+                      try {
+                        localStorage.setItem('papo_hero_docked_nav', 'true');
+                      } catch {}
+                      triggerHeroMood('celebration', 'Nimekaa hapa juu ya menyu! 🚶', 2800);
+                    } else {
+                      setIsDockedOnNav(false);
+                      try {
+                        localStorage.setItem('papo_hero_docked_nav', 'false');
+                      } catch {}
+                      // Magnetic edge snap within 44px of left or right viewport borders
+                      if (typeof window !== 'undefined') {
+                        const elW = fabContainerRef.current?.offsetWidth || 74;
+                        const maxX = Math.max(8, window.innerWidth - elW - 8);
+                        if (snappedPos.x <= 44) {
+                          snappedPos.x = 10;
+                        } else if (snappedPos.x >= maxX - 36) {
+                          snappedPos.x = maxX;
+                        }
                       }
+                      try {
+                        localStorage.setItem('papo_hero_fab_pos', JSON.stringify(snappedPos));
+                      } catch {}
                     }
                     setFabPos(snappedPos);
-                    try {
-                      localStorage.setItem('papo_hero_fab_pos', JSON.stringify(snappedPos));
-                    } catch {}
                     updateFabPlacementAt(snappedPos.x, snappedPos.y);
                     setTimeout(() => {
                       isDraggingFabRef.current = false;
@@ -1919,17 +2161,21 @@ export default function MayaAIChat() {
               }}
               aria-label="Fungua Papo Hero AI (Gusa mara 2 kwa ofa • Shikilia kwa vitendo vya haraka)"
               title="Bofya kuongea • Gusa mara 2 kwa ofa • Shikilia kwa menyu • Kokota popote"
-              className="relative flex flex-col items-center justify-center touch-none cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded-2xl p-1 min-w-[64px] min-h-[78px]"
+              className={`relative flex flex-col items-center justify-center touch-none cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 rounded-2xl ${
+                isDockedNavActive ? 'p-0 min-w-[52px] min-h-[60px]' : 'p-1 min-w-[64px] min-h-[78px]'
+              }`}
             >
               <div className="sm:hidden">
                 <PapoHeroMascot
                   role={activeRole}
                   mood={effectiveMood}
-                  size={62}
+                  size={isDockedNavActive ? 48 : 60}
                   animate={!isOpen}
                   isSpeaking={Boolean(currentlySpeakingId)}
                   isDragging={isFabDragging}
                   isHeld={isFabHeld}
+                  isWalking={isDockedNavActive && isActivelyWalking}
+                  facing={isDockedNavActive ? walkFacing : 'right'}
                 />
               </div>
               <div className="hidden sm:block">
@@ -1944,19 +2190,24 @@ export default function MayaAIChat() {
                 />
               </div>
 
-              <span className="-mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#151B30] text-white text-[10px] font-bold tracking-wide border border-cyan-400/50 shadow-md whitespace-nowrap">
-                <span>AI</span>
-                {currentlySpeakingId && <Volume2 className="w-2.5 h-2.5 text-amber-300" />}
-              </span>
+              {!isDockedNavActive && (
+                <span className="-mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#151B30] text-white text-[10px] font-bold tracking-wide border border-cyan-400/50 shadow-md whitespace-nowrap">
+                  <span>AI</span>
+                  {currentlySpeakingId && <Volume2 className="w-2.5 h-2.5 text-amber-300" />}
+                </span>
+              )}
             </button>
           </div>
-        </div>
+        </motion.div>
       ) : (
         /* DOCKED PEEKING SUPERHERO TAB WHEN HIDDEN */
         <motion.button
+          key="papo-hero-peek-tab"
           type="button"
-          initial={{ x: -48, opacity: 0 }}
-          animate={{ x: 0, opacity: 1 }}
+          initial={{ x: -56, opacity: 0, rotate: -10 }}
+          animate={{ x: 0, opacity: 1, rotate: 0 }}
+          exit={{ x: -56, opacity: 0, rotate: -12 }}
+          transition={{ type: 'spring', stiffness: 320, damping: 22 }}
           whileHover={{ scale: 1.06, x: 3 }}
           whileTap={{ scale: 0.95 }}
           onClick={() => toggleFabHidden(false)}
@@ -1968,6 +2219,7 @@ export default function MayaAIChat() {
           <span className="text-[11px] font-bold tracking-wide text-amber-300 whitespace-nowrap">AI</span>
         </motion.button>
       )}
+      </AnimatePresence>
 
       {/* DRAWER / MODAL CHAT UI */}
       <AnimatePresence>
