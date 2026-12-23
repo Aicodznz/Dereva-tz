@@ -17,7 +17,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const dbAdmin = getFirestoreDb();
     const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
-    if (!adminAuth.ok) {
+    if (adminAuth.ok === false) {
       return res.status(adminAuth.status).json({ error: adminAuth.error });
     }
 

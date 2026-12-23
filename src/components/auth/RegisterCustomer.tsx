@@ -362,7 +362,12 @@ export default function RegisterCustomer() {
               }
             }
             if (palmCandidates.length > 0) {
-              const match = matchPalmDescriptor(descriptor, palmCandidates, handedness, 0.66);
+              const match = matchPalmDescriptor(
+                descriptor,
+                palmCandidates,
+                0.66,
+                handedness === 'Left' || handedness === 'Right' ? handedness : undefined
+              );
               if (match.matched && match.candidate) {
                 const hint = maskLocalOwnerHint(match.candidate.name, match.candidate.phone);
                 const msg =

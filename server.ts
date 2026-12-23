@@ -436,7 +436,7 @@ async function startServer() {
       rawBody: req.rawBody,
       verifyFn: verifyMetaXHubSignature,
     });
-    if (!sigDecision.allowed) {
+    if (sigDecision.allowed === false) {
       console.warn(`[Meta Webhook] Rejected POST (${sigDecision.status}): ${sigDecision.error}`);
       return res.status(sigDecision.status).json({ error: sigDecision.error });
     }
@@ -521,7 +521,7 @@ async function startServer() {
   // GET recent outbound WhatsApp delivery statuses (sent / delivered / read / failed) - Admin only
   app.get("/api/meta/message-statuses", async (req, res) => {
     const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
-    if (!adminAuth.ok) {
+    if (adminAuth.ok === false) {
       return res.status(adminAuth.status).json({ error: adminAuth.error });
     }
     try {
@@ -4974,7 +4974,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
   app.get("/api/sms/nextsms/status", async (req, res) => {
     try {
       const auth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
-      if (!auth.ok) {
+      if (auth.ok === false) {
         return res.status(auth.status).json({ ok: false, error: auth.error });
       }
       const status = getNextSmsConfigStatus();
@@ -5000,7 +5000,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
   app.get("/api/sms/nextsms/balance", async (req, res) => {
     try {
       const auth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
-      if (!auth.ok) {
+      if (auth.ok === false) {
         return res.status(auth.status).json({ ok: false, error: auth.error });
       }
       const bal = await fetchNextSmsBalance();
@@ -5013,7 +5013,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
   app.post("/api/sms/nextsms/send", async (req, res) => {
     try {
       const auth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
-      if (!auth.ok) {
+      if (auth.ok === false) {
         return res.status(auth.status).json({ ok: false, error: auth.error });
       }
       const body = req.body || {};

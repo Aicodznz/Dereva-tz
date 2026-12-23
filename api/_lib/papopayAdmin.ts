@@ -1198,7 +1198,10 @@ export async function adminDeleteWallets(
 
       // Remove biometric mirror entry so deleted user does not block future face enrollment
       try {
-        deleteWakalaFaceMirrorUser(uid, phone || undefined);
+        deleteWakalaFaceMirrorUser(uid);
+        if (phone && phone !== uid) {
+          deleteWakalaFaceMirrorUser(phone);
+        }
       } catch {
         // Non-fatal
       }

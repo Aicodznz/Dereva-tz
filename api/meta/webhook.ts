@@ -101,7 +101,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         rawBody,
         verifyFn: verifyMetaXHubSignature,
       });
-      if (!sigDecision.allowed) {
+      if (sigDecision.allowed === false) {
         console.warn(`[Meta Webhook Vercel] Rejected POST (${sigDecision.status}): ${sigDecision.error}`);
         return res.status(sigDecision.status).json({ error: sigDecision.error });
       }

@@ -253,7 +253,9 @@ export async function getAdminParticipantDossier(
       orderDriverId ? dbAdmin.collection('users').doc(orderDriverId).get().catch(() => null) : null,
     ]);
 
-    const vendData = vendSnap?.exists ? { id: vendSnap.id, ...(sanitizeParticipantRecord(vendSnap.data()) || {}) } : null;
+    const vendData: Record<string, any> | null = vendSnap?.exists
+      ? { id: vendSnap.id, ...(sanitizeParticipantRecord(vendSnap.data()) || {}) }
+      : null;
     if (vendData) primaryVendorDoc = vendData;
 
     const ownerUid = String(vendData?.ownerUid || '').trim();
