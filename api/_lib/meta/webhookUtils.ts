@@ -140,6 +140,16 @@ export function extractMetaWebhookMessages(body: any): ExtractedMetaWebhookMessa
               'CMD:SHARE_TRIP': 'shiriki safari',
               SET_SOS_CONTACT: 'mtu wa dharura',
               'CMD:SET_SOS_CONTACT': 'mtu wa dharura',
+              VENDOR_EDIT_PRICE: 'badili bei',
+              'CMD:VENDOR_EDIT_PRICE': 'badili bei',
+              VENDOR_DELETE_PRODUCT: 'futa bidhaa',
+              'CMD:VENDOR_DELETE_PRODUCT': 'futa bidhaa',
+              VENDOR_SALES_REPORT: 'mauzo yangu',
+              'CMD:VENDOR_SALES_REPORT': 'mauzo yangu',
+              VENDOR_SHARE_LINK: 'link ya duka',
+              'CMD:VENDOR_SHARE_LINK': 'link ya duka',
+              PERSONAL_SHOPPER: 'ninunulie sokoni',
+              'CMD:PERSONAL_SHOPPER': 'ninunulie sokoni',
             };
             const upperNoSpace = normalizedRid.toUpperCase();
             if (legacyMap[upperNoSpace]) {
@@ -149,7 +159,7 @@ export function extractMetaWebhookMessages(body: any): ExtractedMetaWebhookMessa
               normalizedRid &&
               (/^(\d{1,2}|M\d+|lugha|ruka|papomed|papofix|REORDER_CONF_(?:CASH|MOMO)|SCHED_DO_CONFIRM|__[A-Z0-9_]+__)$/i.test(normalizedRid) ||
                 /^(?:CMD:)?VENDOR_(?:ACCEPT|REJECT|READY):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
-                /^(?:CMD:)?PRD_TOGGLE:[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
+                /^(?:CMD:)?PRD_(?:TOGGLE|PRICE|DEL|DEL_CONFIRM):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
                 /^(?:CMD:)?DRV_(?:CLAIM|SKIP):(?:ride|order):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
                 /^(?:CMD:)?DRV_(?:RIDE_ARRIVED|RIDE_START|RIDE_DONE|ORD_PICKED|ORD_ARRIVED|ORD_POD|ORD_DONE):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||
                 /^(?:CMD:)?FND_(?:ACCEPT|QUOTE|START|DONE):[A-Za-z0-9_-]+$/i.test(normalizedRid) ||

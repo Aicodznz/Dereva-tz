@@ -3,13 +3,17 @@ import { db } from './firebase';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { useAuth } from './AuthContext';
 import {
+  DEFAULT_HYBRID_SETTINGS,
   DEFAULT_MULTI_VENDOR_SETTINGS,
   DEFAULT_SINGLE_VENDOR_SETTINGS,
+  HybridSettings,
   MultiVendorSettings,
   SingleVendorSettings,
   VendorPlatformMode,
+  normalizeHybridSettings,
   normalizeMultiVendorSettings,
   normalizeSingleVendorSettings,
+  normalizeVendorMode,
 } from './lib/vendorMode';
 
 interface BusinessConfig {
@@ -21,6 +25,7 @@ interface BusinessConfig {
   vendorMode: VendorPlatformMode;
   singleVendorSettings: SingleVendorSettings;
   multiVendorSettings: MultiVendorSettings;
+  hybridSettings: HybridSettings;
   [key: string]: any;
 }
 
@@ -38,6 +43,7 @@ const defaultConfig: BusinessConfig = {
   vendorMode: 'multi_vendor',
   singleVendorSettings: DEFAULT_SINGLE_VENDOR_SETTINGS,
   multiVendorSettings: DEFAULT_MULTI_VENDOR_SETTINGS,
+  hybridSettings: DEFAULT_HYBRID_SETTINGS,
   appLogo: '/brand/app-icon.png',
   splashText: 'Usafiri wa Haraka, Salama na Uhakika',
   splashColor: '#0c0c0e',
@@ -174,7 +180,7 @@ export const BusinessConfigProvider: React.FC<{ children: React.ReactNode }> = (
         setConfig(prev => ({
           ...prev,
           ...raw,
-          vendorMode: raw.vendorMode === 'single_vendor' ? 'single_vendor' : 'multi_vendor',
+          vendorMode: normalizeVendorMode(raw.vendorMode),
           singleVendorSettings: normalizeSingleVendorSettings({
             ...prev.singleVendorSettings,
             ...(raw.singleVendorSettings || {}),
@@ -182,6 +188,10 @@ export const BusinessConfigProvider: React.FC<{ children: React.ReactNode }> = (
           multiVendorSettings: normalizeMultiVendorSettings({
             ...prev.multiVendorSettings,
             ...(raw.multiVendorSettings || {}),
+          }),
+          hybridSettings: normalizeHybridSettings({
+            ...prev.hybridSettings,
+            ...(raw.hybridSettings || {}),
           }),
         }));
       }

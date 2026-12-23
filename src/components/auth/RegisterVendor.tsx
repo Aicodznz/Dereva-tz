@@ -852,7 +852,9 @@ export default function RegisterVendor() {
         title="Usajili wa Wauzaji Umesitishwa"
         subtitle={
           vendorModeState.isSingleVendor
-            ? 'Mfumo kwa sasa unafanya kazi kama Duka Moja (Single Vendor). Usajili wa maduka mengine utafunguliwa tukirudi kwenye Multi-Vendor.'
+            ? 'Mfumo kwa sasa unafanya kazi kama Duka Moja (Single Vendor). Usajili wa maduka mengine utafunguliwa tukirudi kwenye Hybrid au Multi-Vendor.'
+            : vendorModeState.isHybrid
+            ? 'Usajili wa washirika wapya kwenye hali ya Hybrid umesitishwa kwa muda na msimamizi.'
             : 'Usajili wa wauzaji wapya umesitishwa kwa muda na msimamizi.'
         }
         topLink={{ to: '/login', label: 'Ingia' }}

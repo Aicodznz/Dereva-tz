@@ -620,6 +620,81 @@ async function startServer() {
     }
   });
 
+  // Notify WhatsApp customer when Admin updates a Personal Shopper (#SHP) order (Admin only)
+  app.post("/api/meta/personal-shopper-notify", async (req, res) => {
+    try {
+      const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);
+      if ('error' in adminAuth) {
+        return res.status(adminAuth.status).json({ error: adminAuth.error });
+      }
+      const {
+        bookingCode,
+        customerPhone,
+        metaSenderId,
+        status,
+        actualTotal,
+        serviceFee,
+        assignedShopperName,
+        shopperNote,
+      } = req.body || {};
+
+      const rawRecipient = String(metaSenderId || customerPhone || "").replace(/\D/g, "");
+      if (!rawRecipient) {
+        return res.status(400).json({ error: "customerPhone or metaSenderId is required" });
+      }
+      const recipientId =
+        rawRecipient.startsWith("0") && rawRecipient.length === 10
+          ? `255${rawRecipient.slice(1)}`
+          : rawRecipient.length === 9 && (rawRecipient.startsWith("6") || rawRecipient.startsWith("7"))
+          ? `255${rawRecipient}`
+          : rawRecipient;
+
+      const statusLabels: Record<string, string> = {
+        pending: "Inasubiri Mnunuzi ⏳",
+        shopping: "Mnunuzi Yuko Sokoni Ananunua 🧺",
+        out_for_delivery: "Mzigo Uko Njiani Unakujia 🛵",
+        delivered: "Imekamilika & Imefikishwa ✅",
+        cancelled: "Imeghairiwa ❌",
+      };
+      const label = statusLabels[String(status || "pending").toLowerCase()] || String(status || "Imesasishwa");
+      const actualNum = Math.max(0, Math.round(Number(actualTotal) || 0));
+      const feeNum = Math.max(0, Math.round(Number(serviceFee) || 0));
+      const totalNum = actualNum + feeNum;
+
+      const lines = [
+        `🧺 *TAARIFA YA NINUNULIE SOKONI*${bookingCode ? ` (#${String(bookingCode).replace(/^#/, "")})` : ""}`,
+        ``,
+        `📌 *Hali:* ${label}`,
+      ];
+      if (actualNum > 0) {
+        lines.push(`🏷️ *Bei ya Sokoni:* TZS ${actualNum.toLocaleString()}/=`);
+      }
+      if (feeNum > 0) {
+        lines.push(`🛵 *Ada ya Huduma:* TZS ${feeNum.toLocaleString()}/=`);
+      }
+      if (totalNum > 0) {
+        lines.push(`💰 *Jumla:* TZS ${totalNum.toLocaleString()}/=`);
+      }
+      if (assignedShopperName && String(assignedShopperName).trim()) {
+        lines.push(`👤 *Mnunuzi/Dereva:* ${String(assignedShopperName).trim()}`);
+      }
+      if (shopperNote && String(shopperNote).trim()) {
+        lines.push(`📝 *Ujumbe:* ${String(shopperNote).trim()}`);
+      }
+      lines.push(``, `_Asante kwa kutumia Papo Hapo!_`);
+
+      const sendRes = await sendMetaOutboundMessage({
+        channel: "whatsapp",
+        recipientId,
+        text: lines.join("\n"),
+      });
+      return res.json({ status: "ok", ...sendRes });
+    } catch (err: any) {
+      console.error("[Meta Personal Shopper Notify] Error:", err);
+      return res.status(500).json({ error: err?.message || "Failed to notify personal shopper customer" });
+    }
+  });
+
   // Meta Omni-Channel Simulator endpoint for Admin console testing
   app.post("/api/meta/simulate", async (req, res) => {
     const adminAuth = await verifyAdminRequest(req.headers.authorization, dbAdmin);

@@ -1,4 +1,5 @@
 import { cleanUndefined } from './getFirestoreDb.js';
+import { handleVendorEnhancedCommands } from './meta/vendorAndShopperEnhancements.js';
 export { cleanUndefined };
 
 export type PartnerMetaChannel = 'whatsapp' | 'messenger' | 'instagram';
@@ -765,6 +766,32 @@ export async function handleVendorHubOrManagement(
     );
   }
 
+  const isEnhancedVendorStep =
+    session.step === 'VENDOR_EDIT_PRICE_PICK' ||
+    session.step === 'VENDOR_EDIT_PRICE_VALUE' ||
+    session.step === 'VENDOR_DELETE_PROD_PICK' ||
+    session.step === 'VENDOR_DELETE_PROD_CONFIRM';
+  const isEnhancedVendorCmd =
+    /^(?:✏️\s*|💰\s*|🗑️\s*|❌\s*|📊\s*|🔗\s*|📲\s*)?(badili\s*bei|rekebisha\s*bei|change\s*price|edit\s*price|update\s*price|futa\s*bidhaa|ondoa\s*bidhaa|delete\s*product|remove\s*product|mauzo\s*yangu|ripoti(?:\s*ya\s*mauzo)?|sales\s*report|my\s*sales|link(?:i)?\s*ya\s*duka|share\s*duka|shiriki\s*duka|shop\s*link|share\s*shop|CMD:VENDOR_(?:EDIT_PRICE|DELETE_PRODUCT|SALES_REPORT|SHARE_LINK)|VENDOR_(?:EDIT_PRICE|DELETE_PRODUCT|SALES_REPORT|SHARE_LINK)|(?:CMD:)?PRD_(?:PRICE|DEL|DEL_CONFIRM):[A-Za-z0-9_-]+)$/i.test(
+      trimmed
+    );
+
+  if (isEnhancedVendorStep || isEnhancedVendorCmd) {
+    const resolvedVendor = await findVendorForWhatsAppSender(dbAdmin, senderId);
+    const enhancedReply = await handleVendorEnhancedCommands({
+      senderId,
+      cleanInput: trimmed,
+      dbAdmin,
+      session,
+      lang,
+      vendor: resolvedVendor,
+      deps,
+    });
+    if (enhancedReply) {
+      return enhancedReply;
+    }
+  }
+
   if (
     !isMyShopCmd &&
     !isToggleOpenCmd &&
@@ -929,14 +956,22 @@ export async function handleVendorHubOrManagement(
   }
 
   if (isVendorMoreCmd) {
+    session.details.quickReplyButtons = [
+      { id: 'CMD:VENDOR_EDIT_PRICE', title: '✏️ Badili Bei' },
+      { id: 'CMD:VENDOR_SALES_REPORT', title: '📊 Mauzo Yangu' },
+      { id: 'CMD:VENDOR_SHARE_LINK', title: '🔗 Link ya Duka' },
+    ];
     await deps.saveSession(session, dbAdmin);
     return (
       `🏪 *USIMAMIZI WA DUKA — ${vendor.businessName || vendor.name}*\n\n` +
-      `1. 📦 Oda Zinazosubiri\n` +
-      `2. 🏷️ Dhibiti Stock (Imeisha / Wazi)\n` +
-      `3. ➕ Ongeza Bidhaa Mpya\n` +
-      `4. 🏪 Rudi Kwenye Takwimu\n\n` +
-      `_Andika neno (mfano: *Oda za duka*, *Badili stock*, *Ongeza bidhaa*):_`
+      `1. 📦 Oda Zinazosubiri (*Oda za duka*)\n` +
+      `2. 🏷️ Dhibiti Stock (*Badili stock*)\n` +
+      `3. ➕ Ongeza Bidhaa Mpya (*Ongeza bidhaa*)\n` +
+      `4. ✏️ Badili Bei ya Bidhaa (*Badili bei*)\n` +
+      `5. 🗑️ Futa Bidhaa (*Futa bidhaa*)\n` +
+      `6. 📊 Ripoti ya Mauzo (*Mauzo yangu*)\n` +
+      `7. 🔗 Link ya Kushare Duka (*Link ya duka*)\n\n` +
+      `_Andika amri yoyote hapo juu kufungua moja kwa moja!_`
     );
   }
 
@@ -973,7 +1008,7 @@ export async function handleVendorHubOrManagement(
     `🏷️ *Bidhaa Zilizopo:* ${productsCount}\n` +
     `📊 *Mauzo ya Leo:* *TZS ${todayRevenue.toLocaleString()}/=* (Oda ${todayOrders.length})\n` +
     `⏳ *Oda Zinazosubiri:* ${pendingCount}\n\n` +
-    `_Tip: Andika *"Badili stock"* kuzima bidhaa zilizoisha._`
+    `_Amri za haraka: *Badili bei* • *Futa bidhaa* • *Badili stock* • *Mauzo yangu* • *Link ya duka*_`
   );
 }
 

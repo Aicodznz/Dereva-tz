@@ -16,6 +16,16 @@ import {
   type TrackedCustomerOrder,
 } from './meta/orderTracking.js';
 import {
+  applyModeHiddenServicesToConfig,
+  computeBotOrderCommission,
+  filterVendorsForWhatsAppMode,
+  getCachedVendorModeConfig,
+  handlePersonalShopperFlow,
+  isStrictSingleVendorCatalog,
+  isWhatsAppVendorSignupPaused,
+  sortWhatsAppItemsHybridFirst,
+} from './meta/vendorAndShopperEnhancements.js';
+import {
   buildMediaCarouselInteractive,
   buildPaginatedListInteractive,
   clampMetaBodyText,
@@ -311,6 +321,13 @@ export interface MetaSession {
     | 'VENDOR_ADD_PROD_DETAIL'
     | 'VENDOR_STOCK_TOGGLE'
     | 'VENDOR_LINK_SHOP'
+    | 'VENDOR_EDIT_PRICE_PICK'
+    | 'VENDOR_EDIT_PRICE_VALUE'
+    | 'VENDOR_DELETE_PROD_PICK'
+    | 'VENDOR_DELETE_PROD_CONFIRM'
+    | 'PSHOP_ITEMS'
+    | 'PSHOP_MARKET'
+    | 'PSHOP_DELIVERY_BUDGET'
     | 'DRV_REG_VEHICLE'
     | 'DRV_REG_NAME'
     | 'DRV_REG_PLATE'
@@ -1014,6 +1031,13 @@ async function triggerAutomatedOrder(
       (resolvedMetaSenderId ? getLastWhatsAppPhoneNumberId(resolvedMetaSenderId) : '') ||
       undefined;
 
+    const modeCfg = await getCachedVendorModeConfig(dbAdmin).catch(() => null);
+    const commissionFields = computeBotOrderCommission({
+      totalAmount: total,
+      vendorId: vendorId || "papo-hapo-express",
+      modeCfg,
+    });
+
     const orderData = cleanUndefined({
       customerId: `${source}-client-${customerPhone.replace(/\D/g, '')}`,
       vendorId: vendorId || "papo-hapo-express",
@@ -1022,6 +1046,7 @@ async function triggerAutomatedOrder(
       items: items,
       totalAmount: total,
       subtotal: total,
+      ...commissionFields,
       status: restExtra.status || "pending",
       type: category,
       orderSource: source,
@@ -1179,11 +1204,14 @@ async function fetchRestaurantsForMeta(
   gpsCoords?: { lat: number; lng: number }
 ): Promise<MetaRestaurantOption[]> {
   const results: MetaRestaurantOption[] = [];
+  const modeCfg = await getCachedVendorModeConfig(dbAdmin).catch(() => null);
+  const strictSingle = isStrictSingleVendorCatalog(modeCfg);
   if (dbAdmin) {
     try {
       const snap = await dbAdmin.collection('vendors').where('category', '==', 'restaurant').limit(20).get();
       if (!snap.empty) {
-        for (const docSnap of snap.docs) {
+        const docsToProcess = filterVendorsForWhatsAppMode(snap.docs as any[], modeCfg);
+        for (const docSnap of docsToProcess) {
           const data = docSnap.data() || {};
           if (data.status === 'suspended' || data.isApproved === false) continue;
           let openTablesCount = 0;
@@ -1231,6 +1259,9 @@ async function fetchRestaurantsForMeta(
   }
 
   if (results.length === 0) {
+    if (strictSingle) {
+      return [];
+    }
     return [
       {
         id: 'papo-hapo-kitchen',
@@ -1268,7 +1299,7 @@ async function fetchRestaurantsForMeta(
     if (gpsCoords) return (a.distanceKm ?? 999) - (b.distanceKm ?? 999);
     return 0;
   });
-  return results.slice(0, 6);
+  return sortWhatsAppItemsHybridFirst(results, modeCfg).slice(0, 6);
 }
 
 async function fetchRestaurantMenu(
@@ -1358,6 +1389,8 @@ async function fetchCatalogItemsForMeta(
   fallbacks: MetaCatalogOption[]
 ): Promise<MetaCatalogOption[]> {
   const results: MetaCatalogOption[] = [];
+  const modeCfg = await getCachedVendorModeConfig(dbAdmin).catch(() => null);
+  const strictSingle = isStrictSingleVendorCatalog(modeCfg);
   if (dbAdmin) {
     try {
       const [prodSnap, vSnap] = await Promise.all([
@@ -1365,12 +1398,13 @@ async function fetchCatalogItemsForMeta(
         dbAdmin.collection('vendors').where('category', '==', vendorCategory).limit(20).get()
       ]);
 
+      const filteredVendorDocs = !vSnap.empty ? filterVendorsForWhatsAppMode(vSnap.docs as any[], modeCfg) : [];
       const vendorStatusMap = new Map<
         string,
         { vendorName: string; isOpen: boolean; operatingHours?: string; address?: string; banner?: string; desc?: string }
       >();
-      if (!vSnap.empty) {
-        vSnap.docs.forEach((vDoc: any) => {
+      if (filteredVendorDocs.length > 0) {
+        filteredVendorDocs.forEach((vDoc: any) => {
           const v = vDoc.data() || {};
           if (v.status === 'suspended' || v.isApproved === false) return;
           const hoursEval = evaluateOperatingHoursStatus(v.operatingHours, {
@@ -1395,6 +1429,7 @@ async function fetchCatalogItemsForMeta(
         prodSnap.docs.forEach((docSnap: any) => {
           const p = docSnap.data() || {};
           if (p.hidden === true || p.status === 'discontinued') return;
+          if (strictSingle && String(p.vendorId || '') !== modeCfg!.activePrimaryVendorId) return;
           const rawImg = p.imageUrl || (Array.isArray(p.imageUrls) ? p.imageUrls[0] : '') || '';
           const vMeta = p.vendorId ? vendorStatusMap.get(String(p.vendorId)) : undefined;
           results.push({
@@ -1411,8 +1446,8 @@ async function fetchCatalogItemsForMeta(
         });
       }
 
-      if (results.length === 0 && !vSnap.empty) {
-        for (const vDoc of vSnap.docs) {
+      if (results.length === 0 && filteredVendorDocs.length > 0) {
+        for (const vDoc of filteredVendorDocs) {
           const v = vDoc.data() || {};
           if (v.status === 'suspended' || v.isApproved === false) continue;
           const vMeta = vendorStatusMap.get(vDoc.id);
@@ -1454,7 +1489,7 @@ async function fetchCatalogItemsForMeta(
     }
   }
 
-  const finalItems = results.length > 0 ? results : fallbacks.map((f) => ({ ...f, isOpen: f.isOpen ?? true }));
+  const finalItems = results.length > 0 ? results : strictSingle ? [] : fallbacks.map((f) => ({ ...f, isOpen: f.isOpen ?? true }));
   finalItems.sort((a, b) => {
     const openDiff = (a.isOpen === false ? 1 : 0) - (b.isOpen === false ? 1 : 0);
     if (openDiff !== 0) return openDiff;
@@ -1466,16 +1501,19 @@ async function fetchCatalogItemsForMeta(
     }
     return 0;
   });
-  return finalItems.slice(0, 6);
+  return sortWhatsAppItemsHybridFirst(finalItems, modeCfg).slice(0, 6);
 }
 
 async function fetchHotelsForMeta(dbAdmin: any): Promise<MetaCatalogOption[]> {
   const results: MetaCatalogOption[] = [];
+  const modeCfg = await getCachedVendorModeConfig(dbAdmin).catch(() => null);
+  const strictSingle = isStrictSingleVendorCatalog(modeCfg);
   if (dbAdmin) {
     try {
       const snap = await dbAdmin.collection('vendors').where('category', '==', 'hotel').limit(15).get();
       if (!snap.empty) {
-        snap.docs.forEach((docSnap: any) => {
+        const docsToProcess = filterVendorsForWhatsAppMode(snap.docs as any[], modeCfg);
+        docsToProcess.forEach((docSnap: any) => {
           const data = docSnap.data() || {};
           if (data.status === 'suspended' || data.isApproved === false) return;
           const gallery = Array.isArray(data.galleryPhotos) ? data.galleryPhotos : [];
@@ -1508,6 +1546,9 @@ async function fetchHotelsForMeta(dbAdmin: any): Promise<MetaCatalogOption[]> {
   }
 
   if (results.length === 0) {
+    if (strictSingle) {
+      return [];
+    }
     return [
       {
         id: 'htl-m1',
@@ -2520,14 +2561,16 @@ export async function getMetaServicesLiveStatusMap(
   servicesConfig: any = {}
 ): Promise<Record<string, MetaServiceLiveStatus>> {
   const map: Record<string, MetaServiceLiveStatus> = {};
-  const [avail, vSnap] = await Promise.all([
+  const [avail, vSnap, modeCfg] = await Promise.all([
     getLiveDriverAvailability(dbAdmin),
-    dbAdmin ? dbAdmin.collection('vendors').limit(80).get().catch(() => null) : Promise.resolve(null)
+    dbAdmin ? dbAdmin.collection('vendors').limit(80).get().catch(() => null) : Promise.resolve(null),
+    getCachedVendorModeConfig(dbAdmin).catch(() => null),
   ]);
 
   const vendorCountsByCategory: Record<string, { total: number; open: number; sampleHours?: string }> = {};
   if (vSnap && !vSnap.empty) {
-    vSnap.docs.forEach((docSnap: any) => {
+    const visibleVendorDocs = filterVendorsForWhatsAppMode(vSnap.docs as any[], modeCfg);
+    visibleVendorDocs.forEach((docSnap: any) => {
       const v = docSnap.data() || {};
       if (v.status === 'suspended' || v.isApproved === false) return;
       const cat = String(v.category || '').trim().toLowerCase();
@@ -4704,6 +4747,13 @@ export function buildWhatsAppInteractive(
       'VENDOR_ADD_PROD_DETAIL',
       'VENDOR_STOCK_TOGGLE',
       'VENDOR_LINK_SHOP',
+      'VENDOR_EDIT_PRICE_PICK',
+      'VENDOR_EDIT_PRICE_VALUE',
+      'VENDOR_DELETE_PROD_PICK',
+      'VENDOR_DELETE_PROD_CONFIRM',
+      'PSHOP_ITEMS',
+      'PSHOP_MARKET',
+      'PSHOP_DELIVERY_BUDGET',
       'DRV_REG_VEHICLE',
       'DRV_REG_NAME',
       'DRV_REG_PLATE',
@@ -5525,6 +5575,13 @@ async function handleMetaInputInternal(
     session.step.startsWith('VENDOR_ADD_PROD_') ||
     session.step === 'VENDOR_STOCK_TOGGLE' ||
     session.step === 'VENDOR_LINK_SHOP' ||
+    session.step === 'VENDOR_EDIT_PRICE_PICK' ||
+    session.step === 'VENDOR_EDIT_PRICE_VALUE' ||
+    session.step === 'VENDOR_DELETE_PROD_PICK' ||
+    session.step === 'VENDOR_DELETE_PROD_CONFIRM' ||
+    session.step === 'PSHOP_ITEMS' ||
+    session.step === 'PSHOP_MARKET' ||
+    session.step === 'PSHOP_DELIVERY_BUDGET' ||
     session.step.startsWith('DRV_REG_') ||
     session.step.startsWith('FUNDI_REG_') ||
     session.step === 'REORDER_CONFIRM' ||
@@ -6617,8 +6674,10 @@ async function processMetaInputCore(
         if (bizSnap.exists) cfg = bizSnap.data().services || {};
       } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
     }
-    const liveStatusMap = await getMetaServicesLiveStatusMap(dbAdmin, cfg);
-    return { servicesCfg: cfg, liveStatusMap };
+    const modeCfg = await getCachedVendorModeConfig(dbAdmin).catch(() => null);
+    const effectiveCfg = applyModeHiddenServicesToConfig(cfg, modeCfg);
+    const liveStatusMap = await getMetaServicesLiveStatusMap(dbAdmin, effectiveCfg);
+    return { servicesCfg: effectiveCfg, liveStatusMap };
   };
 
   const partnerDeps = {
@@ -6883,6 +6942,13 @@ async function processMetaInputCore(
     session.step.startsWith('VENDOR_ADD_PROD_') ||
     session.step === 'VENDOR_STOCK_TOGGLE' ||
     session.step === 'VENDOR_LINK_SHOP' ||
+    session.step === 'VENDOR_EDIT_PRICE_PICK' ||
+    session.step === 'VENDOR_EDIT_PRICE_VALUE' ||
+    session.step === 'VENDOR_DELETE_PROD_PICK' ||
+    session.step === 'VENDOR_DELETE_PROD_CONFIRM' ||
+    session.step === 'PSHOP_ITEMS' ||
+    session.step === 'PSHOP_MARKET' ||
+    session.step === 'PSHOP_DELIVERY_BUDGET' ||
     session.step.startsWith('DRV_REG_') ||
     session.step.startsWith('FUNDI_REG_') ||
     session.step === 'REORDER_CONFIRM' ||
@@ -6897,7 +6963,7 @@ async function processMetaInputCore(
     /\b(taxi|teksi|bajaji|boda|pikipiki|ride|usafiri|safari|kutoka|from)\b/i.test(cleanInput);
   const isVendorRegCmd =
     hasNaturalSchedRide ||
-    /^(?:🏪\s*|🚖\s*|🛠️\s*|🎁\s*|🔁\s*|🎧\s*|📅\s*|🛍️\s*|🛒\s*|🧾\s*|🤝\s*|💎\s*|🆘\s*|🚨\s*|📍\s*|⭐\s*|➕\s*|🔗\s*)?(sajili\s*(?:duka|biashara|mgahawa|saluni|famasi|hoteli|dereva|bodaboda|boda|bajaji|rider|fundi)|weka\s*(?:duka|biashara)|kuwa\s*(?:mshirika|muuzaji|vendor|dereva|fundi)|register\s*(?:shop|store|business|vendor|driver|rider|fundi|handyman)|duka\s*langu|mgahawa\s*wangu|biashara\s*yangu|my\s*shop|my\s*store|my\s*restaurant|vendor\s*hub|funga\s*(?:duka|mgahawa)|fungua\s*(?:duka|mgahawa)|(?:(?:nataka\s*(?:ku)?|naomba\s*(?:ku)?|nisaidie\s*(?:ku)?)?(?:ongeza|weka|post|upload|pachika|ingiza)\s*(?:bidhaa|chakula|menu|menyu|vitu|huduma|product|item|msosi)(?:\s+(?:mpya|kwenye\s+(?:duka|mgahawa)(?:\s*langu|\s*wangu)?|dukani|mgahawani))?)|add\s*(?:product|item|menu|food|dish)|unganisha\s*(?:duka|mgahawa|biashara)|link\s*(?:shop|store|restaurant|business)|tayari\s*nina\s*(?:duka|mgahawa)|nilijisajili\s*(?:website|mtandaoni|kwenye\s*web)|oda\s*za\s*(?:duka|mgahawa)|vendor\s*orders|badili\s*stock|stock\s*ya\s*duka|manage\s*stock|dereva|kazi\s*zangu|kazi\s*mpya|ingia\s*online|nenda\s*offline|driver\s*hub|bodaboda\s*hub|pointi(?:\s*zangu)?|zawadi(?:\s*zangu)?|kuponi(?:\s+.+)?|loyalty|agiza\s*tena|rudia\s*oda|reorder|ufundi\s*wangu|fundi\s*hub|kazi\s*za\s*ufundi|ongea\s+na\s+(?:mhudumu|mtu|admin|huduma)|mhudumu|msaada(?:\s+wa\s+haraka)?|human\s*(?:agent|support)|live\s*support|support|help\s*desk|ratiba|weka\s*ratiba|safari\s*ya\s*baada(?:ye|e)|schedule(?:\s*ride)?|katalogi(?:\s+.+)?|catalo(?:g|gue)(?:\s+.+)?|kikapu(?:\s*changu)?|cart|view\s*cart|my\s*cart|safisha\s*kikapu|clear\s*cart|lipia\s*kikapu|checkout(?:\s*cart)?|maliza\s*kikapu|risiti(?:\s+.+)?|receipt(?:\s+.+)?|qr(?:\s+.+)?|tiketi\s*qr(?:\s+.+)?|alika\s*rafiki|alika\s+#?[A-Za-z0-9_-]{4,20}|invite(?:\s+.+)?|referral|komboa(?:\s*pointi|\s*zawadi)?|tumia\s*pointi|redeem(?:\s*points)?|stop|unsubscribe|acha|sitisha|ondoka|acha\s*matangazo|stop\s*promo|unsubscribe\s*promo|zima\s*ofa|sitisha\s*(?:ofa|matangazo)|ondoa\s*(?:ofa|matangazo)|ruhusu\s*ofa|ruhusu\s*matangazo|start\s*promo|subscribe\s*promo|washa\s*(?:ofa|matangazo)|sos|dharura|emergency|shiriki\s*safari|share\s*(?:trip|ride)|mtu\s*wa\s*dharura|emergency\s*contact|(?:CMD:)?(?:REGISTER_SHOP|REGISTER_DRIVER|REGISTER_FUNDI|MY_SHOP|DRIVER_HUB|DRIVER_TOGGLE_ONLINE|DRIVER_JOBS|VENDOR_ADD_PRODUCT|VENDOR_TOGGLE_OPEN|VENDOR_ORDERS|VENDOR_TOGGLE_STOCK|VENDOR_LINK_SHOP|VENDOR_MORE|LOYALTY_INFO|REORDER_LAST|FUNDI_HUB|FUNDI_JOBS|FUNDI_TOGGLE_OPEN|HUMAN_HANDOVER|END_HANDOVER|SCHEDULE_RIDE|SCHED_DO_CONFIRM|OPEN_CATALOG|VIEW_CART|CLEAR_CART|CHECKOUT_CART|REFERRAL_INFO|REDEEM_POINTS|GET_RECEIPT|RIDE_SOS|SHARE_TRIP|SET_SOS_CONTACT)|(?:CMD:)?(?:DRV_(?:CLAIM|SKIP|RIDE_ARRIVED|RIDE_START|RIDE_DONE|ORD_PICKED|ORD_ARRIVED|ORD_POD|ORD_DONE)|VENDOR_(?:ACCEPT|REJECT|READY)|PRD_TOGGLE|FND_(?:ACCEPT|QUOTE|START|DONE)|CUST_(?:ACCEPT|REJECT)_QUOTE|CAT_ADD|RATE_ORD):.+)$/i.test(
+    /^(?:🏪\s*|🚖\s*|🛠️\s*|🎁\s*|🔁\s*|🎧\s*|📅\s*|🛍️\s*|🛒\s*|🧺\s*|🧾\s*|🤝\s*|💎\s*|🆘\s*|🚨\s*|📍\s*|⭐\s*|➕\s*|🔗\s*|✏️\s*|🗑️\s*|📊\s*|📲\s*|💰\s*)?(sajili\s*(?:duka|biashara|mgahawa|saluni|famasi|hoteli|dereva|bodaboda|boda|bajaji|rider|fundi)|weka\s*(?:duka|biashara)|kuwa\s*(?:mshirika|muuzaji|vendor|dereva|fundi)|register\s*(?:shop|store|business|vendor|driver|rider|fundi|handyman)|duka\s*langu|mgahawa\s*wangu|biashara\s*yangu|my\s*shop|my\s*store|my\s*restaurant|vendor\s*hub|funga\s*(?:duka|mgahawa)|fungua\s*(?:duka|mgahawa)|(?:(?:nataka\s*(?:ku)?|naomba\s*(?:ku)?|nisaidie\s*(?:ku)?)?(?:ongeza|weka|post|upload|pachika|ingiza)\s*(?:bidhaa|chakula|menu|menyu|vitu|huduma|product|item|msosi)(?:\s+(?:mpya|kwenye\s+(?:duka|mgahawa)(?:\s*langu|\s*wangu)?|dukani|mgahawani))?)|add\s*(?:product|item|menu|food|dish)|unganisha\s*(?:duka|mgahawa|biashara)|link\s*(?:shop|store|restaurant|business)|tayari\s*nina\s*(?:duka|mgahawa)|nilijisajili\s*(?:website|mtandaoni|kwenye\s*web)|oda\s*za\s*(?:duka|mgahawa)|vendor\s*orders|badili\s*stock|stock\s*ya\s*duka|manage\s*stock|badili\s*bei|rekebisha\s*bei|change\s*price|edit\s*price|update\s*price|futa\s*bidhaa|ondoa\s*bidhaa|delete\s*product|remove\s*product|mauzo\s*yangu|ripoti(?:\s*ya\s*mauzo)?|sales\s*report|my\s*sales|link(?:i)?\s*ya\s*duka|share\s*duka|shiriki\s*duka|shop\s*link|share\s*shop|ninunulie(?:\s+sokoni)?|nitafutie(?:\s+.+)?|nunua\s+sokoni|orodha\s+ya\s+sokoni|personal\s*shopper|shop\s*for\s*me|dereva|kazi\s*zangu|kazi\s*mpya|ingia\s*online|nenda\s*offline|driver\s*hub|bodaboda\s*hub|pointi(?:\s*zangu)?|zawadi(?:\s*zangu)?|kuponi(?:\s+.+)?|loyalty|agiza\s*tena|rudia\s*oda|reorder|ufundi\s*wangu|fundi\s*hub|kazi\s*za\s*ufundi|ongea\s+na\s+(?:mhudumu|mtu|admin|huduma)|mhudumu|msaada(?:\s+wa\s+haraka)?|human\s*(?:agent|support)|live\s*support|support|help\s*desk|ratiba|weka\s*ratiba|safari\s*ya\s*baada(?:ye|e)|schedule(?:\s*ride)?|katalogi(?:\s+.+)?|catalo(?:g|gue)(?:\s+.+)?|kikapu(?:\s*changu)?|cart|view\s*cart|my\s*cart|safisha\s*kikapu|clear\s*cart|lipia\s*kikapu|checkout(?:\s*cart)?|maliza\s*kikapu|risiti(?:\s+.+)?|receipt(?:\s+.+)?|qr(?:\s+.+)?|tiketi\s*qr(?:\s+.+)?|alika\s*rafiki|alika\s+#?[A-Za-z0-9_-]{4,20}|invite(?:\s+.+)?|referral|komboa(?:\s*pointi|\s*zawadi)?|tumia\s*pointi|redeem(?:\s*points)?|stop|unsubscribe|acha|sitisha|ondoka|acha\s*matangazo|stop\s*promo|unsubscribe\s*promo|zima\s*ofa|sitisha\s*(?:ofa|matangazo)|ondoa\s*(?:ofa|matangazo)|ruhusu\s*ofa|ruhusu\s*matangazo|start\s*promo|subscribe\s*promo|washa\s*(?:ofa|matangazo)|sos|dharura|emergency|shiriki\s*safari|share\s*(?:trip|ride)|mtu\s*wa\s*dharura|emergency\s*contact|(?:CMD:)?(?:REGISTER_SHOP|REGISTER_DRIVER|REGISTER_FUNDI|MY_SHOP|DRIVER_HUB|DRIVER_TOGGLE_ONLINE|DRIVER_JOBS|VENDOR_ADD_PRODUCT|VENDOR_TOGGLE_OPEN|VENDOR_ORDERS|VENDOR_TOGGLE_STOCK|VENDOR_LINK_SHOP|VENDOR_MORE|VENDOR_EDIT_PRICE|VENDOR_DELETE_PRODUCT|VENDOR_SALES_REPORT|VENDOR_SHARE_LINK|PERSONAL_SHOPPER|LOYALTY_INFO|REORDER_LAST|FUNDI_HUB|FUNDI_JOBS|FUNDI_TOGGLE_OPEN|HUMAN_HANDOVER|END_HANDOVER|SCHEDULE_RIDE|SCHED_DO_CONFIRM|OPEN_CATALOG|VIEW_CART|CLEAR_CART|CHECKOUT_CART|REFERRAL_INFO|REDEEM_POINTS|GET_RECEIPT|RIDE_SOS|SHARE_TRIP|SET_SOS_CONTACT)|(?:CMD:)?(?:DRV_(?:CLAIM|SKIP|RIDE_ARRIVED|RIDE_START|RIDE_DONE|ORD_PICKED|ORD_ARRIVED|ORD_POD|ORD_DONE)|VENDOR_(?:ACCEPT|REJECT|READY)|PRD_(?:TOGGLE|PRICE|DEL|DEL_CONFIRM)|FND_(?:ACCEPT|QUOTE|START|DONE)|CUST_(?:ACCEPT|REJECT)_QUOTE|CAT_ADD|RATE_ORD):.+)$/i.test(
       cleanInput
     );
 
@@ -7237,7 +7303,7 @@ async function processMetaInputCore(
   }
 
   // --- 0D. GLOBAL ORDER & BOOKING TRACKING ("ODA ZANGU" / #FD-3441 / #TBL-3947 / #PFX-... / #TK-... / #ML-... / #PP-...) ---
-  const codeMatch = cleanInput.match(/^#?((?:FD|TBL|PH|PR|CR|SL|SK|HT|RX|BS|TR|PFX|ML|TK|PP)-[A-Z0-9]{3,10})$/i);
+  const codeMatch = cleanInput.match(/^#?((?:FD|TBL|PH|PR|CR|SL|SK|HT|RX|BS|TR|PFX|ML|TK|PP|SHP)-[A-Z0-9]{3,10})$/i);
   const isTrackKeyword = /^(?:📋\s*)?(oda\s*zangu|fuatilia(\s+oda(\s+zangu)?)?|my\s*orders?|orders?|track(\s+orders?)?|booking\s*zangu|meza\s*zangu|safari\s*zangu|hali\s+ya\s+oda|status\s+ya\s+oda|MY_ORDERS|CMD:MY_ORDERS)$/i.test(cleanInput);
 
   if (session.step === 'TRACKING_LOOKUP_PHONE') {
@@ -7312,6 +7378,20 @@ async function processMetaInputCore(
   });
   if (vendorHubReply) {
     return vendorHubReply;
+  }
+
+  const personalShopperReply = await handlePersonalShopperFlow({
+    senderId,
+    cleanInput,
+    dbAdmin,
+    session,
+    lang,
+    customerName: customerProfile?.name || session.details?.customerName,
+    customerPhone: getKnownPhone() || defaultWaPhone,
+    deps: partnerDeps,
+  });
+  if (personalShopperReply) {
+    return personalShopperReply;
   }
 
   const partnerSelfRegReply = await handlePartnerSelfRegFlow({
@@ -7701,17 +7781,20 @@ async function processMetaInputCore(
   };
 
   if (isVendorRegCmd) {
-    let selfRegDisabled = false;
-    if (dbAdmin) {
-      try {
-        const bizSnap = await dbAdmin.collection('config').doc('business').get();
-        if (bizSnap?.exists && bizSnap.data()?.vendorSelfRegistration === false) {
-          selfRegDisabled = true;
-        }
-      } catch (err) { console.warn("[Meta Bot core] Non-fatal error:", err instanceof Error ? err.message : err); }
-    }
+    const modeCfg = await getCachedVendorModeConfig(dbAdmin).catch(() => null);
+    const selfRegDisabled = isWhatsAppVendorSignupPaused(modeCfg);
     if (selfRegDisabled) {
       markSkipHistory();
+      if (modeCfg?.isSingleVendor) {
+        return lang === 'en'
+          ? `[[EN_NATIVE]]ℹ️ *Papo Hapo* is currently running in *Single Store mode*. New third-party shop registration on WhatsApp is temporarily paused. Please contact Support if you need assistance.`
+          : `ℹ️ Kwa sasa *Papo Hapo* ipo kwenye mfumo wa *Duka Moja (Single Vendor)*. Usajili wa maduka mapya kwenye WhatsApp umesitishwa kwa muda. Wasiliana na Huduma kwa Wateja kwa msaada.`;
+      }
+      if (modeCfg?.isHybrid) {
+        return lang === 'en'
+          ? `[[EN_NATIVE]]ℹ️ Partner shop registration in *Hybrid mode* is temporarily paused by the administrator. Please contact Support for onboarding.`
+          : `ℹ️ Usajili wa maduka ya washirika kwenye mfumo wa *Hybrid* umesitishwa kwa muda na Msimamizi. Wasiliana na Huduma kwa Wateja kwa msaada.`;
+      }
       return lang === 'en'
         ? `[[EN_NATIVE]]⚠️ Vendor self-registration is currently closed by the administrator. Please contact support to get your shop listed.`
         : `⚠️ Samahani, usajili wa maduka mapya umesitishwa kwa muda na Msimamizi. Tafadhali wasiliana na Huduma kwa Wateja kwa msaada.`;

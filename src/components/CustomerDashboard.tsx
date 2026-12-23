@@ -25,10 +25,14 @@ import { useCart } from '../CartContext';
 import { useHeader } from '../HeaderContext';
 import { emitHeroMood } from '../lib/heroMascotEvents';
 import {
+  isServiceVisibleInMode,
   resolveVendorModeState,
   shouldShowProductInDiscovery,
   shouldShowVendorInDiscovery,
+  sortProductsForMode,
+  sortVendorsForMode,
 } from '../lib/vendorMode';
+import PersonalShopperModal from './PersonalShopperModal';
 
 export default function CustomerDashboard() {
   const navigate = useNavigate();
@@ -48,6 +52,7 @@ export default function CustomerDashboard() {
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
   const [isLocationPickerOpen, setIsLocationPickerOpen] = useState(false);
   const [isPapoMapOpen, setIsPapoMapOpen] = useState(false);
+  const [isPersonalShopperOpen, setIsPersonalShopperOpen] = useState(false);
 
   React.useEffect(() => {
     const handleOpenPapoMap = () => {
@@ -492,14 +497,30 @@ export default function CustomerDashboard() {
   );
 
   const primarySingleVendor = useMemo(() => {
-    if (!vendorModeState.isSingleVendor || !vendorModeState.singleVendor.primaryVendorId) return null;
-    return vendors.find((v) => v.id === vendorModeState.singleVendor.primaryVendorId) || null;
-  }, [vendorModeState, vendors]);
+    if (!vendorModeState.activePrimaryVendorId) return null;
+    return vendors.find((v) => v.id === vendorModeState.activePrimaryVendorId) || null;
+  }, [vendorModeState.activePrimaryVendorId, vendors]);
 
-  const filteredVendors = vendors.filter(v => {
-    if (!shouldShowVendorInDiscovery(v, businessConfig)) {
-      return false;
-    }
+  const showFlagshipBanner =
+    Boolean(primarySingleVendor) &&
+    ((vendorModeState.isSingleVendor && vendorModeState.singleVendor.highlightStoreBanner) ||
+      (vendorModeState.isHybrid && vendorModeState.hybrid.highlightStoreBanner));
+
+  const flagshipTitle = primarySingleVendor
+    ? (vendorModeState.isHybrid
+        ? vendorModeState.hybrid.storefrontTitle.trim()
+        : vendorModeState.singleVendor.storefrontTitle.trim()) || primarySingleVendor.businessName
+    : '';
+
+  const flagshipSubtitle = vendorModeState.isHybrid
+    ? vendorModeState.hybrid.storefrontSubtitle
+    : vendorModeState.singleVendor.storefrontSubtitle;
+
+  const filteredVendors = sortVendorsForMode(
+    vendors.filter(v => {
+      if (!shouldShowVendorInDiscovery(v, businessConfig)) {
+        return false;
+      }
 
     // Filter out vendors of hidden services
     if (v.category) {
@@ -526,12 +547,15 @@ export default function CustomerDashboard() {
     return v.businessName.toLowerCase().includes(effectiveSearchQuery.toLowerCase()) ||
       v.category?.toLowerCase().includes(effectiveSearchQuery.toLowerCase()) ||
       v.description?.toLowerCase().includes(effectiveSearchQuery.toLowerCase());
-  });
+    }),
+    businessConfig
+  );
 
-  const filteredProducts = products.filter(p => {
-    if (!shouldShowProductInDiscovery(p, businessConfig)) {
-      return false;
-    }
+  const filteredProducts = sortProductsForMode(
+    products.filter(p => {
+      if (!shouldShowProductInDiscovery(p, businessConfig)) {
+        return false;
+      }
 
     const vendor = vendors.find(v => v.id === p.vendorId);
     if (vendor && vendor.hideProducts === true) {
@@ -569,7 +593,9 @@ export default function CustomerDashboard() {
     return p.name.toLowerCase().includes(effectiveSearchQuery.toLowerCase()) ||
            p.description?.toLowerCase().includes(effectiveSearchQuery.toLowerCase()) ||
            p.category?.toLowerCase().includes(effectiveSearchQuery.toLowerCase());
-  });
+    }),
+    businessConfig
+  );
 
   const locationRef = useRef(location);
   const isGeocodingRef = useRef(false);
@@ -1086,13 +1112,18 @@ export default function CustomerDashboard() {
             </h3>
             <div className="h-1 w-10 md:w-16 bg-orange-600 rounded-full" />
           </div>
+          <button
+            type="button"
+            onClick={() => setIsPersonalShopperOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] sm:text-xs font-black uppercase tracking-wider shadow-sm transition-colors cursor-pointer shrink-0"
+          >
+            <ShoppingBasket className="w-3.5 h-3.5" />
+            <span>Ninunulie Sokoni</span>
+          </button>
         </div>
         <div className="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 2xl:grid-cols-12 gap-2.5 sm:gap-4 md:gap-6">
           {services
-            .filter((s) => {
-              const sState = (businessConfig?.services || {})[s.id];
-              return !sState || sState.enabled !== false;
-            })
+            .filter((s) => isServiceVisibleInMode(s.id, businessConfig))
             .map((service, idx) => {
               const sState = (businessConfig?.services || {})[service.id];
               const isUnderMaintenance = sState?.maintenance === true;
@@ -1482,10 +1513,9 @@ export default function CustomerDashboard() {
             Yote (All)
           </button>
           {services
-            .filter(s => {
+            .filter((s) => {
               if (s.id === 'ramani') return false;
-              const sState = (businessConfig?.services || {})[s.id];
-              return !sState || sState.enabled !== false;
+              return isServiceVisibleInMode(s.id, businessConfig);
             })
             .map((s) => (
             <button
@@ -1646,11 +1676,17 @@ export default function CustomerDashboard() {
         </div>
       </section>
 
-      {/* Single Vendor Flagship Storefront Banner (only when mode === single_vendor) */}
-      {vendorModeState.isSingleVendor && vendorModeState.singleVendor.highlightStoreBanner && primarySingleVendor && (
+      {/* Flagship Storefront Banner (Single Vendor or Hybrid Official Store) */}
+      {showFlagshipBanner && primarySingleVendor && (
         <section className="px-2 mt-2 md:mt-4">
           <Link to={`/vendor/${primarySingleVendor.id}`} className="block group">
-            <Card className="overflow-hidden rounded-3xl border border-orange-500/20 bg-neutral-900 text-white shadow-lg">
+            <Card
+              className={`overflow-hidden rounded-3xl text-white shadow-lg border ${
+                vendorModeState.isHybrid
+                  ? 'border-indigo-500/35 bg-neutral-900'
+                  : 'border-orange-500/20 bg-neutral-900'
+              }`}
+            >
               <CardContent className="p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-4 min-w-0">
                   <img
@@ -1663,15 +1699,26 @@ export default function CustomerDashboard() {
                     className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover shrink-0 bg-neutral-800"
                   />
                   <div className="min-w-0">
+                    {vendorModeState.isHybrid && (
+                      <p className="text-[11px] font-semibold text-indigo-300 mb-0.5 tracking-wide uppercase">
+                        {vendorModeState.hybrid.officialBadgeText}
+                      </p>
+                    )}
                     <h3 className="text-lg sm:text-xl font-bold truncate">
-                      {vendorModeState.singleVendor.storefrontTitle.trim() || primarySingleVendor.businessName}
+                      {flagshipTitle}
                     </h3>
                     <p className="text-xs sm:text-sm text-neutral-300 line-clamp-2 mt-0.5">
-                      {vendorModeState.singleVendor.storefrontSubtitle}
+                      {flagshipSubtitle}
                     </p>
                   </div>
                 </div>
-                <span className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-5 rounded-xl bg-orange-600 group-hover:bg-orange-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">
+                <span
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] px-5 rounded-xl text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    vendorModeState.isHybrid
+                      ? 'bg-indigo-600 group-hover:bg-indigo-500'
+                      : 'bg-orange-600 group-hover:bg-orange-500'
+                  }`}
+                >
                   Ingia Dukani
                   <ChevronRight className="w-4 h-4" />
                 </span>
@@ -1875,6 +1922,8 @@ export default function CustomerDashboard() {
       {/* 5. Huduma Maarufu (Popular Services) - Hidden cleanly when Single Vendor restricts catalog or Multi-Vendor hides directory */}
       {(vendorModeState.isMultiVendor
         ? vendorModeState.multiVendor.showAllVendorsSection
+        : vendorModeState.isHybrid
+        ? vendorModeState.hybrid.showAllVendorsSection || Boolean(primarySingleVendor)
         : !(vendorModeState.singleVendor.restrictCatalogToPrimary && primarySingleVendor)) && (
       <section className="px-2 mt-8 md:mt-16">
         <div className="flex items-center justify-between mb-8 md:mb-12">
@@ -1902,7 +1951,14 @@ export default function CustomerDashboard() {
                   : 9999;
                 return { ...vendor, distance };
               })
-              .sort((a, b) => a.distance - b.distance)
+              .sort((a, b) => {
+                if (vendorModeState.isHybrid && vendorModeState.hybrid.pinFlagshipFirst && vendorModeState.hybrid.primaryVendorId) {
+                  const aPin = a.id === vendorModeState.hybrid.primaryVendorId ? 0 : 1;
+                  const bPin = b.id === vendorModeState.hybrid.primaryVendorId ? 0 : 1;
+                  if (aPin !== bPin) return aPin - bPin;
+                }
+                return a.distance - b.distance;
+              })
               .map((vendor, idx) => (
               <motion.div
                 key={`popular-restaurant-${vendor.id || `vendor-pop-${idx}`}`}
@@ -1934,9 +1990,16 @@ export default function CustomerDashboard() {
                       </div>
                     </div>
                     <div className="flex-1 flex flex-col justify-center min-w-0 space-y-3">
-                       <Badge className="w-fit bg-orange-50 dark:bg-orange-950/30 text-orange-600 border-none text-[8px] sm:text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full">
-                        {vendor.category}
-                      </Badge>
+                       <div className="flex flex-wrap items-center gap-2">
+                         <Badge className="w-fit bg-orange-50 dark:bg-orange-950/30 text-orange-600 border-none text-[8px] sm:text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full">
+                           {vendor.category}
+                         </Badge>
+                         {vendorModeState.isHybrid && vendor.id === vendorModeState.hybrid.primaryVendorId && (
+                           <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
+                             {vendorModeState.hybrid.officialBadgeText}
+                           </span>
+                         )}
+                       </div>
                       <h4 className="font-black text-lg sm:text-3xl text-neutral-900 dark:text-white group-hover:text-orange-600 transition-colors uppercase italic tracking-tighter leading-none truncate">
                         {vendor.businessName}
                       </h4>
@@ -2043,6 +2106,13 @@ export default function CustomerDashboard() {
           setLocalFaceEnrolled(true);
           toast.success("Hongera! Uso wako umesajiliwa kikamilifu.", { icon: '🎉' });
         }}
+      />
+
+      {/* App/Web Ninunulie Sokoni (Personal Shopper) Modal */}
+      <PersonalShopperModal
+        isOpen={isPersonalShopperOpen}
+        onClose={() => setIsPersonalShopperOpen(false)}
+        defaultAddress={location?.address || ''}
       />
     </div>
   );

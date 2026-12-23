@@ -61,6 +61,7 @@ const PapoPayAdminCenter = lazyWithRetry(() =>
 );
 import { GeoLibreZoneEditor, GeoLibreSpatialAnalyticsPanel, GeoEditorMode } from './admin/GeoLibreAdminStudio';
 import VendorModeSwitchPanel from './admin/VendorModeSwitchPanel';
+import HybridAndShopperPanel from './admin/HybridAndShopperPanel';
 import { resolveVendorModeState } from '../lib/vendorMode';
 import { normalizeLatLngList, toFirestoreLatLngList } from '../lib/geoLibreEngine';
 import { Switch } from '@/components/ui/switch';
@@ -3736,12 +3737,16 @@ export default function AdminDashboard() {
                         <div className="space-y-1">
                           <h3 className="text-base font-bold text-neutral-900 dark:text-white">
                             Hali ya Wauzaji:{' '}
-                            <span className={vm.isSingleVendor ? 'text-orange-600' : 'text-emerald-600'}>
-                              {vm.isSingleVendor ? 'Single Vendor (Duka Moja)' : 'Multi-Vendor (Maduka Mengi)'}
+                            <span className={vm.isSingleVendor ? 'text-orange-600' : vm.isHybrid ? 'text-indigo-600' : 'text-emerald-600'}>
+                              {vm.isSingleVendor
+                                ? 'Single Vendor (Duka Moja)'
+                                : vm.isHybrid
+                                ? 'Hybrid (Duka Lako + Washirika)'
+                                : 'Multi-Vendor (Maduka Mengi)'}
                             </span>
                           </h3>
                           <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                            Mipangilio ya Single Vendor na Multi-Vendor imetenganishwa ili isiafikiiane unapobadili.
+                            Mipangilio ya Single Vendor, Hybrid na Multi-Vendor imetenganishwa ili isiafikiiane unapobadili.
                           </p>
                         </div>
                         <Button
@@ -4616,6 +4621,13 @@ export default function AdminDashboard() {
                   businessConfig={businessConfig}
                   setBusinessConfig={setBusinessConfig}
                   vendors={vendors}
+                />
+
+                {/* Hybrid Revenue Split & Personal Shopper (#SHP) Admin Queue */}
+                <HybridAndShopperPanel
+                  orders={allOrders}
+                  users={allUsers}
+                  businessConfig={businessConfig}
                 />
 
                 {/* General Setup */}

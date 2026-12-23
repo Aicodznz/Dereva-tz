@@ -44,10 +44,13 @@ import { buildCustomerReceiptWhatsAppUrl, buildKitchenOrderWhatsAppUrl } from '.
 import { getAuthHeaders } from '../lib/authHeaders';
 import { initiatePayment } from '../services/paymentService';
 import { emitHeroMood } from '../lib/heroMascotEvents';
+import { useBusinessConfig } from '../BusinessConfigContext';
+import { computeOrderCommission } from '../lib/vendorMode';
 
 export default function Checkout() {
   const { cartItems, totalAmount, clearCart } = useCart();
   const { user, profile } = useAuth();
+  const { config: businessConfig } = useBusinessConfig();
   const { t } = useLanguage();
   const navigate = useNavigate();
 
@@ -312,6 +315,11 @@ export default function Checkout() {
         deliveryLocation: orderType === 'delivery' && latitude && longitude ? { lat: latitude, lng: longitude } : null,
         type: vendorCategory,
         selectedSeats: orderSeats,
+        ...computeOrderCommission({
+          totalAmount: finalTotalAmount,
+          vendorId: primaryVendorId || '',
+          config: businessConfig,
+        }),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };

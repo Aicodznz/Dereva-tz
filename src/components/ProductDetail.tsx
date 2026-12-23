@@ -7,6 +7,7 @@ import { collection, query, where, onSnapshot, getDocs, doc, getDoc, addDoc, upd
 import { useAuth } from '../AuthContext';
 import { useCart } from '../CartContext';
 import { useBusinessConfig } from '../BusinessConfigContext';
+import { computeOrderCommission } from '../lib/vendorMode';
 import { initiatePayment } from '../services/paymentService';
 import { Product, VendorProfile, FAQ } from '../types';
 import { getAuthHeaders } from '../lib/authHeaders';
@@ -671,6 +672,11 @@ export default function ProductDetail() {
         tableNumber: orderType === 'walk_in' ? tableNumber : null,
         arrivalTime: orderType === 'walk_in' ? arrivalTime : null,
         totalAmount: calculateDiscountedPrice(),
+        ...computeOrderCommission({
+          totalAmount: calculateDiscountedPrice(),
+          vendorId: product.vendorId || '',
+          config: businessConfig,
+        }),
         status: 'pending',
         paymentStatus: 'pending',
         orderSource: 'app_direct',
