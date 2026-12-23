@@ -45,12 +45,13 @@ import { getAuthHeaders } from '../lib/authHeaders';
 import { initiatePayment } from '../services/paymentService';
 import { emitHeroMood } from '../lib/heroMascotEvents';
 import { useBusinessConfig } from '../BusinessConfigContext';
-import { computeOrderCommission } from '../lib/vendorMode';
+import { computeOrderCommission, resolveVendorModeState } from '../lib/vendorMode';
 
 export default function Checkout() {
   const { cartItems, totalAmount, clearCart } = useCart();
   const { user, profile } = useAuth();
   const { config: businessConfig } = useBusinessConfig();
+  const vendorModeState = resolveVendorModeState(businessConfig);
   const { t } = useLanguage();
   const navigate = useNavigate();
 
@@ -906,20 +907,70 @@ export default function Checkout() {
               </div>
               
               <div className="space-y-4 max-h-[300px] overflow-y-auto pr-2 mb-8 custom-scrollbar">
-                {cartItems.map((item, idx) => (
-                  <div key={`${item.id}-${idx}`} className="flex justify-between items-center gap-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 bg-neutral-800 rounded-lg overflow-hidden shrink-0">
-                        <img src={item.imageUrl} alt="" className="w-full h-full object-cover" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold truncate uppercase tracking-tight">{item.name}</p>
-                        <p className="text-[10px] text-neutral-400">Qty: {item.quantity}</p>
-                      </div>
-                    </div>
-                    <p className="text-xs font-black">TZS {(item.price * item.quantity).toLocaleString()}</p>
-                  </div>
-                ))}
+                {(() => {
+                  const uniqueVendorIds = Array.from(
+                    new Set(cartItems.map((it) => String(it.vendorId || 'unknown')))
+                  );
+                  const showStoreGrouping = !vendorModeState.isSingleVendor;
+                  const groups = showStoreGrouping
+                    ? uniqueVendorIds.map((vid) => {
+                        const items = cartItems.filter((it) => String(it.vendorId || 'unknown') === vid);
+                        const first = items[0];
+                        const isFlagship =
+                          Boolean(vendorModeState.activePrimaryVendorId) &&
+                          vid === vendorModeState.activePrimaryVendorId;
+                        const label =
+                          first?.vendorName ||
+                          (vid === vendorProfile?.id ? vendorProfile?.businessName : '') ||
+                          (isFlagship ? vendorModeState.hybrid.officialBadgeText : 'Duka la Mshirika');
+                        return { vid, items, isFlagship, label };
+                      })
+                    : [{ vid: 'single', items: cartItems, isFlagship: true, label: '' }];
+
+                  return (
+                    <>
+                      {showStoreGrouping && uniqueVendorIds.length > 1 && (
+                        <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[10px] font-semibold leading-snug">
+                          Oda hii ina bidhaa kutoka maduka <strong>{uniqueVendorIds.length}</strong> tofauti.
+                        </div>
+                      )}
+                      {groups.map((group) => (
+                        <div key={group.vid} className="space-y-3">
+                          {showStoreGrouping && (
+                            <div className="flex items-center justify-between border-b border-neutral-800 pb-1">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 truncate">
+                                {group.label}
+                              </span>
+                              {vendorModeState.isHybrid && (
+                                <span
+                                  className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full shrink-0 ${
+                                    group.isFlagship ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-300'
+                                  }`}
+                                >
+                                  {group.isFlagship ? vendorModeState.hybrid.officialBadgeText : 'Mshirika'}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {group.items.map((item, idx) => (
+                            <div key={`${item.id}-${idx}`} className="flex justify-between items-center gap-4">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-10 h-10 bg-neutral-800 rounded-lg overflow-hidden shrink-0">
+                                  <img src={item.imageUrl} alt="" className="w-full h-full object-cover" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold truncate uppercase tracking-tight">{item.name}</p>
+                                  <p className="text-[10px] text-neutral-400">Qty: {item.quantity}</p>
+                                </div>
+                              </div>
+                              <p className="text-xs font-black shrink-0">TZS {(item.price * item.quantity).toLocaleString()}</p>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </>
+                  );
+                })()}
               </div>
 
               {/* Digital Loyalty Stamp Card Banner */}

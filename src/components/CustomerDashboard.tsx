@@ -1491,11 +1491,19 @@ export default function CustomerDashboard() {
         )}
       </div>
 
+      {/* Nearby Stores / Official & Partner Directory (Hidden in strict Single Vendor mode) */}
+      {(vendorModeState.isMultiVendor
+        ? vendorModeState.multiVendor.showAllVendorsSection
+        : vendorModeState.isHybrid
+        ? vendorModeState.hybrid.showAllVendorsSection || Boolean(primarySingleVendor)
+        : !(vendorModeState.singleVendor.restrictCatalogToPrimary && primarySingleVendor)) && (
       <section className="mt-1 md:mt-2">
         <div className="flex items-center justify-between mb-2.5 px-2">
           <div className="flex flex-col gap-1.5">
             <h3 className="text-lg md:text-2xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none">
-               {t('nearby_stores') || 'Nearby Stores'} 
+               {vendorModeState.isHybrid
+                 ? `${vendorModeState.hybrid.officialBadgeText} & Washirika`
+                 : t('nearby_stores') || 'Nearby Stores'} 
                <span className="text-orange-600 ml-2">📍</span>
             </h3>
             <div className="h-1 w-10 md:w-16 bg-orange-600 rounded-full" />
@@ -1547,14 +1555,26 @@ export default function CustomerDashboard() {
             ))
           ) : (
             vendors
-              .filter(v => v.status === 'active' && (!selectedCategory || v.category === selectedCategory))
+              .filter(
+                (v) =>
+                  v.status === 'active' &&
+                  shouldShowVendorInDiscovery(v, businessConfig) &&
+                  (!selectedCategory || v.category === selectedCategory)
+              )
               .map(vendor => {
                 const distance = vendor.location 
                   ? calculateDistance(location.lat, location.lng, vendor.location.lat, vendor.location.lng)
                   : 9999;
                 return { ...vendor, distance };
               })
-              .sort((a, b) => a.distance - b.distance)
+              .sort((a, b) => {
+                if (vendorModeState.isHybrid && vendorModeState.hybrid.pinFlagshipFirst && vendorModeState.hybrid.primaryVendorId) {
+                  const aPin = a.id === vendorModeState.hybrid.primaryVendorId ? 0 : 1;
+                  const bPin = b.id === vendorModeState.hybrid.primaryVendorId ? 0 : 1;
+                  if (aPin !== bPin) return aPin - bPin;
+                }
+                return a.distance - b.distance;
+              })
               .map((vendor, idx) => (
                 <motion.div
                   key={`nearby-vendor-${vendor.id || `vendor-${idx}`}`}
@@ -1581,6 +1601,15 @@ export default function CustomerDashboard() {
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent" />
                   
+                  {/* Official Flagship Badge (Hybrid mode) */}
+                  {vendorModeState.isHybrid && vendor.id === vendorModeState.hybrid.primaryVendorId && (
+                    <div className="absolute top-2 sm:top-5 left-2 sm:left-5">
+                      <Badge className="bg-indigo-600 text-white font-bold px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[7px] sm:text-[9px] uppercase border-none shadow-lg tracking-wider">
+                        {vendorModeState.hybrid.officialBadgeText}
+                      </Badge>
+                    </div>
+                  )}
+
                   {/* Category Badge */}
                   <div className="absolute top-2 sm:top-5 right-2 sm:right-5">
                      <Badge className="bg-orange-600 text-white font-black px-2 sm:px-4 py-0.5 sm:py-1.5 rounded-full text-[7px] sm:text-[9px] uppercase border-none shadow-xl shadow-orange-600/30 tracking-widest">
@@ -1648,7 +1677,7 @@ export default function CustomerDashboard() {
               </div>
             </motion.div>
           )))}
-          {vendors.filter(v => v.status === 'active').length === 0 && (
+          {vendors.filter(v => v.status === 'active' && shouldShowVendorInDiscovery(v, businessConfig)).length === 0 && (
             <div className="w-full py-12 px-6 text-center bg-neutral-50 dark:bg-neutral-900/50 rounded-[2.5rem] border border-dashed border-neutral-200/80 dark:border-neutral-800 mx-4 flex flex-col items-center justify-center gap-4">
               <div>
                 <p className="text-neutral-400 text-sm font-bold">Hakuna maduka yaliyosajiliwa karibu nawe.</p>
@@ -1675,6 +1704,7 @@ export default function CustomerDashboard() {
           )}
         </div>
       </section>
+      )}
 
       {/* Flagship Storefront Banner (Single Vendor or Hybrid Official Store) */}
       {showFlagshipBanner && primarySingleVendor && (
@@ -1885,8 +1915,15 @@ export default function CustomerDashboard() {
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                addItem(product);
-                                toast.success(`${product.name} imeongezwa!`);
+                                const prodVendor = vendors.find((v) => v.id === product.vendorId);
+                                const isFlagship =
+                                  Boolean(vendorModeState.activePrimaryVendorId) &&
+                                  product.vendorId === vendorModeState.activePrimaryVendorId;
+                                addItem({
+                                  ...product,
+                                  vendorName: prodVendor?.businessName || (product as any).vendorName || '',
+                                  isFlagshipOrder: isFlagship,
+                                });
                               }}
                               className="absolute bottom-4 right-4 w-12 h-12 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl flex items-center justify-center text-orange-600 hover:bg-orange-600 hover:text-white transition-all transform overflow-hidden group/btn"
                             >
@@ -1896,6 +1933,25 @@ export default function CustomerDashboard() {
                           </div>
                           <CardContent className="p-5">
                             <h4 className="font-black text-sm text-neutral-900 dark:text-white truncate group-hover/card:text-orange-600 transition-colors uppercase tracking-tight">{product.name}</h4>
+                            {vendorModeState.isHybrid && (() => {
+                              const isFlagship =
+                                Boolean(vendorModeState.hybrid.primaryVendorId) &&
+                                product.vendorId === vendorModeState.hybrid.primaryVendorId;
+                              const prodVendor = vendors.find((v) => v.id === product.vendorId);
+                              return (
+                                <p className={`text-[10px] font-bold truncate mt-0.5 ${isFlagship ? 'text-indigo-600 dark:text-indigo-400' : 'text-neutral-400'}`}>
+                                  {isFlagship ? vendorModeState.hybrid.officialBadgeText : (prodVendor?.businessName || 'Mshirika')}
+                                </p>
+                              );
+                            })()}
+                            {vendorModeState.isMultiVendor && (() => {
+                              const prodVendor = vendors.find((v) => v.id === product.vendorId);
+                              return prodVendor?.businessName ? (
+                                <p className="text-[10px] font-semibold text-neutral-400 truncate mt-0.5">
+                                  {prodVendor.businessName}
+                                </p>
+                              ) : null;
+                            })()}
                             <div className="flex items-center justify-between mt-2">
                               <p className="text-xs text-orange-600 font-black">
                                 TZS {product.price.toLocaleString()}
@@ -1928,7 +1984,11 @@ export default function CustomerDashboard() {
       <section className="px-2 mt-8 md:mt-16">
         <div className="flex items-center justify-between mb-8 md:mb-12">
           <div className="space-y-1">
-            <h3 className="text-xl md:text-3xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none">{t('popular_services') || 'Huduma Maarufu'}</h3>
+            <h3 className="text-xl md:text-3xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none">
+              {vendorModeState.isHybrid
+                ? `${vendorModeState.hybrid.officialBadgeText} & Washirika`
+                : t('popular_services') || 'Huduma Maarufu'}
+            </h3>
             <div className="h-1 w-12 md:w-20 bg-orange-600 rounded-full" />
           </div>
           <button className="text-orange-600 text-[10px] md:text-xs font-black uppercase tracking-[0.2em] hover:translate-x-2 transition-transform flex items-center gap-2 group">

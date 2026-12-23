@@ -25,6 +25,7 @@ import { useCart } from '../CartContext';
 import { useLanguage } from '../LanguageContext';
 import { useAuth } from '../AuthContext';
 import { useBusinessConfig } from '../BusinessConfigContext';
+import { resolveVendorModeState } from '../lib/vendorMode';
 
 function StoreProductImage({
   product,
@@ -103,6 +104,7 @@ export default function VendorStore() {
   const { t } = useLanguage();
   const { user, profile } = useAuth();
   const { config: businessConfig } = useBusinessConfig();
+  const vendorModeState = resolveVendorModeState(businessConfig);
   const [searchParams] = useSearchParams();
   const tableNumber = searchParams.get('table');
   const [vendor, setVendor] = useState<VendorProfile | null>(null);
@@ -817,10 +819,13 @@ export default function VendorStore() {
                                 onClick={(e) => {
                                   e.preventDefault();
                                   e.stopPropagation();
-                                  addItem(product);
-                                  toast.success(`${product.name} imeongezwa!`, {
-                                    icon: '🛒',
-                                    className: 'font-black uppercase text-[10px] tracking-widest'
+                                  const isFlagship =
+                                    Boolean(vendorModeState.activePrimaryVendorId) &&
+                                    (vendor?.id || product.vendorId) === vendorModeState.activePrimaryVendorId;
+                                  addItem({
+                                    ...product,
+                                    vendorName: vendor?.businessName || (product as any).vendorName || '',
+                                    isFlagshipOrder: isFlagship,
                                   });
                                 }}
                                 className="w-full py-2.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl shadow-sm flex items-center justify-center gap-1.5 text-xs font-black uppercase tracking-wide transition-all cursor-pointer"

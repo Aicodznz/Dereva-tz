@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 
 interface CartItem extends Product {
   quantity: number;
+  vendorName?: string;
+  isFlagshipOrder?: boolean;
   selectedSeats?: string[];
   departureDate?: string;
 }
@@ -12,6 +14,8 @@ interface CartContextType {
   cartItems: CartItem[];
   addItem: (product: Product & { 
     quantity?: number, 
+    vendorName?: string,
+    isFlagshipOrder?: boolean,
     variation?: string, 
     addons?: string[],
     orderType?: string,

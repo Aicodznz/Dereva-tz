@@ -13,6 +13,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import Header from './Header';
 import { useLanguage } from '../LanguageContext';
 import { useTheme } from '../ThemeContext';
+import { useBusinessConfig } from '../BusinessConfigContext';
+import { resolveVendorModeState } from '../lib/vendorMode';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 
 const MayaAIChat = lazyWithRetry(() => import('./MayaAIChat'));
@@ -20,6 +22,8 @@ const MayaAIChat = lazyWithRetry(() => import('./MayaAIChat'));
 export default function Layout({ children }: { children?: React.ReactNode }) {
   const { profile, logout, signIn, user } = useAuth();
   const { cartCount, cartItems, totalAmount, removeItem, addItem, clearCart, isCartOpen, setIsCartOpen } = useCart();
+  const { config: businessConfig } = useBusinessConfig();
+  const vendorModeState = resolveVendorModeState(businessConfig);
   const { resolvedTheme } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
@@ -285,60 +289,109 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
                       Anza Ununuzi
                     </Button>
                   </div>
-                ) : (
-                  cartItems.map((item, idx) => (
-                    <div key={`${item.id}-${idx}`} className="flex gap-4 group">
-                      <div className="w-24 h-24 bg-neutral-100 dark:bg-neutral-800 rounded-2xl overflow-hidden shadow-sm relative shrink-0">
-                        <img 
-                          src={item.imageUrl || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=400&q=80'} 
-                          alt={item.name} 
-                          className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
-                          referrerPolicy="no-referrer"
-                        />
-                      </div>
-                      <div className="flex-1 flex flex-col justify-between py-1">
-                        <div>
-                          <div className="flex justify-between items-start">
-                            <h4 className="font-black text-neutral-900 dark:text-white text-sm uppercase leading-tight line-clamp-1">{item.name}</h4>
-                            <button 
-                              onClick={() => removeItem(item.id!, (item as any).variation, (item as any).addons)}
-                              className="text-neutral-300 hover:text-red-500 transition-colors p-1"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                          {(item as any).variation && (
-                            <p className="text-[10px] text-neutral-400 font-bold uppercase mt-0.5">Size: {(item as any).variation}</p>
-                          )}
-                          {(item as any).addons && (item as any).addons.length > 0 && (
-                            <p className="text-[10px] text-neutral-400 font-bold uppercase line-clamp-1">Addons: {(item as any).addons.join(', ')}</p>
-                          )}
-                          <p className="text-xs text-orange-600 font-black mt-1">TZS {item.price.toLocaleString()}</p>
+                ) : (() => {
+                  const uniqueVendorIds = Array.from(
+                    new Set(cartItems.map((it) => String(it.vendorId || 'unknown')))
+                  );
+                  const showStoreGrouping = !vendorModeState.isSingleVendor;
+                  const grouped = showStoreGrouping
+                    ? uniqueVendorIds.map((vid) => {
+                        const items = cartItems.filter((it) => String(it.vendorId || 'unknown') === vid);
+                        const first = items[0];
+                        const isFlagship =
+                          Boolean(vendorModeState.activePrimaryVendorId) &&
+                          vid === vendorModeState.activePrimaryVendorId;
+                        const label =
+                          first?.vendorName ||
+                          (isFlagship ? vendorModeState.hybrid.officialBadgeText : 'Duka la Mshirika');
+                        return { vid, items, isFlagship, label };
+                      })
+                    : [{ vid: 'single', items: cartItems, isFlagship: true, label: '' }];
+
+                  return (
+                    <div className="space-y-6">
+                      {showStoreGrouping && uniqueVendorIds.length > 1 && (
+                        <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-[11px] font-semibold leading-snug">
+                          Umechagua bidhaa kutoka maduka <strong>{uniqueVendorIds.length}</strong> tofauti. Ada na muda wa usafirishaji vitategemea kila duka.
                         </div>
-                        <div className="flex items-center justify-between mt-2">
-                          <div className="flex items-center bg-neutral-100 dark:bg-neutral-800 rounded-xl p-1 gap-3 transition-colors">
-                            <button 
-                              onClick={() => removeItem(item.id!, (item as any).variation, (item as any).addons)}
-                              className="w-8 h-8 bg-white dark:bg-neutral-700 rounded-lg flex items-center justify-center text-neutral-900 dark:text-white hover:bg-orange-600 hover:text-white transition-all shadow-sm"
-                            >
-                              <Minus className="w-4 h-4" />
-                            </button>
-                            <span className="font-black text-sm w-4 text-center text-neutral-900 dark:text-white">{item.quantity}</span>
-                            <button 
-                              onClick={() => addItem(item)}
-                              className="w-8 h-8 bg-white dark:bg-neutral-700 rounded-lg flex items-center justify-center text-neutral-900 dark:text-white hover:bg-orange-600 hover:text-white transition-all shadow-sm"
-                            >
-                              <Plus className="w-4 h-4" />
-                            </button>
-                          </div>
-                          <p className="font-black text-sm text-neutral-900 dark:text-white">
-                             TZS {(item.price * item.quantity).toLocaleString()}
-                          </p>
+                      )}
+                      {grouped.map((group) => (
+                        <div key={group.vid} className="space-y-4">
+                          {showStoreGrouping && (
+                            <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-1.5">
+                              <span className="text-[11px] font-black uppercase tracking-wider text-neutral-700 dark:text-neutral-200 truncate">
+                                {group.label}
+                              </span>
+                              {vendorModeState.isHybrid && (
+                                <span
+                                  className={`text-[9px] font-bold uppercase px-2 py-0.5 rounded-full shrink-0 ${
+                                    group.isFlagship
+                                      ? 'bg-indigo-600 text-white'
+                                      : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-300'
+                                  }`}
+                                >
+                                  {group.isFlagship ? vendorModeState.hybrid.officialBadgeText : 'Mshirika'}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {group.items.map((item, idx) => (
+                            <div key={`${item.id}-${idx}`} className="flex gap-4 group">
+                              <div className="w-24 h-24 bg-neutral-100 dark:bg-neutral-800 rounded-2xl overflow-hidden shadow-sm relative shrink-0">
+                                <img 
+                                  src={item.imageUrl || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=400&q=80'} 
+                                  alt={item.name} 
+                                  className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
+                                  referrerPolicy="no-referrer"
+                                />
+                              </div>
+                              <div className="flex-1 flex flex-col justify-between py-1">
+                                <div>
+                                  <div className="flex justify-between items-start">
+                                    <h4 className="font-black text-neutral-900 dark:text-white text-sm uppercase leading-tight line-clamp-1">{item.name}</h4>
+                                    <button 
+                                      onClick={() => removeItem(item.id!, (item as any).variation, (item as any).addons)}
+                                      className="text-neutral-300 hover:text-red-500 transition-colors p-1"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                  {(item as any).variation && (
+                                    <p className="text-[10px] text-neutral-400 font-bold uppercase mt-0.5">Size: {(item as any).variation}</p>
+                                  )}
+                                  {(item as any).addons && (item as any).addons.length > 0 && (
+                                    <p className="text-[10px] text-neutral-400 font-bold uppercase line-clamp-1">Addons: {(item as any).addons.join(', ')}</p>
+                                  )}
+                                  <p className="text-xs text-orange-600 font-black mt-1">TZS {item.price.toLocaleString()}</p>
+                                </div>
+                                <div className="flex items-center justify-between mt-2">
+                                  <div className="flex items-center bg-neutral-100 dark:bg-neutral-800 rounded-xl p-1 gap-3 transition-colors">
+                                    <button 
+                                      onClick={() => removeItem(item.id!, (item as any).variation, (item as any).addons)}
+                                      className="w-8 h-8 bg-white dark:bg-neutral-700 rounded-lg flex items-center justify-center text-neutral-900 dark:text-white hover:bg-orange-600 hover:text-white transition-all shadow-sm"
+                                    >
+                                      <Minus className="w-4 h-4" />
+                                    </button>
+                                    <span className="font-black text-sm w-4 text-center text-neutral-900 dark:text-white">{item.quantity}</span>
+                                    <button 
+                                      onClick={() => addItem(item)}
+                                      className="w-8 h-8 bg-white dark:bg-neutral-700 rounded-lg flex items-center justify-center text-neutral-900 dark:text-white hover:bg-orange-600 hover:text-white transition-all shadow-sm"
+                                    >
+                                      <Plus className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                  <p className="font-black text-sm text-neutral-900 dark:text-white">
+                                     TZS {(item.price * item.quantity).toLocaleString()}
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
                         </div>
-                      </div>
+                      ))}
                     </div>
-                  ))
-                )}
+                  );
+                })()}
               </div>
 
               {cartItems.length > 0 && (

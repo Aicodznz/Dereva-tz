@@ -21,6 +21,13 @@ import { useAuth } from '../AuthContext';
 import { toast } from 'sonner';
 import BusBooking from './BusBooking';
 import { getAuthHeaders } from '../lib/authHeaders';
+import {
+  resolveVendorModeState,
+  shouldShowProductInDiscovery,
+  shouldShowVendorInDiscovery,
+  sortProductsForMode,
+  sortVendorsForMode,
+} from '../lib/vendorMode';
 
 const serviceMapping: Record<string, { category: VendorCategory, labelKey: string, icon: any, color: string }> = {
   'chakula': { category: 'restaurant', labelKey: 'PapoFood', icon: Utensils, color: 'bg-red-500' },
@@ -132,6 +139,7 @@ export default function ServiceDetail() {
   const { t } = useLanguage();
   const { addItem } = useCart();
   const { config: businessConfig } = useBusinessConfig();
+  const vendorModeState = resolveVendorModeState(businessConfig);
   const [vendors, setVendors] = useState<VendorProfile[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [viewMode, setViewMode] = useState<'products' | 'vendors'>(id === 'all-stores' ? 'vendors' : 'products');
@@ -422,32 +430,41 @@ export default function ServiceDetail() {
     );
   });
 
-  const filteredProducts = matchedProducts.filter(p => 
-    p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    p.description.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredProducts = sortProductsForMode(
+    matchedProducts.filter(
+      (p) =>
+        shouldShowProductInDiscovery(p, businessConfig) &&
+        (p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          p.description.toLowerCase().includes(searchQuery.toLowerCase()))
+    ),
+    businessConfig
   );
 
-  const filteredVendors = vendors.filter(v => {
-    const matchesSearch = v.businessName.toLowerCase().includes(searchQuery.toLowerCase());
-    if (!matchesSearch) return false;
-    
-    if (config.category === 'salon' && selectedSubCategory) {
-      const keywords = subCategoryKeywords[selectedSubCategory] || [];
-      const hasMatchingProduct = products.some(p => 
-        p.vendorId === v.id && 
-        keywords.some(kw => 
-          p.name.toLowerCase().includes(kw) || 
-          (p.category || '').toLowerCase().includes(kw)
-        )
-      );
-      const matchesVendorText = keywords.some(kw => 
-        v.businessName.toLowerCase().includes(kw) || 
-        v.description.toLowerCase().includes(kw)
-      );
-      return hasMatchingProduct || matchesVendorText;
-    }
-    return true;
-  });
+  const filteredVendors = sortVendorsForMode(
+    vendors.filter((v) => {
+      if (!shouldShowVendorInDiscovery(v, businessConfig)) return false;
+      const matchesSearch = v.businessName.toLowerCase().includes(searchQuery.toLowerCase());
+      if (!matchesSearch) return false;
+      
+      if (config.category === 'salon' && selectedSubCategory) {
+        const keywords = subCategoryKeywords[selectedSubCategory] || [];
+        const hasMatchingProduct = products.some(p => 
+          p.vendorId === v.id && 
+          keywords.some(kw => 
+            p.name.toLowerCase().includes(kw) || 
+            (p.category || '').toLowerCase().includes(kw)
+          )
+        );
+        const matchesVendorText = keywords.some(kw => 
+          v.businessName.toLowerCase().includes(kw) || 
+          v.description.toLowerCase().includes(kw)
+        );
+        return hasMatchingProduct || matchesVendorText;
+      }
+      return true;
+    }),
+    businessConfig
+  );
 
   return (
     <div className="pb-20 space-y-4 px-1 sm:px-4">
@@ -872,7 +889,11 @@ export default function ServiceDetail() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400" />
               <input 
                 type="text"
-                placeholder={t('search_placeholder') || "Search..."}
+                placeholder={
+                  vendorModeState.isSingleVendor
+                    ? 'Tafuta bidhaa dukani...'
+                    : t('search_placeholder') || 'Tafuta bidhaa au maduka...'
+                }
                 className="w-full h-11 pl-10 pr-4 bg-neutral-100 dark:bg-neutral-900 border-none rounded-xl text-sm focus:ring-2 focus:ring-orange-500"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -880,7 +901,7 @@ export default function ServiceDetail() {
             </div>
           </div>
 
-          {id !== 'all-stores' && (
+          {id !== 'all-stores' && !vendorModeState.isSingleVendor && (
             <div className="flex p-1 bg-neutral-105 dark:bg-neutral-900 border border-neutral-100 dark:border-white/5 rounded-2xl relative">
               <button
                 onClick={() => setViewMode('products')}
@@ -941,8 +962,15 @@ export default function ServiceDetail() {
                               onClick={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                addItem(product);
-                                toast.success(`${product.name} imeongezwa!`);
+                                const prodVendor = vendors.find((v) => v.id === product.vendorId);
+                                const isFlagship =
+                                  Boolean(vendorModeState.activePrimaryVendorId) &&
+                                  product.vendorId === vendorModeState.activePrimaryVendorId;
+                                addItem({
+                                  ...product,
+                                  vendorName: prodVendor?.businessName || (product as any).vendorName || '',
+                                  isFlagshipOrder: isFlagship,
+                                });
                               }}
                               className="absolute bottom-2 right-2 w-10 h-10 bg-white dark:bg-neutral-800 rounded-xl shadow-xl flex items-center justify-center text-orange-600 hover:bg-orange-600 hover:text-white transition-all transform z-10"
                             >
@@ -955,9 +983,23 @@ export default function ServiceDetail() {
                               <p className="text-xs text-orange-600 font-black">
                                  TZS {product.price.toLocaleString()}
                               </p>
-                              <p className="text-[8px] text-neutral-400 font-bold uppercase">
-                                {vendors.find(v => v.id === product.vendorId)?.businessName || 'Merchant'}
-                              </p>
+                              {!vendorModeState.isSingleVendor && (() => {
+                                const isFlagship =
+                                  vendorModeState.isHybrid &&
+                                  Boolean(vendorModeState.hybrid.primaryVendorId) &&
+                                  product.vendorId === vendorModeState.hybrid.primaryVendorId;
+                                return (
+                                  <p
+                                    className={`text-[8px] font-bold uppercase truncate max-w-[50%] ${
+                                      isFlagship ? 'text-indigo-600 dark:text-indigo-400' : 'text-neutral-400'
+                                    }`}
+                                  >
+                                    {isFlagship
+                                      ? vendorModeState.hybrid.officialBadgeText
+                                      : vendors.find((v) => v.id === product.vendorId)?.businessName || 'Mshirika'}
+                                  </p>
+                                );
+                              })()}
                             </div>
                           </CardContent>
                         </Card>

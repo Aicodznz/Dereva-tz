@@ -7,7 +7,12 @@ import { collection, query, where, onSnapshot, getDocs, doc, getDoc, addDoc, upd
 import { useAuth } from '../AuthContext';
 import { useCart } from '../CartContext';
 import { useBusinessConfig } from '../BusinessConfigContext';
-import { computeOrderCommission } from '../lib/vendorMode';
+import {
+  computeOrderCommission,
+  resolveVendorModeState,
+  shouldShowProductInDiscovery,
+  sortProductsForMode,
+} from '../lib/vendorMode';
 import { initiatePayment } from '../services/paymentService';
 import { Product, VendorProfile, FAQ } from '../types';
 import { getAuthHeaders } from '../lib/authHeaders';
@@ -81,10 +86,15 @@ export default function ProductDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { config: businessConfig } = useBusinessConfig();
+  const vendorModeState = resolveVendorModeState(businessConfig);
   const { user, profile } = useAuth();
   const { addItem, setIsCartOpen } = useCart();
   const [product, setProduct] = useState<Product | null>(null);
   const [vendor, setVendor] = useState<VendorProfile | null>(null);
+  const isFlagshipProduct = Boolean(
+    vendorModeState.activePrimaryVendorId &&
+      (vendor?.id || product?.vendorId) === vendorModeState.activePrimaryVendorId
+  );
   const [similarProducts, setSimilarProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [quantity, setQuantity] = useState(1);
@@ -153,6 +163,8 @@ export default function ProductDetail() {
     addItem({ 
       ...product, 
       quantity,
+      vendorName: vendor?.businessName || (product as any).vendorName || '',
+      isFlagshipOrder: isFlagshipProduct,
       variation: selectedSize,
       addons: selectedAddons,
       orderType,
@@ -552,15 +564,15 @@ export default function ProductDetail() {
           const snap = await getDocs(q);
           const products = snap.docs
             .map(doc => ({ id: doc.id, ...doc.data() } as Product))
-            .filter(p => p.id !== id);
-          setSimilarProducts(products);
+            .filter(p => p.id !== id && shouldShowProductInDiscovery(p, businessConfig));
+          setSimilarProducts(sortProductsForMode(products, businessConfig));
         } catch (error) {
           console.error(error);
         }
       };
       fetchSimilarProducts(product.category);
     }
-  }, [id, product?.category]);
+  }, [id, product?.category, businessConfig?.vendorMode]);
 
   const handleApplyCoupon = async () => {
     if (!couponCode.trim()) return;
@@ -1862,10 +1874,24 @@ export default function ProductDetail() {
                     Non-Veg
                   </span>
                 )}
-                {vendor?.businessName && (
-                  <span className="text-neutral-400 dark:text-neutral-500 text-[10px] font-extrabold uppercase tracking-widest">
-                    • {vendor.businessName}
+                {vendorModeState.isHybrid && (
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wider ${
+                      isFlagshipProduct
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
+                    }`}
+                  >
+                    {isFlagshipProduct ? vendorModeState.hybrid.officialBadgeText : 'Duka la Mshirika'}
                   </span>
+                )}
+                {vendor?.businessName && !vendorModeState.isSingleVendor && (
+                  <Link
+                    to={`/vendor/${vendor.id}`}
+                    className="text-neutral-400 hover:text-orange-600 dark:text-neutral-500 text-[10px] font-extrabold uppercase tracking-widest transition-colors"
+                  >
+                    • {vendor.businessName}
+                  </Link>
                 )}
               </div>
               <h1 className="text-2xl lg:text-4xl font-black text-neutral-900 dark:text-white leading-tight tracking-tight font-sans italic uppercase transition-colors">
@@ -2113,9 +2139,23 @@ export default function ProductDetail() {
                            )}
                         </div>
                         <div className="flex-1 text-center md:text-left space-y-2 lg:space-y-4">
-                           <div className="inline-flex items-center gap-2 px-3 py-1 bg-orange-600 rounded-full border border-orange-500/50 mb-2">
+                           <div
+                             className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border mb-2 ${
+                               vendorModeState.isHybrid && isFlagshipProduct
+                                 ? 'bg-indigo-600 border-indigo-400/50'
+                                 : 'bg-orange-600 border-orange-500/50'
+                             }`}
+                           >
                               <div className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                              <span className="text-[8px] font-black uppercase tracking-[0.2em] italic text-white">Duka Lililothibitishwa</span>
+                              <span className="text-[8px] font-black uppercase tracking-[0.2em] italic text-white">
+                                {vendorModeState.isHybrid
+                                  ? isFlagshipProduct
+                                    ? vendorModeState.hybrid.officialBadgeText
+                                    : 'Mshirika Aliyethibitishwa'
+                                  : vendorModeState.isSingleVendor
+                                  ? 'Duka Letu Rasmi'
+                                  : 'Duka Lililothibitishwa'}
+                              </span>
                            </div>
                            <h2 className="text-3xl lg:text-7xl font-black italic tracking-tighter uppercase leading-tight break-words text-white drop-shadow-lg">
                               {vendor?.businessName}
@@ -2141,7 +2181,7 @@ export default function ProductDetail() {
                           onClick={() => navigate(`/vendor/${vendor?.id}`)}
                           className="w-full md:w-auto h-16 px-16 bg-white text-neutral-900 hover:bg-orange-600 hover:text-white rounded-2xl font-black uppercase text-sm tracking-widest transition-all shadow-2xl active:scale-95 shrink-0 group/btn"
                         >
-                           Tembelea Duka
+                           {vendorModeState.isSingleVendor ? 'Bidhaa Zote Dukani' : 'Tembelea Duka'}
                            <ChevronRight className="w-5 h-5 group-hover/btn:translate-x-2 transition-transform ml-2" />
                         </Button>
                       </div>
@@ -2155,8 +2195,15 @@ export default function ProductDetail() {
         {similarProducts.length > 0 && (
           <div className="space-y-6 pt-12">
             <div className="flex items-center justify-between">
-              <h3 className="text-xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter transition-colors">Similar Products</h3>
-              <button className="text-orange-600 text-xs font-black uppercase tracking-widest underline underline-offset-4 decoration-2">View All</button>
+              <h3 className="text-xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter transition-colors">
+                {vendorModeState.isSingleVendor ? 'Bidhaa Nyingine Dukani' : 'Bidhaa Zinazofanana'}
+              </h3>
+              <button
+                onClick={() => navigate(vendorModeState.isSingleVendor && vendor?.id ? `/vendor/${vendor.id}` : '/')}
+                className="text-orange-600 text-xs font-black uppercase tracking-widest underline underline-offset-4 decoration-2 cursor-pointer"
+              >
+                Ona Zote
+              </button>
             </div>
             <div className="flex gap-4 overflow-x-auto pb-4 no-scrollbar">
               {similarProducts.map((p) => (

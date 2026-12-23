@@ -29,6 +29,8 @@ import {
 } from 'firebase/auth';
 import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
+import { useBusinessConfig } from '../../BusinessConfigContext';
+import { isVendorSignupAllowed } from '../../lib/vendorMode';
 import { auth } from '../../firebase';
 import { toast } from 'sonner';
 import firebaseConfig from '../../../firebase-applet-config.json';
@@ -37,6 +39,8 @@ type AuthTab = 'login' | 'signup';
 
 export default function Login() {
   const { t, language, setLanguage } = useLanguage();
+  const { config: businessConfig } = useBusinessConfig();
+  const allowVendorSignup = isVendorSignupAllowed(businessConfig);
   const { signIn, login, signInGuest, user, profile, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -353,14 +357,18 @@ export default function Login() {
       accent: 'text-amber-300 bg-amber-400/15 border-amber-400/30',
       featured: false,
     },
-    {
-      title: language === 'en' ? 'Online Vendor' : 'Muuzaji Mtandaoni',
-      subtitle: 'Fungua duka lako ndani ya PapoMall',
-      icon: Store,
-      path: '/register/vendor',
-      accent: 'text-violet-400 bg-violet-500/15 border-violet-500/30',
-      featured: false,
-    },
+    ...(allowVendorSignup
+      ? [
+          {
+            title: language === 'en' ? 'Online Vendor' : 'Muuzaji Mtandaoni',
+            subtitle: 'Fungua duka lako ndani ya PapoMall',
+            icon: Store,
+            path: '/register/vendor',
+            accent: 'text-violet-400 bg-violet-500/15 border-violet-500/30',
+            featured: false,
+          },
+        ]
+      : []),
   ];
 
   const swipeLabel = loading
