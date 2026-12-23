@@ -60,6 +60,8 @@ const PapoPayAdminCenter = lazyWithRetry(() =>
   import('./admin/PapoPayAdminCenter').then((m) => ({ default: m.PapoPayAdminCenter }))
 );
 import { GeoLibreZoneEditor, GeoLibreSpatialAnalyticsPanel, GeoEditorMode } from './admin/GeoLibreAdminStudio';
+import VendorModeSwitchPanel from './admin/VendorModeSwitchPanel';
+import { resolveVendorModeState } from '../lib/vendorMode';
 import { normalizeLatLngList, toFirestoreLatLngList } from '../lib/geoLibreEngine';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
@@ -960,7 +962,7 @@ export default function AdminDashboard() {
         ...businessConfig,
         pricingRules: sanitizedPricingRules,
         updatedAt: serverTimestamp(),
-      });
+      }, { merge: true });
       toast.success('Settings saved successfully!');
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, 'config/business');
@@ -3725,6 +3727,35 @@ export default function AdminDashboard() {
 
             {activeSettingsTab === 'business_info' && (
               <div className="space-y-8">
+                {/* Quick Single / Multi-Vendor Mode Indicator & Shortcut */}
+                {(() => {
+                  const vm = resolveVendorModeState(businessConfig);
+                  return (
+                    <Card className="rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm bg-white dark:bg-neutral-900">
+                      <CardContent className="p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                        <div className="space-y-1">
+                          <h3 className="text-base font-bold text-neutral-900 dark:text-white">
+                            Hali ya Wauzaji:{' '}
+                            <span className={vm.isSingleVendor ? 'text-orange-600' : 'text-emerald-600'}>
+                              {vm.isSingleVendor ? 'Single Vendor (Duka Moja)' : 'Multi-Vendor (Maduka Mengi)'}
+                            </span>
+                          </h3>
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                            Mipangilio ya Single Vendor na Multi-Vendor imetenganishwa ili isiafikiiane unapobadili.
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          onClick={() => setActiveSettingsTab('vendor')}
+                          className="rounded-xl px-5 h-11 bg-neutral-900 hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200 text-xs font-semibold shrink-0"
+                        >
+                          Badili / Simamia Hali
+                        </Button>
+                      </CardContent>
+                    </Card>
+                  );
+                })()}
+
                 {/* Maintenance Mode */}
                 <Card className="rounded-[2.5rem] border-none shadow-xl bg-orange-50/50">
                   <CardContent className="p-8 flex items-center justify-between">
@@ -4580,6 +4611,13 @@ export default function AdminDashboard() {
 
             {activeSettingsTab === 'vendor' && (
               <div className="space-y-12 pb-20">
+                {/* Isolated Single Vendor <-> Multi-Vendor Switch */}
+                <VendorModeSwitchPanel
+                  businessConfig={businessConfig}
+                  setBusinessConfig={setBusinessConfig}
+                  vendors={vendors}
+                />
+
                 {/* General Setup */}
                 <section className="space-y-6">
                   <div>

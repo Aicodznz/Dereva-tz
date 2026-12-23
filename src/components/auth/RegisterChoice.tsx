@@ -13,10 +13,14 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { useAuth } from '../../AuthContext';
+import { useBusinessConfig } from '../../BusinessConfigContext';
+import { isVendorSignupAllowed } from '../../lib/vendorMode';
 
 export default function RegisterChoice() {
   const { user, loading } = useAuth();
+  const { config } = useBusinessConfig();
   const navigate = useNavigate();
+  const allowVendorSignup = isVendorSignupAllowed(config);
 
   useEffect(() => {
     if (!loading && user) {
@@ -54,13 +58,17 @@ export default function RegisterChoice() {
       accent: 'bg-amber-500/15 border-amber-500/30 text-amber-400',
       path: '/register/driver',
     },
-    {
-      title: 'Muuzaji / Biashara',
-      subtitle: 'Uza bidhaa, chakula au huduma mtandaoni',
-      icon: Store,
-      accent: 'bg-violet-500/15 border-violet-500/30 text-violet-400',
-      path: '/register/vendor',
-    },
+    ...(allowVendorSignup
+      ? [
+          {
+            title: 'Muuzaji / Biashara',
+            subtitle: 'Uza bidhaa, chakula au huduma mtandaoni',
+            icon: Store,
+            accent: 'bg-violet-500/15 border-violet-500/30 text-violet-400',
+            path: '/register/vendor',
+          },
+        ]
+      : []),
   ];
 
   return (

@@ -45,6 +45,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useAuth } from '../../AuthContext';
 import { useLanguage } from '../../LanguageContext';
 import { useBusinessConfig } from '../../BusinessConfigContext';
+import { isVendorSignupAllowed, resolveVendorModeState } from '../../lib/vendorMode';
 import { toast } from 'sonner';
 import { motion } from 'motion/react';
 import { storageService } from '../../services/storageService';
@@ -842,6 +843,42 @@ export default function RegisterVendor() {
         return null;
     }
   };
+
+  const vendorModeState = resolveVendorModeState(config);
+  if (!isVendorSignupAllowed(config)) {
+    return (
+      <AuthLayout
+        accent="orange"
+        title="Usajili wa Wauzaji Umesitishwa"
+        subtitle={
+          vendorModeState.isSingleVendor
+            ? 'Mfumo kwa sasa unafanya kazi kama Duka Moja (Single Vendor). Usajili wa maduka mengine utafunguliwa tukirudi kwenye Multi-Vendor.'
+            : 'Usajili wa wauzaji wapya umesitishwa kwa muda na msimamizi.'
+        }
+        topLink={{ to: '/login', label: 'Ingia' }}
+      >
+        <div className="space-y-4 text-center py-4">
+          <p className="text-sm text-zinc-300 leading-relaxed">
+            Unaweza kuendelea kufungua akaunti ya mteja ili kuagiza bidhaa na huduma za Papo Hapo, au wasiliana nasi kama ungependa kuorodheshwa baadaye.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
+            <Link
+              to="/register/customer"
+              className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-sm font-semibold transition-colors"
+            >
+              Fungua Akaunti ya Mteja
+            </Link>
+            <Link
+              to="/register"
+              className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold transition-colors"
+            >
+              Rudi Nyuma
+            </Link>
+          </div>
+        </div>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout

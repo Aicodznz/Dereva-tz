@@ -2,6 +2,15 @@ import React, { createContext, useContext, useEffect, useState, useMemo } from '
 import { db } from './firebase';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { useAuth } from './AuthContext';
+import {
+  DEFAULT_MULTI_VENDOR_SETTINGS,
+  DEFAULT_SINGLE_VENDOR_SETTINGS,
+  MultiVendorSettings,
+  SingleVendorSettings,
+  VendorPlatformMode,
+  normalizeMultiVendorSettings,
+  normalizeSingleVendorSettings,
+} from './lib/vendorMode';
 
 interface BusinessConfig {
   name: string;
@@ -9,6 +18,9 @@ interface BusinessConfig {
   phone: string;
   maintenanceMode: boolean;
   enableAR: boolean;
+  vendorMode: VendorPlatformMode;
+  singleVendorSettings: SingleVendorSettings;
+  multiVendorSettings: MultiVendorSettings;
   [key: string]: any;
 }
 
@@ -23,6 +35,9 @@ const defaultConfig: BusinessConfig = {
   phone: '+255 700 000 000',
   maintenanceMode: false,
   enableAR: true,
+  vendorMode: 'multi_vendor',
+  singleVendorSettings: DEFAULT_SINGLE_VENDOR_SETTINGS,
+  multiVendorSettings: DEFAULT_MULTI_VENDOR_SETTINGS,
   appLogo: '/brand/app-icon.png',
   splashText: 'Usafiri wa Haraka, Salama na Uhakika',
   splashColor: '#0c0c0e',
@@ -156,7 +171,19 @@ export const BusinessConfigProvider: React.FC<{ children: React.ReactNode }> = (
             }
           });
         }
-        setConfig(prev => ({ ...prev, ...raw }));
+        setConfig(prev => ({
+          ...prev,
+          ...raw,
+          vendorMode: raw.vendorMode === 'single_vendor' ? 'single_vendor' : 'multi_vendor',
+          singleVendorSettings: normalizeSingleVendorSettings({
+            ...prev.singleVendorSettings,
+            ...(raw.singleVendorSettings || {}),
+          }),
+          multiVendorSettings: normalizeMultiVendorSettings({
+            ...prev.multiVendorSettings,
+            ...(raw.multiVendorSettings || {}),
+          }),
+        }));
       }
       setLoading(false);
     }, (error) => {

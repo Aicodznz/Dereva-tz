@@ -24,6 +24,11 @@ import { useLanguage } from '../LanguageContext';
 import { useCart } from '../CartContext';
 import { useHeader } from '../HeaderContext';
 import { emitHeroMood } from '../lib/heroMascotEvents';
+import {
+  resolveVendorModeState,
+  shouldShowProductInDiscovery,
+  shouldShowVendorInDiscovery,
+} from '../lib/vendorMode';
 
 export default function CustomerDashboard() {
   const navigate = useNavigate();
@@ -481,7 +486,21 @@ export default function CustomerDashboard() {
     const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const effectiveSearchQuery = contextSearchQuery;
 
+  const vendorModeState = useMemo(
+    () => resolveVendorModeState(businessConfig),
+    [businessConfig]
+  );
+
+  const primarySingleVendor = useMemo(() => {
+    if (!vendorModeState.isSingleVendor || !vendorModeState.singleVendor.primaryVendorId) return null;
+    return vendors.find((v) => v.id === vendorModeState.singleVendor.primaryVendorId) || null;
+  }, [vendorModeState, vendors]);
+
   const filteredVendors = vendors.filter(v => {
+    if (!shouldShowVendorInDiscovery(v, businessConfig)) {
+      return false;
+    }
+
     // Filter out vendors of hidden services
     if (v.category) {
       const categoryToServiceId: Record<string, string> = {
@@ -510,6 +529,10 @@ export default function CustomerDashboard() {
   });
 
   const filteredProducts = products.filter(p => {
+    if (!shouldShowProductInDiscovery(p, businessConfig)) {
+      return false;
+    }
+
     const vendor = vendors.find(v => v.id === p.vendorId);
     if (vendor && vendor.hideProducts === true) {
       return false;
@@ -1623,10 +1646,49 @@ export default function CustomerDashboard() {
         </div>
       </section>
 
+      {/* Single Vendor Flagship Storefront Banner (only when mode === single_vendor) */}
+      {vendorModeState.isSingleVendor && vendorModeState.singleVendor.highlightStoreBanner && primarySingleVendor && (
+        <section className="px-2 mt-2 md:mt-4">
+          <Link to={`/vendor/${primarySingleVendor.id}`} className="block group">
+            <Card className="overflow-hidden rounded-3xl border border-orange-500/20 bg-neutral-900 text-white shadow-lg">
+              <CardContent className="p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4 min-w-0">
+                  <img
+                    src={
+                      primarySingleVendor.logoUrl ||
+                      `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(primarySingleVendor.businessName || 'Papo Hapo')}`
+                    }
+                    alt={primarySingleVendor.businessName}
+                    referrerPolicy="no-referrer"
+                    className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover shrink-0 bg-neutral-800"
+                  />
+                  <div className="min-w-0">
+                    <h3 className="text-lg sm:text-xl font-bold truncate">
+                      {vendorModeState.singleVendor.storefrontTitle.trim() || primarySingleVendor.businessName}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-neutral-300 line-clamp-2 mt-0.5">
+                      {vendorModeState.singleVendor.storefrontSubtitle}
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-5 rounded-xl bg-orange-600 group-hover:bg-orange-500 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">
+                  Ingia Dukani
+                  <ChevronRight className="w-4 h-4" />
+                </span>
+              </CardContent>
+            </Card>
+          </Link>
+        </section>
+      )}
+
       {/* 4. Bidhaa Maarufu (Popular Products) */}
       <section className="px-2 mt-1 md:mt-2">
         <div className="flex items-center justify-between mb-2">
-          <h3 className="text-xl md:text-2xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none">{t('popular_products') || 'Bidhaa Maarufu'}</h3>
+          <h3 className="text-xl md:text-2xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none">
+            {vendorModeState.isSingleVendor && primarySingleVendor
+              ? vendorModeState.singleVendor.storefrontTitle.trim() || primarySingleVendor.businessName
+              : t('popular_products') || 'Bidhaa Maarufu'}
+          </h3>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 [@media(min-width:1800px)]:grid-cols-10 gap-3 md:gap-8 lg:gap-10">
           {isLoading ? (
@@ -1810,7 +1872,10 @@ export default function CustomerDashboard() {
         </div>
       </section>
 
-      {/* 5. Huduma Maarufu (Popular Services) - Improved Modern Polish */}
+      {/* 5. Huduma Maarufu (Popular Services) - Hidden cleanly when Single Vendor restricts catalog or Multi-Vendor hides directory */}
+      {(vendorModeState.isMultiVendor
+        ? vendorModeState.multiVendor.showAllVendorsSection
+        : !(vendorModeState.singleVendor.restrictCatalogToPrimary && primarySingleVendor)) && (
       <section className="px-2 mt-8 md:mt-16">
         <div className="flex items-center justify-between mb-8 md:mb-12">
           <div className="space-y-1">
@@ -1899,6 +1964,7 @@ export default function CustomerDashboard() {
           )))}
         </div>
       </section>
+      )}
 
       {/* Maintenance alert modal */}
       <AnimatePresence>
