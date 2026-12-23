@@ -15,6 +15,7 @@ import { OfflineIndicatorBanner } from './components/map/OfflineIndicatorBanner'
 import { PresenceAndActivityMonitor } from './components/PresenceAndActivityMonitor';
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import { prefetchAllBiometricModels, scheduleIdleBiometricPrefetch } from './lib/biometricPreload';
+import SplashScreen, { PapoMiniLoader } from './components/SplashScreen';
 
 const RoleSelection = lazyWithRetry(() => import('./components/RoleSelection'));
 const Profile = lazyWithRetry(() => import('./components/Profile'));
@@ -61,20 +62,13 @@ const DaladalaHome = lazyWithRetry(() => import('./components/daladala/DaladalaH
 const PapoPayHome = lazyWithRetry(() => import('./components/papopay/PapoPayHome'));
 
 function RouteLoadingFallback() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-background text-foreground">
-      <div className="flex flex-col items-center gap-3">
-        <div className="w-8 h-8 rounded-full border-4 border-primary border-t-transparent animate-spin" />
-        <p className="text-xs font-semibold text-muted-foreground">Inafungua...</p>
-      </div>
-    </div>
-  );
+  return <PapoMiniLoader label="Inafungua..." />;
 }
 
 function PrivateRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const location = useLocation();
-  if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  if (loading) return <PapoMiniLoader label="Inathibitisha akaunti..." />;
   return user ? (
     <>{children}</>
   ) : (
@@ -85,7 +79,7 @@ function PrivateRoute({ children }: { children: React.ReactNode }) {
 function PapoPayRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const location = useLocation();
-  if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  if (loading) return <PapoMiniLoader label="Inafungua PapoPay..." />;
   const params = new URLSearchParams(location.search);
   const payRef = (params.get('ref') || '').trim();
   const waToken = (params.get('wt') || '').trim();
@@ -102,7 +96,7 @@ function WakalaRoute({ children }: { children: React.ReactNode }) {
   const { user, profile, loading } = useAuth();
   const location = useLocation();
   if (loading || (user && !profile)) {
-    return <div className="flex items-center justify-center h-screen">Loading...</div>;
+    return <PapoMiniLoader label="Inafungua Wakala..." />;
   }
   if (!user) {
     return <Navigate to="/wakala/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
@@ -131,7 +125,7 @@ function MerchantRoute({ children }: { children: React.ReactNode }) {
   const { user, profile, loading } = useAuth();
   const location = useLocation();
   if (loading || (user && !profile)) {
-    return <div className="flex items-center justify-center h-screen">Loading...</div>;
+    return <PapoMiniLoader label="Inafungua POS..." />;
   }
   if (!user) {
     return <Navigate to="/merchant/login" replace state={{ from: `${location.pathname}${location.search}` }} />;
@@ -154,7 +148,7 @@ function MerchantRoute({ children }: { children: React.ReactNode }) {
 
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { user, profile, loading } = useAuth();
-  if (loading) return <div className="flex items-center justify-center h-screen">Loading...</div>;
+  if (loading) return <PapoMiniLoader label="Inafungua Admin..." />;
   if (!user) {
     return <Navigate to="/login" replace />;
   }
@@ -205,8 +199,16 @@ function AppContent() {
     }
   }, [location.pathname]);
 
+  const pathnameLower = location.pathname.toLowerCase();
+  const bypassSplash =
+    pathnameLower.startsWith('/track/') ||
+    pathnameLower.startsWith('/safari/track') ||
+    pathnameLower.startsWith('/verify-receipt/') ||
+    pathnameLower.startsWith('/status/');
+
   return (
     <>
+      {!bypassSplash && <SplashScreen isAppLoading={loading || configLoading} />}
       <PresenceAndActivityMonitor />
       <ScrollToTop />
       <Suspense fallback={<RouteLoadingFallback />}>
