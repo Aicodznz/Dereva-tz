@@ -14,6 +14,10 @@ interface PapoHeroMascotProps {
   isHeld?: boolean;
   isWalking?: boolean;
   isSitting?: boolean;
+  isNightMode?: boolean;
+  justLanded?: boolean;
+  isJumping?: boolean;
+  eyeOffset?: { x: number; y: number };
   facing?: 'left' | 'right';
   variant?: 'full' | 'peek';
   className?: string;
@@ -66,6 +70,10 @@ export default function PapoHeroMascot({
   isHeld = false,
   isWalking = false,
   isSitting = false,
+  isNightMode = false,
+  justLanded = false,
+  isJumping = false,
+  eyeOffset,
   facing = 'right',
   variant = 'full',
   className = '',
@@ -76,15 +84,20 @@ export default function PapoHeroMascot({
   const uid = React.useId().replace(/:/g, '');
 
   const activeMood: HeroMood = isSpeaking ? 'talking' : mood;
-  const sittingActive = isSitting && !isDragging && !isHeld && !isWalking;
+  const sittingActive = isSitting && !isDragging && !isHeld && !isWalking && !isJumping;
   const walkingActive =
     shouldAnimate &&
     isWalking &&
     !sittingActive &&
     !isDragging &&
     !isHeld &&
+    !isJumping &&
     !isSpeaking &&
     activeMood !== 'sleeping';
+  const clampedEyeX = eyeOffset
+    ? Math.max(-2.1, Math.min(2.1, facing === 'left' ? -eyeOffset.x : eyeOffset.x))
+    : 0;
+  const clampedEyeY = eyeOffset ? Math.max(-1.5, Math.min(1.5, eyeOffset.y)) : 0;
   const isPowerHands =
     isHeld ||
     isDragging ||
@@ -106,6 +119,8 @@ export default function PapoHeroMascot({
     activeMood === 'papo_fix' ||
     activeMood === 'papo_med' ||
     activeMood === 'papo_stay';
+
+  const showNightCap = isNightMode && activeMood === 'sleeping' && !hasCustomHat;
 
   if (variant === 'peek') {
     return (
@@ -183,7 +198,23 @@ export default function PapoHeroMascot({
   const getContainerAnimation = () => {
     if (isDragging) return { y: -4, rotate: 8, scale: 1.06 };
     if (isHeld) return { y: -3, scale: 1.09, rotate: 0 };
-    if (!shouldAnimate) return { y: 0, rotate: 0, scale: 1, scaleY: 1 };
+    if (!shouldAnimate) return { y: 0, rotate: 0, scale: 1, scaleX: 1, scaleY: 1 };
+    if (isJumping) {
+      return {
+        y: [0, -24, 4, -8, 0],
+        scaleX: [1, 0.9, 1.15, 0.96, 1],
+        scaleY: [1, 1.14, 0.84, 1.05, 1],
+        rotate: [0, -10, 6, -2, 0],
+      };
+    }
+    if (justLanded) {
+      return {
+        y: [0, 5, -5, 0],
+        scaleX: [1, 1.2, 0.94, 1],
+        scaleY: [1, 0.78, 1.08, 1],
+        rotate: [0, 3, -2, 0],
+      };
+    }
     if (walkingActive) return { y: [0, -3.5, 0], rotate: [-3, 3, -3], scale: 1 };
     if (sittingActive) {
       if (activeMood === 'sleeping') return { y: [0, 1, 0], rotate: [-2.5, 2.5, -2.5], scale: 1 };
@@ -242,6 +273,8 @@ export default function PapoHeroMascot({
   const getContainerTransition = () => {
     if (isDragging || isHeld) return { type: 'spring' as const, stiffness: 360, damping: 20 };
     if (!shouldAnimate) return { duration: 0.2 };
+    if (isJumping) return { duration: 0.62, times: [0, 0.35, 0.62, 0.82, 1], ease: 'easeOut' as const };
+    if (justLanded) return { duration: 0.38, times: [0, 0.32, 0.68, 1], ease: 'easeOut' as const };
     if (walkingActive) return { duration: 0.42, repeat: Infinity, ease: 'easeInOut' as const };
     if (sittingActive) {
       if (activeMood === 'sleeping') return { duration: 3.4, repeat: Infinity, ease: 'easeInOut' as const };
@@ -526,17 +559,44 @@ export default function PapoHeroMascot({
           />
         )}
 
-        {/* Running Dust Puffs for PapoRide Sprint */}
-        {activeMood === 'papo_ride' && shouldAnimate && (
+        {/* Running Dust Puffs for PapoRide Sprint & Walking Patrol */}
+        {(activeMood === 'papo_ride' || walkingActive) && shouldAnimate && (
           <motion.g
-            animate={{ x: [0, -10], opacity: [0.85, 0], scale: [0.7, 1.35] }}
-            transition={{ duration: 0.45, repeat: Infinity, ease: 'easeOut' }}
+            animate={{ x: [0, -12], opacity: [0.85, 0], scale: [0.65, 1.3] }}
+            transition={{ duration: walkingActive ? 0.5 : 0.45, repeat: Infinity, ease: 'easeOut' }}
             style={{ transformBox: 'view-box', transformOrigin: '18% 90%' }}
           >
-            <circle cx="24" cy="134" r="4.2" fill="#E2E8F0" fillOpacity="0.8" />
-            <circle cx="15" cy="137" r="3.2" fill="#CBD5E1" fillOpacity="0.7" />
-            <circle cx="10" cy="132" r="2.3" fill="#00D4FF" fillOpacity="0.55" />
+            <circle cx="24" cy="134" r={walkingActive ? 3.2 : 4.2} fill="#E2E8F0" fillOpacity="0.82" />
+            <circle cx="15" cy="137" r={walkingActive ? 2.4 : 3.2} fill="#CBD5E1" fillOpacity="0.72" />
+            <circle cx="10" cy="132" r={walkingActive ? 1.8 : 2.3} fill="#00D4FF" fillOpacity="0.55" />
           </motion.g>
+        )}
+
+        {/* Dragging Speed Sparkle Trail */}
+        {isDragging && shouldAnimate && (
+          <motion.g
+            animate={{ opacity: [0.25, 1, 0.25], y: [0, 6, 12] }}
+            transition={{ duration: 0.48, repeat: Infinity, ease: 'easeOut' }}
+          >
+            <circle cx="20" cy="126" r="2.2" fill="#FFD60A" />
+            <circle cx="100" cy="120" r="2" fill="#00D4FF" />
+            <circle cx="58" cy="148" r="2.4" fill="#FFFFFF" />
+            <circle cx="88" cy="142" r="1.8" fill="#FF6B00" />
+          </motion.g>
+        )}
+
+        {/* Subtle Nighttime Starlight Halo */}
+        {isNightMode && (
+          <motion.circle
+            cx="60"
+            cy={sittingActive ? '62' : '48'}
+            r="48"
+            fill="#6366F1"
+            fillOpacity="0.12"
+            animate={shouldAnimate ? { scale: [0.95, 1.07, 0.95], opacity: [0.1, 0.2, 0.1] } : undefined}
+            transition={shouldAnimate ? { duration: 3.4, repeat: Infinity, ease: 'easeInOut' } : undefined}
+            style={{ transformBox: 'view-box', transformOrigin: '50% 36%' }}
+          />
         )}
 
         {/* HERO CHARACTER GROUP (Shifted left during transit, lowered onto ledge when sitting) */}
@@ -928,8 +988,8 @@ export default function PapoHeroMascot({
           <rect x="55" y="99.5" width="10" height="7.5" rx="2.5" fill="#151B30" stroke={palette.glow} strokeWidth="1.3" />
           <circle cx="60" cy="103.2" r="1.8" fill="#FFD60A" />
 
-          {/* CUTE STAR ANTENNA ON TOP (Replaced cleanly by Service Hats when worn) */}
-          {!hasCustomHat && (
+          {/* CUTE STAR ANTENNA ON TOP (Replaced cleanly by Service Hats or Nightcap when worn) */}
+          {!hasCustomHat && !showNightCap && (
             <>
               <path d="M60 28 C62 20, 61 15, 60 12" stroke="#151B30" strokeWidth="4.2" strokeLinecap="round" />
               <path d="M60 28 C62 20, 61 15, 60 12" stroke={palette.glow} strokeWidth="1.8" strokeLinecap="round" />
@@ -1020,6 +1080,22 @@ export default function PapoHeroMascot({
             </g>
           )}
 
+          {/* Cozy Star-Trimmed Nightcap (Nighttime Sleeping Mode) */}
+          {showNightCap && (
+            <g transform="translate(0, -2)">
+              <path
+                d="M34 33 C40 12, 62 4, 82 14 C92 19, 95 27, 94 31 C86 24, 78 26, 70 29 C58 26, 46 27, 34 33 Z"
+                fill="#312E81"
+                stroke="#151B30"
+                strokeWidth="2.5"
+                strokeLinejoin="round"
+              />
+              <rect x="33" y="27" width="49" height="7" rx="3.5" fill="#F8FAFC" stroke="#151B30" strokeWidth="2.1" />
+              <path d="M56 17 L57.2 19.6 L60 19.9 L57.9 21.8 L58.5 24.5 L56 23.1 L53.5 24.5 L54.1 21.8 L52 19.9 L54.8 19.6 Z" fill="#FFD60A" />
+              <circle cx="95" cy="31" r="4.5" fill="#FDE68A" stroke="#151B30" strokeWidth="1.8" />
+            </g>
+          )}
+
           {/* BRIGHT FRIENDLY FACE */}
           <path
             d="M34 52 C34 38, 46 33, 60 33 C74 33, 86 38, 86 52 C86 66, 75 73, 60 73 C45 73, 34 66, 34 52 Z"
@@ -1086,15 +1162,25 @@ export default function PapoHeroMascot({
             >
               <circle cx="48.5" cy="52" r="7.2" fill="#151B30" />
               <circle cx="48.5" cy="52" r="5.5" fill="#0284C7" />
-              <circle cx={activeMood === 'thinking' ? 50 : 48.5} cy={activeMood === 'thinking' ? 50.5 : 52} r="3.6" fill="#0F172A" />
-              <circle cx="46.6" cy="49.7" r="1.9" fill="#FFFFFF" />
-              <circle cx="50.8" cy="54.2" r="0.95" fill="#FFFFFF" />
+              <circle
+                cx={(activeMood === 'thinking' ? 50 : 48.5) + clampedEyeX}
+                cy={(activeMood === 'thinking' ? 50.5 : 52) + clampedEyeY}
+                r="3.6"
+                fill="#0F172A"
+              />
+              <circle cx={46.6 + clampedEyeX * 0.5} cy={49.7 + clampedEyeY * 0.5} r="1.9" fill="#FFFFFF" />
+              <circle cx={50.8 + clampedEyeX * 0.5} cy={54.2 + clampedEyeY * 0.5} r="0.95" fill="#FFFFFF" />
 
               <circle cx="71.5" cy="52" r="7.2" fill="#151B30" />
               <circle cx="71.5" cy="52" r="5.5" fill="#0284C7" />
-              <circle cx={activeMood === 'thinking' ? 73 : 71.5} cy={activeMood === 'thinking' ? 50.5 : 52} r="3.6" fill="#0F172A" />
-              <circle cx="69.6" cy="49.7" r="1.9" fill="#FFFFFF" />
-              <circle cx="73.8" cy="54.2" r="0.95" fill="#FFFFFF" />
+              <circle
+                cx={(activeMood === 'thinking' ? 73 : 71.5) + clampedEyeX}
+                cy={(activeMood === 'thinking' ? 50.5 : 52) + clampedEyeY}
+                r="3.6"
+                fill="#0F172A"
+              />
+              <circle cx={69.6 + clampedEyeX * 0.5} cy={49.7 + clampedEyeY * 0.5} r="1.9" fill="#FFFFFF" />
+              <circle cx={73.8 + clampedEyeX * 0.5} cy={54.2 + clampedEyeY * 0.5} r="0.95" fill="#FFFFFF" />
             </motion.g>
           )}
 
@@ -1204,18 +1290,48 @@ export default function PapoHeroMascot({
           </motion.g>
         )}
 
-        {/* Celebration Tanzanian Dance Music Notes & Confetti */}
-        {activeMood === 'celebration' && (
-          <motion.g
-            animate={shouldAnimate ? { y: [0, -5, 0], rotate: [-4, 4, -4] } : undefined}
-            transition={shouldAnimate ? { duration: 0.75, repeat: Infinity } : undefined}
-          >
-            <text x="8" y="34" fill="#FFD60A" stroke="#151B30" strokeWidth="0.6" fontSize="14" fontWeight="900">♪</text>
-            <text x="100" y="30" fill="#1EB53A" stroke="#151B30" strokeWidth="0.6" fontSize="15" fontWeight="900">♫</text>
-            <circle cx="22" cy="18" r="2.2" fill="#00D4FF" />
-            <circle cx="96" cy="14" r="2.4" fill="#FF6B00" />
-            <circle cx="110" cy="42" r="2" fill="#FFD60A" />
-          </motion.g>
+        {/* Celebration Tanzanian Dance Music Notes & Live Confetti Burst */}
+        {(activeMood === 'celebration' || activeMood === 'payment_success') && (
+          <g>
+            {activeMood === 'celebration' && (
+              <motion.g
+                animate={shouldAnimate ? { y: [0, -5, 0], rotate: [-4, 4, -4] } : undefined}
+                transition={shouldAnimate ? { duration: 0.75, repeat: Infinity } : undefined}
+              >
+                <text x="8" y="34" fill="#FFD60A" stroke="#151B30" strokeWidth="0.6" fontSize="14" fontWeight="900">♪</text>
+                <text x="100" y="30" fill="#1EB53A" stroke="#151B30" strokeWidth="0.6" fontSize="15" fontWeight="900">♫</text>
+              </motion.g>
+            )}
+            {shouldAnimate &&
+              [
+                { cx: 18, cy: 20, dx: -14, dy: -18, fill: '#00D4FF', r: 2.5, delay: 0 },
+                { cx: 34, cy: 14, dx: -10, dy: -22, fill: '#FFD60A', r: 2.2, delay: 0.1 },
+                { cx: 92, cy: 16, dx: 12, dy: -20, fill: '#FF6B00', r: 2.6, delay: 0.05 },
+                { cx: 106, cy: 36, dx: 14, dy: -14, fill: '#10B981', r: 2.3, delay: 0.18 },
+                { cx: 14, cy: 52, dx: -14, dy: -12, fill: '#FB7185', r: 2.1, delay: 0.24 },
+                { cx: 102, cy: 58, dx: 12, dy: -16, fill: '#FFD60A', r: 2.2, delay: 0.3 },
+              ].map((piece, idx) => (
+                <motion.circle
+                  key={idx}
+                  cx={piece.cx}
+                  cy={piece.cy}
+                  r={piece.r}
+                  fill={piece.fill}
+                  animate={{
+                    x: [0, piece.dx, piece.dx * 1.15],
+                    y: [0, piece.dy, piece.dy + 22],
+                    opacity: [0, 1, 0],
+                    scale: [0.6, 1.15, 0.5],
+                  }}
+                  transition={{
+                    duration: 1.25,
+                    repeat: Infinity,
+                    delay: piece.delay,
+                    ease: 'easeOut',
+                  }}
+                />
+              ))}
+          </g>
         )}
 
         {/* UPGRADED PapoRide: Sleek Taxi Cab ahead of sprinting Hero with Headlight Beam & Spinning Wheels */}

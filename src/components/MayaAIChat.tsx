@@ -7,144 +7,51 @@ import {
   Flame, Ambulance, Wallet, HelpCircle, CornerDownLeft, Volume2, VolumeX, Pause,
   Mic, MicOff, WifiOff, Radio, Trash2, Sun, Moon, RotateCcw,
   EyeOff, Eye, ShoppingBag, Store, TrendingUp, Navigation, BarChart3, Layers,
-  ImagePlus, Home, Briefcase, Armchair, Footprints
+  ImagePlus, Home, Briefcase, Armchair, Footprints, MoonStar, ArrowUp
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { collection, query, where, limit, onSnapshot } from 'firebase/firestore';
 import { toast } from 'sonner';
 import { db } from '../firebase';
 import { useAuth } from '../AuthContext';
+import { useCart } from '../CartContext';
 import { getAuthHeaders } from '../lib/authHeaders';
 import PapoHeroMascot from './PapoHeroMascot';
 import { emitHeroMood, getServiceMoodFromPath, type HeroMood, type HeroMoodEventDetail } from '../lib/heroMascotEvents';
 import { playHeroSound } from '../utils/heroSoundEffects';
+import TypewriterBubbleText from './maya/TypewriterBubbleText';
+import {
+  DOUBLE_TAP_OFFERS,
+  HERO_CALLOUTS,
+  HERO_MOOD_OPTIONS,
+  buildWelcomeMessage,
+  getHistoryStorageKey,
+  getMoodSpeechTextForState,
+  getPlacesStorageKey,
+  getQuickPromptsForContext,
+  getRoleFabStyle as getRoleFabStyleHelper,
+  getRoleSubtitle as getRoleSubtitleHelper,
+  getRoleTitle as getRoleTitleHelper,
+  getTabTipForX as getTabTipForXHelper,
+  isNightTimeNow,
+  loadMessagesFromStorage,
+  loadSavedPlacesFromStorage,
+  parseOfflineVoiceCommandText,
+  resolveAIRole,
+  saveMessagesToStorage,
+  type AIRole,
+  type HeroPosture,
+  type Message,
+  type SavedPlaces,
+} from './maya/mayaHelpers';
 
-export type AIRole = 'mteja' | 'dereva' | 'vendor';
-
-interface SavedPlaces {
-  home?: string;
-  work?: string;
-}
-
-interface Message {
-  id: string;
-  sender: 'user' | 'maya';
-  text: string;
-  timestamp: Date;
-  imagePreview?: string;
-  functionCalls?: Array<{
-    name: string;
-    args: any;
-  }>;
-  pendingConfirmation?: {
-    type: 'payment' | 'booking' | 'food';
-    title: string;
-    details: any;
-  };
-  actionSuccess?: boolean;
-}
-
-const getHistoryStorageKey = (uid?: string) => `papo_hero_chat_history_${uid || 'guest'}`;
-const getPlacesStorageKey = (uid?: string) => `papo_hero_saved_places_${uid || 'guest'}`;
-
-const saveMessagesToStorage = (uid: string | undefined, msgs: Message[]) => {
-  try {
-    const compact = msgs.slice(-35).map((m) => ({
-      id: m.id,
-      sender: m.sender,
-      text: m.text,
-      timestamp: m.timestamp instanceof Date ? m.timestamp.toISOString() : m.timestamp,
-      functionCalls: m.functionCalls,
-      actionSuccess: m.actionSuccess,
-    }));
-    localStorage.setItem(getHistoryStorageKey(uid), JSON.stringify(compact));
-  } catch {}
-};
-
-const loadMessagesFromStorage = (uid: string | undefined): Message[] | null => {
-  try {
-    const raw = localStorage.getItem(getHistoryStorageKey(uid));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    return parsed.map((m: any) => ({
-      id: String(m.id || `msg-${Date.now()}`),
-      sender: m.sender === 'user' ? 'user' : 'maya',
-      text: String(m.text || '')
-        .replace(/\*\*MAYA Mteja AI\*\*/g, '**Papo Hero AI**')
-        .replace(/MAYA Mteja AI/g, 'Papo Hero AI')
-        .replace(/Mimi ni MAYA/g, 'Mimi ni **Papo Hero AI**')
-        .replace(/\*\*SAFARI Dereva AI\*\*/g, '**Papo Hero Dereva AI**')
-        .replace(/SAFARI Dereva AI/g, 'Papo Hero Dereva AI')
-        .replace(/\*\*BIASHARA Vendor AI\*\*/g, '**Papo Hero Vendor AI**')
-        .replace(/BIASHARA Vendor AI/g, 'Papo Hero Vendor AI'),
-      timestamp: m.timestamp ? new Date(m.timestamp) : new Date(),
-      functionCalls: Array.isArray(m.functionCalls) ? m.functionCalls : undefined,
-      actionSuccess: Boolean(m.actionSuccess),
-    }));
-  } catch {
-    return null;
-  }
-};
-
-const loadSavedPlacesFromStorage = (uid: string | undefined): SavedPlaces => {
-  try {
-    const raw = localStorage.getItem(getPlacesStorageKey(uid));
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return {
-      home: typeof parsed?.home === 'string' && parsed.home.trim() ? parsed.home.trim() : undefined,
-      work: typeof parsed?.work === 'string' && parsed.work.trim() ? parsed.work.trim() : undefined,
-    };
-  } catch {
-    return {};
-  }
-};
-
-const resolveAIRole = (pathname: string, currentUser: any, currentProfile: any): AIRole => {
-  // Never expose Vendor or Driver AI to unauthenticated visitors
-  if (!currentUser || !currentProfile) {
-    return 'mteja';
-  }
-
-  const path = pathname.toLowerCase();
-  const isCustomerFacingRoute =
-    path.startsWith('/vendor/') ||
-    path.startsWith('/table/') ||
-    path.startsWith('/product/') ||
-    path.startsWith('/instant-ride/') ||
-    path.startsWith('/ride/qr/') ||
-    path.startsWith('/register/') ||
-    path.startsWith('/events') ||
-    path.startsWith('/mabasi') ||
-    path.startsWith('/hotel') ||
-    path === '/login';
-
-  if (isCustomerFacingRoute) {
-    return 'mteja';
-  }
-
-  if (currentProfile.role === 'rider' || currentProfile.role === 'driver') {
-    return 'dereva';
-  }
-  if (currentProfile.role === 'vendor') {
-    return 'vendor';
-  }
-  return 'mteja';
-};
-
-const buildWelcomeMessage = (role: AIRole, userName: string, currentLoc: string) => {
-  if (role === 'dereva') {
-    return `Habari Dereva ${userName}! 🚖 Mimi ni **Papo Hero Dereva AI**.\n\nUpo eneo la **${currentLoc}**. Msaidizi wako wa safari kutoa maelezo ya maeneo yenye maombi mengi ya usafiri (hotspots), ushauri wa kuokoa mafuta, na mahesabu ya mapato!`;
-  }
-  if (role === 'vendor') {
-    return `Habari Mfanyabiashara ${userName}! 🏪 Mimi ni **Papo Hero Vendor AI**.\n\nUpo tayari kukuza mauzo yako? Ninaweza kukusaidia kuchanganua oda, kuweka ofa za discounts, na kusimamia stoki ya mgahawa/duka lako!`;
-  }
-  return `Habari ${userName}! 👋 Mimi ni **Papo Hero AI** wa Papo Hapo Super App 🇹🇿.\n\nNinaona upo karibu na **${currentLoc}**. Ninaweza kukusaidia kuitisha Usafiri (Boda, Bajaji, Taxi, Ambulansi, Zimamoto), kuagiza Chakula, au kufanya Malipo salama. Nikupe msaada gani leo?`;
-};
+export type { AIRole };
 
 export default function MayaAIChat() {
   const { user, profile } = useAuth();
+  const { cartCount } = useCart();
+  const cartCountRef = useRef(cartCount);
+  cartCountRef.current = cartCount;
   const [isOpen, setIsOpen] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -202,21 +109,6 @@ export default function MayaAIChat() {
   const prevIsOpenRef = useRef(false);
   const prevRouteMoodRef = useRef<HeroMood | null>(null);
 
-  const HERO_CALLOUTS = [
-    'Niulize chochote! ✨',
-    'Boda / Taxi chap 🚖',
-    'Lipa na PapoPay 💳',
-    'Agiza chakula 🍔',
-    'Gusa 2× kwa ofa 🎁',
-  ];
-
-  const DOUBLE_TAP_OFFERS = [
-    'Hongera! Punguzo la 10% PapoFood leo! 🍔✨',
-    'Safari salama na PapoRide kuanzia TSH 1,000! 🚖',
-    'Lipa papo kwa uso ukitumia PapoPay Face ID! 💳',
-    'Agiza vifurushi haraka kupitia PapoSend! 📦',
-  ];
-
   const getClampedFabPos = (x: number, y: number) => {
     if (typeof window === 'undefined') return { x, y };
     const el = fabContainerRef.current;
@@ -270,26 +162,55 @@ export default function MayaAIChat() {
   const [isBottomNavVisible, setIsBottomNavVisible] = useState<boolean>(true);
   const [hasBottomNavEl, setHasBottomNavEl] = useState<boolean>(false);
   const [navBounds, setNavBounds] = useState<{ left: number; right: number; top: number; width: number } | null>(null);
-  const [heroPosture, setHeroPosture] = useState<'walk' | 'sit' | 'stand'>(() => {
+  const [heroPosture, setHeroPosture] = useState<HeroPosture>(() => {
     if (typeof window === 'undefined') return 'walk';
     try {
       const saved = localStorage.getItem('papo_hero_posture');
-      if (saved === 'walk' || saved === 'sit' || saved === 'stand') return saved;
+      if (saved === 'walk' || saved === 'sit' || saved === 'stand' || saved === 'sleep') return saved;
     } catch {}
     return 'walk';
   });
   const [isActivelyWalking, setIsActivelyWalking] = useState<boolean>(false);
   const [walkFacing, setWalkFacing] = useState<'left' | 'right'>('right');
   const [isNearNavSnap, setIsNearNavSnap] = useState<boolean>(false);
+  const [justLanded, setJustLanded] = useState<boolean>(false);
+  const [isJumping, setIsJumping] = useState<boolean>(false);
+  const [activeNavTabTip, setActiveNavTabTip] = useState<string | null>(null);
+  const [eyeOffset, setEyeOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isNightMode, setIsNightMode] = useState<boolean>(isNightTimeNow);
   const dockDirRef = useRef<'left' | 'right'>('right');
+  const landTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefersReducedMotion = useReducedMotion();
+
+  const triggerLandingBounce = () => {
+    if (landTimerRef.current) clearTimeout(landTimerRef.current);
+    setJustLanded(true);
+    landTimerRef.current = setTimeout(() => {
+      setJustLanded(false);
+    }, 430);
+  };
+
+  const triggerHeroJump = () => {
+    if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    setIsJumping(true);
+    jumpTimerRef.current = setTimeout(() => {
+      setIsJumping(false);
+    }, 660);
+  };
+
+  const getTabTipForX = (centerX: number, bounds: { left: number; width: number }) =>
+    getTabTipForXHelper(centerX, bounds, cartCountRef.current);
 
   const isWalkingPaused = heroPosture !== 'walk';
   const isDockedNavActive = isMobileViewport && isDockedOnNav && hasBottomNavEl && navBounds !== null;
-  const isSittingActive = heroPosture === 'sit' && !isFabDragging && !isFabHeld && !isActivelyWalking;
+  const isSittingActive = (heroPosture === 'sit' || heroPosture === 'sleep') && !isFabDragging && !isFabHeld && !isActivelyWalking && !isJumping;
 
-  const updateHeroPosture = (next: 'walk' | 'sit' | 'stand', showMood = true) => {
+  const updateHeroPosture = (next: HeroPosture, showMood = true) => {
     setHeroPosture(next);
+    if (next !== 'sleep') {
+      setIsAsleep(false);
+    }
     try {
       localStorage.setItem('papo_hero_posture', next);
     } catch {}
@@ -301,10 +222,18 @@ export default function MayaAIChat() {
     }
     if (showMood) {
       if (next === 'sit') {
+        setActiveNavTabTip(null);
+        triggerLandingBounce();
         triggerHeroMood('idle', 'Nimekaa hapa! 😊', 2600);
+      } else if (next === 'sleep') {
+        setActiveNavTabTip(null);
+        setOverrideMood(null);
+        setIsAsleep(true);
+        setShowFloatingCallout(true);
       } else if (next === 'walk') {
-        triggerHeroMood('celebration', 'Natembea! 🚶', 2400);
+        triggerHeroMood('celebration', 'Natembea! 🚶', 2200);
       } else {
+        setActiveNavTabTip(null);
         triggerHeroMood('idle', 'Nimesimama hapa!', 2200);
       }
     }
@@ -335,14 +264,94 @@ export default function MayaAIChat() {
   useEffect(() => {
     const onNavVis = (e: Event) => {
       const detail = (e as CustomEvent<{ visible?: boolean }>).detail;
-      setIsBottomNavVisible(detail?.visible !== false);
-      if (detail?.visible !== false) {
+      const visible = detail?.visible !== false;
+      setIsBottomNavVisible((prev) => {
+        if (!prev && visible) {
+          triggerLandingBounce();
+        }
+        return visible;
+      });
+      if (visible) {
         requestAnimationFrame(() => measureBottomNav());
       }
     };
     window.addEventListener('papo-bottom-nav-visibility', onNavVis);
     return () => window.removeEventListener('papo-bottom-nav-visibility', onNavVis);
   }, []);
+
+  // Day/Night clock check (refreshed every 5 min) + cleanup timers
+  useEffect(() => {
+    const refreshNight = () => {
+      const h = new Date().getHours();
+      setIsNightMode(h >= 19 || h < 6);
+    };
+    refreshNight();
+    const interval = setInterval(refreshNight, 5 * 60 * 1000);
+    return () => {
+      clearInterval(interval);
+      if (landTimerRef.current) clearTimeout(landTimerRef.current);
+      if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    };
+  }, []);
+
+  // Live happy hop when customer adds an item to cart
+  useEffect(() => {
+    const onCartAdded = (e: Event) => {
+      const detail = (e as CustomEvent<{ name?: string }>).detail;
+      triggerHeroJump();
+      triggerHeroMood(
+        'celebration',
+        detail?.name ? `Imeongezwa: ${String(detail.name).slice(0, 18)} 🛒` : 'Imeongezwa kikapuni! 🛒',
+        3400
+      );
+    };
+    window.addEventListener('cart-item-added', onCartAdded);
+    return () => window.removeEventListener('cart-item-added', onCartAdded);
+  }, []);
+
+  // Smooth Eye Tracking following mouse or finger near Papo Hero
+  useEffect(() => {
+    if (prefersReducedMotion || isOpen || isFabHidden || isFabDragging || isAsleep || heroPosture === 'sleep') {
+      setEyeOffset({ x: 0, y: 0 });
+      return;
+    }
+    let rafId = 0;
+    let lastX = 0;
+    let lastY = 0;
+
+    const handleMove = (e: PointerEvent) => {
+      if (rafId) return;
+      const px = e.clientX;
+      const py = e.clientY;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const headX = fabPosRef.current.x + (isDockedNavActive ? 26 : 36);
+        const headY = fabPosRef.current.y + (isDockedNavActive ? 24 : 30);
+        const dx = px - headX;
+        const dy = py - headY;
+        const dist = Math.hypot(dx, dy) || 1;
+        const nx = Math.max(-2.1, Math.min(2.1, (dx / Math.max(dist, 48)) * 2.1));
+        const ny = Math.max(-1.5, Math.min(1.5, (dy / Math.max(dist, 48)) * 1.5));
+        if (Math.abs(nx - lastX) > 0.14 || Math.abs(ny - lastY) > 0.14) {
+          lastX = nx;
+          lastY = ny;
+          setEyeOffset({ x: nx, y: ny });
+        }
+      });
+    };
+
+    const handleLeave = () => {
+      setEyeOffset({ x: 0, y: 0 });
+    };
+
+    window.addEventListener('pointermove', handleMove, { passive: true });
+    document.addEventListener('mouseleave', handleLeave);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('pointermove', handleMove);
+      document.removeEventListener('mouseleave', handleLeave);
+    };
+  }, [prefersReducedMotion, isOpen, isFabHidden, isFabDragging, isAsleep, heroPosture, isDockedNavActive]);
 
   const computePlacement = (x: number, y: number, w = 74) => {
     if (typeof window === 'undefined') {
@@ -411,9 +420,9 @@ export default function MayaAIChat() {
     const mascotH = 74;
     const minX = Math.round(navBounds.left + 4);
     const maxX = Math.round(Math.max(minX, navBounds.right - mascotW - 4));
-    const ledgeY = Math.round(navBounds.top - mascotH + (heroPosture === 'sit' ? 19 : 14));
+    const ledgeY = Math.round(navBounds.top - mascotH + (heroPosture === 'sit' || heroPosture === 'sleep' ? 19 : 14));
 
-    // Ensure mascot stands or sits cleanly on the nav bar ledge immediately
+    // Ensure mascot stands, sits, or sleeps cleanly on the nav bar ledge immediately
     setFabPos((prev) => {
       const nextX = Math.min(Math.max(minX, prev.x), maxX);
       if (Math.abs(prev.y - ledgeY) <= 1 && Math.abs(prev.x - nextX) <= 1) return prev;
@@ -427,6 +436,7 @@ export default function MayaAIChat() {
     }
 
     let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+    let tabTipTimer: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
 
     const scheduleStep = () => {
@@ -438,15 +448,24 @@ export default function MayaAIChat() {
       setFabPos({ x: targetX, y: ledgeY });
       updateFabPlacementAt(targetX, ledgeY);
 
-      // Pause briefly at the end of the bar to wave/look around
+      // Brief midpoint cart/orders tab reaction as Papo Hero crosses the middle of the bar
+      tabTipTimer = setTimeout(() => {
+        if (cancelled) return;
+        const midTip = getTabTipForX(navBounds.left + navBounds.width / 2, navBounds);
+        if (midTip) setActiveNavTabTip(midTip);
+      }, 1500);
+
+      // Pause briefly at the end of the bar to look at that tab icon
       pauseTimer = setTimeout(() => {
         if (cancelled) return;
         setIsActivelyWalking(false);
+        const endTip = getTabTipForX(targetX + 26, navBounds);
+        if (endTip) setActiveNavTabTip(endTip);
         pauseTimer = setTimeout(() => {
           if (cancelled) return;
           dockDirRef.current = goingRight ? 'left' : 'right';
           scheduleStep();
-        }, 1500);
+        }, 1700);
       }, 3100);
     };
 
@@ -458,6 +477,7 @@ export default function MayaAIChat() {
       cancelled = true;
       clearTimeout(startTimer);
       if (pauseTimer) clearTimeout(pauseTimer);
+      if (tabTipTimer) clearTimeout(tabTipTimer);
       setIsActivelyWalking(false);
     };
   }, [
@@ -722,6 +742,7 @@ export default function MayaAIChat() {
       emitHeroMood('goodbye', 'Tutaonana tena! 👋', 2400);
     } else {
       emitHeroMood('welcome', 'Karibu Papo Hapo! 👋', 3600);
+      setTimeout(() => triggerLandingBounce(), 140);
     }
     setIsFabHidden(hidden);
     localStorage.setItem('papo_hero_mascot_hidden', hidden ? 'true' : 'false');
@@ -1075,83 +1096,8 @@ export default function MayaAIChat() {
   };
 
   // Offline Intelligence Engine based on Role
-  const parseOfflineVoiceCommand = (text: string) => {
-    const lower = text.toLowerCase();
-    const userName = getUserFirstName();
-
-    // DEREVA (DRIVER) SPECIFIC OFFLINE ANSWERS
-    if (activeRole === 'dereva') {
-      if (lower.includes('maombi') || lower.includes('wapi') || lower.includes('abiria') || lower.includes('hotspot')) {
-        return {
-          reply: `Habari Dereva ${userName}! Kulingana na eneo lako la **${userLocation}**, maeneo yenye maombi mengi ya usafiri hivi sasa ni:\n1. 📍 **Kariakoo Sokoni** (Maombi mengi ya Boda & Bajaji)\n2. ✈️ **Uwanja wa Ndege (JNIA)** (Maombi ya Taxi/Gari)\n3. 🚌 **Stendi Kuu ya Mbezi Magufuli**\n4. 🏢 **Posta Mpya & Mlimani City**`,
-          functionCalls: []
-        };
-      }
-      if (lower.includes('mapato') || lower.includes('faida') || lower.includes('pesa') || lower.includes('hesabu')) {
-        return {
-          reply: `Ili kuongeza mapato ya leo, Dereva ${userName}:\n- Fanya kazi nyakati za Asubuhi (SAA 12:00 - 3:00) na Jioni (SAA 10:00 - 2:00 Usiku).\n- Kaa karibu na vituo vya usafiri au migahawa yenye maagizo ya chakula.\n- Hakikisha unampa mteja tabasamu na usafi kupata nyota 5 na tip!`,
-          functionCalls: []
-        };
-      }
-      if (lower.includes('mafuta') || lower.includes('fuel')) {
-        return {
-          reply: `Mbinu za kuokoa mafuta kulingana na muongozo wa Papo Ride:\n1. Usiache engine inaguruma ovyo (idling) ukiwa unawasiliana na mteja.\n2. Angalia upepo wa tairi kila asubuhi.\n3. Endesha kwa mwendo wa wastani usiovunjika vunjika.`,
-          functionCalls: []
-        };
-      }
-    }
-
-    // VENDOR SPECIFIC OFFLINE ANSWERS
-    if (activeRole === 'vendor') {
-      if (lower.includes('mauzo') || lower.includes('oda') || lower.includes('sales')) {
-        return {
-          reply: `Habari Mfanyabiashara ${userName}! Kuchanganua mauzo yako ya leo:\n- Saa za mchana (SAA 6:00 - 8:00) na jioni ndizo zenye maagizo mengi zaidi.\n- Weka 'Papo Discount 10%' kwenye vyakula vya mchana ili kuleta wateja wapya kwenye duka lako!`,
-          functionCalls: []
-        };
-      }
-      if (lower.includes('stoki') || lower.includes('inventory') || lower.includes('bidhaa')) {
-        return {
-          reply: `Kusimamia stoki ya duka/mgahawa:\n- Sasisha 'Restaurant Inventory' kwenye Vendor Dashboard yako ili kuzuia wateja kuagiza vitu vilivyotoka (out of stock).\n- Weka tahadhari wakati bidhaa inapobaki chini ya vitengo 5.`,
-          functionCalls: []
-        };
-      }
-    }
-
-    // GENERAL / CUSTOMER MTEJA COMMANDS
-    if (lower.includes('niko wapi') || lower.includes('location') || lower.includes('nilipo')) {
-      return {
-        reply: `Habari ${userName}! Kwa mujibu wa GPS yako, hivi sasa upo eneo la **${userLocation}**.`,
-        functionCalls: []
-      };
-    }
-
-    if (lower.includes('salio') || lower.includes('balance') || lower.includes('papo wallet')) {
-      return {
-        reply: `Nimekagua salio lako la Papo Wallet, ${userName}: Una TSH 45,500 na pointi 280.`,
-        functionCalls: [{ name: 'checkBalance', args: { account_type: 'papo_wallet' } }]
-      };
-    }
-
-    if (lower.includes('boda') || lower.includes('pikipiki') || lower.includes('gari') || lower.includes('bajaji')) {
-      const vType = lower.includes('boda') ? 'boda' : lower.includes('bajaji') ? 'bajaji' : 'car';
-      return {
-        reply: `Nimeandaa usafiri wa ${vType.toUpperCase()} kuanzia **${userLocation}**. Nitakuelekeza kwenye ukurasa wa usafiri ili kukamilisha.`,
-        functionCalls: [{ name: 'bookTaxi', args: { vehicle_type: vType, pickup_location: userLocation, destination: 'Kariakoo' } }]
-      };
-    }
-
-    if (lower.includes('ambulansi') || lower.includes('ambulance')) {
-      return {
-        reply: `⚠️ *Wito wa Dharura wa Ambulansi*:\nNimeandaa wito wa Ambulansi kuja eneo la **${userLocation}**. Thibitisha hapa chini ili gari na madaktari vianze safari.`,
-        functionCalls: [{ name: 'bookTaxi', args: { vehicle_type: 'ambulance', pickup_location: userLocation, destination: 'Hospitali ya Rufaa' } }]
-      };
-    }
-
-    return {
-      reply: `Habari ${userName}! Nimepata sauti yako: "${text}". Mimi ni AI ya Papo Hapo (${activeRole.toUpperCase()}). Ninawezaje kukusaidia zaidi hapa **${userLocation}**?`,
-      functionCalls: []
-    };
-  };
+  const parseOfflineVoiceCommand = (text: string) =>
+    parseOfflineVoiceCommandText(text, activeRole, getUserFirstName(), userLocation);
 
   // Hands-free direct voice/text navigation commands
   const tryExecuteDirectVoiceCommand = (rawText: string): boolean => {
@@ -1532,111 +1478,19 @@ export default function MayaAIChat() {
   };
 
   // CONTEXT-AWARE & ROLE-AWARE QUICK PROMPT CHIPS
-  const getQuickPrompts = () => {
-    if (activeRole === 'dereva') {
-      return [
-        { label: '📍 Maeneo yenye maombi mengi (Hotspots)', prompt: 'Ni maeneo gani sasa hivi yana maombi mengi ya usafiri wa taxi na boda Dar es Salaam?' },
-        { label: '💰 Mbinu za kuongeza mapato ya siku', prompt: 'Nipe mbinu bora za kuongeza mapato na kupata nyota 5 kutoka kwa abiria' },
-        { label: '⛽ Mbinu za kuokoa mafuta', prompt: 'Je, ninawezaje kuokoa mafuta kwenye gari/boda yangu wakati wa kazi?' },
-        { label: '🛠️ Ukaguzi wa Usalama wa Chombo', prompt: 'Nipe muongozo wa ukaguzi wa haraka wa usalama wa gari/boda kabla ya kuanza kazi' },
-        { label: '🚨 Msaada wa Dharura Barabarani', prompt: 'Msaada wa dharura endapo chombo changu kikitatizika barabarani' }
-      ];
-    }
-    if (activeRole === 'vendor') {
-      return [
-        { label: '📊 Changanua mauzo na oda za leo', prompt: 'Nipe ushauri jinsi ya kuchanganua mauzo ya duka/mgahawa wangu na kuongeza oda' },
-        { label: '🍗 Vyakula/Bidhaa zinazouza zaidi', prompt: 'Ni vyakula na vinywaji gani vinavyopendwa na kuagizwa zaidi na wateja?' },
-        { label: '🏷️ Weka Punguzo na Ofa za Masoko', prompt: 'Nipe mbinu za kuweka ofa na promo discounts za kuvutia wateja wapya' },
-        { label: '📦 Usimamizi wa Stoki na Inventory', prompt: 'Jinsi ya kusimamia inventory ya mgahawa/duka langu ili kuzuia kukosa bidhaa' },
-        { label: '⭐ Kuboresha Rating ya Duka', prompt: 'Jinsi ya kupata rating za juu (5 Stars) na maoni mazuri kutoka kwa wateja' }
-      ];
-    }
-
-    const path = location.pathname.toLowerCase();
-    if (path.startsWith('/checkout')) {
-      return [
-        { label: '💳 Msaada wa Kulipa PapoPay', prompt: 'Nielekeze njia salama za kukamilisha malipo yangu hapa Checkout' },
-        { label: '📱 Lipa kwa M-Pesa / Mixx', prompt: 'Ninawezaje kulipa kwa M-Pesa, Mixx by Yas au Airtel Money?' },
-        { label: '🛡️ Usalama wa Malipo', prompt: 'Je, malipo yangu na uso wangu ni salama kwenye PapoPay?' },
-      ];
-    }
-    if (path.startsWith('/my-orders') || path.startsWith('/orders') || path.startsWith('/track')) {
-      return [
-        { label: '🛵 Hali ya Oda Yangu', prompt: 'Nisaidie kufuatilia oda yangu ya mwisho ilipofikia' },
-        { label: '📞 Wasiliana na Mjumbe', prompt: 'Nifanyeje kuwasiliana na dereva au mjumbe wa oda yangu?' },
-        { label: '🧾 Risiti & Malipo', prompt: 'Nawezaje kuona risiti ya oda yangu?' },
-      ];
-    }
-
-    switch (routeMood) {
-      case 'papo_ride':
-      case 'papo_daladala':
-        return [
-          { label: '🏠 Boda kwenda Nyumbani', prompt: `Ita Boda kutoka ${userLocation} kwenda ${savedPlaces.home || 'Nyumbani'}` },
-          { label: '💼 Taxi kwenda Kazini', prompt: `Ita Taxi kutoka ${userLocation} kwenda ${savedPlaces.work || 'Posta'}` },
-          { label: '💸 Makadirio ya Nauli', prompt: `Nauli ya kawaida kutoka ${userLocation} kwenda Kariakoo ni kiasi gani?` },
-          { label: '🚑 Ambulansi ya Dharura', prompt: `Nahitaji Ambulansi ya dharura haraka ${userLocation}` },
-        ];
-      case 'papo_pay':
-        return [
-          { label: '💰 Angalia Salio Langu', prompt: 'Angalia salio langu la Papo Wallet' },
-          { label: '🤳 Jinsi ya Kulipa kwa Uso', prompt: 'Nielekeze jinsi ya kutumia PapoPay Face ID kwa Wakala au dukani' },
-          { label: '💸 Tuma Pesa Salama', prompt: 'Nataka kutuma pesa kupitia PapoPay Wallet' },
-        ];
-      case 'papo_food':
-        return [
-          { label: '🍲 Pendekeza Chakula Kitamu', prompt: `Nipendekezee chakula kizuri cha kuagiza karibu na ${userLocation}` },
-          { label: '🍔 Chips Kuku Chapchap', prompt: `Nahitaji Chips Kuku niletee ${savedPlaces.home || userLocation}` },
-          { label: '🍹 Vinywaji Baridi', prompt: 'Nipendekezee juisi au vinywaji baridi vya kuongeza kwenye oda' },
-        ];
-      case 'papo_mart':
-      case 'papo_mall':
-      case 'papo_med':
-        return [
-          { label: '🛒 Bidhaa Muhimu za Leo', prompt: 'Niorodheshee mahitaji muhimu ya haraka ninayoweza kuagiza sasa' },
-          { label: '💊 Ushauri wa Dawa & Afya', prompt: 'Nipendekezee huduma ya dawa na vitamini kutoka PapoMed' },
-          { label: '🚚 Muda wa Kufika', prompt: 'Bidhaa zikiamriwa hapa huchukua muda gani kufika?' },
-        ];
-      case 'papo_send':
-      case 'papo_stay':
-      case 'papo_fix':
-        return [
-          { label: '📦 Tuma Kifurushi Haraka', prompt: `Nataka kutuma kifurushi kutoka ${userLocation}` },
-          { label: '🏨 Tafuta Hoteli Nzuri', prompt: 'Nipendekezee malazi au hoteli nafuu na bora karibu' },
-          { label: '🔧 Ita Fundi wa Haraka', prompt: `Nahitaji fundi wa umeme au maji eneo la ${userLocation}` },
-        ];
-      default:
-        return [
-          { label: '🚖 Boda / Taxi kwenda Kariakoo', prompt: `Nahitaji usafiri wa Boda kutoka ${userLocation} kwenda Kariakoo Dar es Salaam` },
-          { label: '🍔 Chips Kuku (PapoFood)', prompt: `Nahitaji Chips Kuku kutoka Mgahawa wa Papo Fast Food niletee ${savedPlaces.home || userLocation}` },
-          { label: '💰 Angalia Salio la Papo Wallet', prompt: 'Angalia salio langu la Papo Wallet' },
-          { label: '🚑 Ambulansi ya Dharura', prompt: `Nahitaji Ambulansi ya dharura haraka sana ${userLocation}` },
-        ];
-    }
-  };
+  const getQuickPrompts = () =>
+    getQuickPromptsForContext({
+      activeRole,
+      pathname: location.pathname,
+      routeMood,
+      userLocation,
+      savedPlaces,
+    });
 
   // ROLE VISUAL STYLES
-  const getRoleFabStyle = () => {
-    if (activeRole === 'dereva') {
-      return 'bg-gradient-to-r from-emerald-600 via-teal-500 to-emerald-500 border-emerald-400/40 text-white shadow-[0_10px_25px_rgba(16,185,129,0.4)]';
-    }
-    if (activeRole === 'vendor') {
-      return 'bg-gradient-to-r from-purple-600 via-indigo-500 to-fuchsia-500 border-purple-400/40 text-white shadow-[0_10px_25px_rgba(147,51,234,0.4)]';
-    }
-    return 'bg-gradient-to-r from-orange-600 via-amber-500 to-orange-500 border-amber-400/40 text-white shadow-[0_10px_25px_rgba(234,88,12,0.4)]';
-  };
-
-  const getRoleTitle = () => {
-    if (activeRole === 'dereva') return 'PAPO HERO DEREVA AI';
-    if (activeRole === 'vendor') return 'PAPO HERO VENDOR AI';
-    return 'PAPO HERO AI';
-  };
-
-  const getRoleSubtitle = () => {
-    if (activeRole === 'dereva') return 'Dereva Voice 🚖';
-    if (activeRole === 'vendor') return 'Vendor Voice 🏪';
-    return 'Mteja Voice 🛍️';
-  };
+  const getRoleFabStyle = () => getRoleFabStyleHelper(activeRole);
+  const getRoleTitle = () => getRoleTitleHelper(activeRole);
+  const getRoleSubtitle = () => getRoleSubtitleHelper(activeRole);
 
   // Check if body class or modal block event is active
   const isBodyBlocked = typeof document !== 'undefined' && document.body.classList.contains('whatsapp-ai-modal-open');
@@ -1657,102 +1511,27 @@ export default function MayaAIChat() {
     ? 'thinking'
     : overrideMood?.mood
     ? overrideMood.mood
-    : isAsleep
+    : heroPosture === 'sleep' || isAsleep
     ? 'sleeping'
     : routeMood || 'idle';
 
-  const getMoodSpeechText = (): string => {
-    if (isFabDragging) return 'Tunapaa! 🚀';
-    if (isFabHeld) return 'Nipo tayari! ⚡';
-    if (currentlySpeakingId) {
-      const spoken = (messages.find((m) => m.id === currentlySpeakingId)?.text || 'Naongea nawe...').replace(/[*#`_]/g, '');
-      return `🗣️ ${spoken.slice(0, 34)}${spoken.length > 34 ? '...' : ''}`;
-    }
-    if (isLoading) return 'Nafikiria wazo bora... 💡';
-    if (overrideMood?.message) return overrideMood.message;
-    switch (effectiveMood) {
-      case 'welcome':
-        return 'Karibu Papo Hapo! 👋';
-      case 'payment_success':
-        return 'Malipo yamekamilika! Hongera ✅';
-      case 'payment_failed':
-        return 'Malipo hayakukamilika — hakiki salio/namba ujaribu tena 💡';
-      case 'papo_ride':
-        return 'Twende safari na PapoRide! 🚖';
-      case 'papo_daladala':
-        return 'Live GPS na nauli za Daladala! 🚌';
-      case 'papo_pay':
-        return 'Lipa haraka kwa PapoPay! 💳';
-      case 'papo_food':
-        return 'Mpishi wa PapoFood yuko tayari! 🍲';
-      case 'papo_mart':
-        return 'Karibu PapoMart! Bidhaa fresh za sokoni 🛒';
-      case 'papo_send':
-        return 'Tuma vifurushi chapchap na PapoSend! 📦';
-      case 'papo_med':
-        return 'PapoMed: Dawa & huduma za afya 💊';
-      case 'papo_style':
-        return 'Karibu PapoStyle! Pendeza leo ✂️✨';
-      case 'papo_fix':
-        return 'Mafundi hodari wa PapoFix wapo tayari! 🔧';
-      case 'papo_stay':
-        return 'Karibu PapoStay! Chagua malazi bora 🏨';
-      case 'papo_print':
-        return 'Chapa nyaraka zako haraka na PapoPrint! 🖨️';
-      case 'papo_ticket':
-        return 'Pata tiketi za matukio na PapoTicket! 🎟️';
-      case 'papo_bus':
-        return 'Safari njema na PapoBus! Kata tiketi 🚌';
-      case 'papo_rent':
-        return 'Chagua gari la kukodi kwenye PapoRent! 🚘';
-      case 'papo_mall':
-        return 'Karibu PapoMall! Furahia ununuzi 🛍️';
-      case 'papo_3d':
-        return 'Mandhari halisi ya 3D na Papo3D! 🌐';
-      case 'papo_map':
-        return 'Tafuta maeneo karibu kwenye PapoMap! 📍';
-      case 'celebration':
-        return 'Hongera! Tumefanikiwa! 💃🇹🇿';
-      case 'sleeping':
-        return 'Zzz... Gusa niamke 😴';
-      case 'thinking':
-        return 'Nafikiria kidogo... 💡';
-      case 'goodbye':
-        return 'Tutaonana tena! 👋';
-      case 'idle':
-      default:
-        return HERO_CALLOUTS[calloutIndex];
-    }
-  };
-
-  const HERO_MOOD_OPTIONS: Array<{ mood: HeroMood; label: string; msg?: string }> = [
-    { mood: 'welcome', label: 'Karibu 👋', msg: 'Karibu Papo Hapo! 👋' },
-    { mood: 'idle', label: 'Idle 😊' },
-    { mood: 'payment_success', label: 'Malipo Safi ✅', msg: 'Malipo yamekamilika! Hongera ✅' },
-    { mood: 'payment_failed', label: 'Malipo Shida ⚠️', msg: 'Malipo yameshindwa — hakiki salio au namba ujaribu tena 💡' },
-    { mood: 'papo_ride', label: 'PapoRide 🚖', msg: 'Twende safari na PapoRide! 🚖' },
-    { mood: 'papo_daladala', label: 'Daladala 🚌', msg: 'Live GPS na nauli za Daladala! 🚌' },
-    { mood: 'papo_pay', label: 'PapoPay 💳', msg: 'Lipa haraka kwa PapoPay! 💳' },
-    { mood: 'papo_food', label: 'PapoFood 👨‍🍳', msg: 'Mpishi wa PapoFood yuko tayari! 🍲' },
-    { mood: 'papo_mart', label: 'PapoMart 🛒', msg: 'Bidhaa fresh za sokoni! 🛒' },
-    { mood: 'papo_send', label: 'PapoSend 📦', msg: 'Vifurushi chapchap! 📦' },
-    { mood: 'papo_med', label: 'PapoMed 💊', msg: 'Dawa na huduma za afya! 💊' },
-    { mood: 'papo_style', label: 'PapoStyle ✂️', msg: 'Saluni na urembo! ✂️' },
-    { mood: 'papo_fix', label: 'PapoFix 🔧', msg: 'Mafundi hodari tayari! 🔧' },
-    { mood: 'papo_stay', label: 'PapoStay 🏨', msg: 'Hoteli na malazi bora! 🏨' },
-    { mood: 'papo_print', label: 'PapoPrint 🖨️', msg: 'Chapa nyaraka haraka! 🖨️' },
-    { mood: 'papo_ticket', label: 'PapoTicket 🎟️', msg: 'Tiketi za matamasha! 🎟️' },
-    { mood: 'papo_bus', label: 'PapoBus 🚌', msg: 'Tiketi za mabasi mikoani! 🚌' },
-    { mood: 'papo_rent', label: 'PapoRent 🚘', msg: 'Kodi gari kwa urahisi! 🚘' },
-    { mood: 'papo_mall', label: 'PapoMall 🛍️', msg: 'Soko la mtandaoni! 🛍️' },
-    { mood: 'papo_3d', label: 'Papo3D 🌐', msg: 'Mandhari ya 3D! 🌐' },
-    { mood: 'papo_map', label: 'PapoMap 📍', msg: 'Ramani ya karibu! 📍' },
-    { mood: 'celebration', label: 'Dansi TZ 💃', msg: 'Hongera! Dansi ya ushindi! 💃🇹🇿' },
-    { mood: 'sleeping', label: 'Usingizi 😴', msg: 'Zzz... Gusa niamke 😴' },
-    { mood: 'thinking', label: 'Kufikiri 💡', msg: 'Nafikiria wazo bora... 💡' },
-    { mood: 'talking', label: 'Kuongea 🗣️', msg: 'Habari! Naongea kwa Kiswahili 🗣️' },
-    { mood: 'goodbye', label: 'Kwaheri 👋', msg: 'Tutaonana tena! 👋' },
-  ];
+  const getMoodSpeechText = (): string =>
+    getMoodSpeechTextForState({
+      isFabDragging,
+      isFabHeld,
+      currentlySpeakingId,
+      spokenMessageText: currentlySpeakingId
+        ? messages.find((m) => m.id === currentlySpeakingId)?.text
+        : undefined,
+      isLoading,
+      overrideMessage: overrideMood?.message,
+      isDockedNavActive,
+      heroPosture,
+      activeNavTabTip,
+      effectiveMood,
+      isNightMode,
+      calloutIndex,
+    });
 
   const fabZClass =
     effectiveMood === 'papo_3d' || effectiveMood === 'papo_map'
@@ -1917,9 +1696,10 @@ export default function MayaAIChat() {
                               ))}
                             </span>
                           )}
-                          <span className="text-[10px] leading-[1.2] font-bold tracking-[0.01em] text-white group-hover/bubble:text-amber-300 transition-colors line-clamp-2">
-                            {getMoodSpeechText()}
-                          </span>
+                          <TypewriterBubbleText
+                            text={getMoodSpeechText()}
+                            instant={Boolean(prefersReducedMotion || isFabDragging || isFabHeld || currentlySpeakingId)}
+                          />
                         </button>
                       </div>
 
@@ -2057,10 +1837,25 @@ export default function MayaAIChat() {
                         <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                         <span>Miondoko ya Hero</span>
                       </button>
-                      {/* Posture Controls: Tembea / Kaa / Simama */}
+                      {/* Posture Controls: Tembea / Kaa / Simama / Lala + Ruka! */}
                       <div className="px-1.5 pt-1 pb-0.5 space-y-1 border-t border-white/10">
-                        <div className="text-[10px] font-semibold text-white/60 px-0.5">Mkao wa Hero</div>
-                        <div className={`grid gap-1 ${isMobileViewport && hasBottomNavEl ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                        <div className="flex items-center justify-between px-0.5">
+                          <span className="text-[10px] font-semibold text-white/60">Mkao wa Hero</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsHeroQuickMenuOpen(false);
+                              triggerHeroJump();
+                              triggerHeroMood('celebration', 'Wohoo! 🤸✨', 2000);
+                              playHeroSound('celebrate', !autoVoiceEnabledRef.current);
+                            }}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-orange-500/20 hover:bg-orange-500/35 text-amber-300 text-[10px] font-bold cursor-pointer transition-colors"
+                          >
+                            <ArrowUp className="w-2.5 h-2.5" />
+                            <span>Ruka</span>
+                          </button>
+                        </div>
+                        <div className={`grid gap-1 ${isMobileViewport && hasBottomNavEl ? 'grid-cols-4' : 'grid-cols-3'}`}>
                           {isMobileViewport && hasBottomNavEl && (
                             <button
                               type="button"
@@ -2068,7 +1863,7 @@ export default function MayaAIChat() {
                                 setIsHeroQuickMenuOpen(false);
                                 updateHeroPosture('walk');
                               }}
-                              className={`min-h-[34px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                              className={`min-h-[34px] px-1 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-bold cursor-pointer transition-colors ${
                                 heroPosture === 'walk' && isDockedOnNav
                                   ? 'bg-orange-500 text-white'
                                   : 'bg-white/5 hover:bg-white/15 text-white/85'
@@ -2084,7 +1879,7 @@ export default function MayaAIChat() {
                               setIsHeroQuickMenuOpen(false);
                               updateHeroPosture('sit');
                             }}
-                            className={`min-h-[34px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                            className={`min-h-[34px] px-1 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-bold cursor-pointer transition-colors ${
                               heroPosture === 'sit'
                                 ? 'bg-orange-500 text-white'
                                 : 'bg-white/5 hover:bg-white/15 text-white/85'
@@ -2099,7 +1894,7 @@ export default function MayaAIChat() {
                               setIsHeroQuickMenuOpen(false);
                               updateHeroPosture('stand');
                             }}
-                            className={`min-h-[34px] px-1.5 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold cursor-pointer transition-colors ${
+                            className={`min-h-[34px] px-1 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-bold cursor-pointer transition-colors ${
                               heroPosture === 'stand'
                                 ? 'bg-orange-500 text-white'
                                 : 'bg-white/5 hover:bg-white/15 text-white/85'
@@ -2108,6 +1903,21 @@ export default function MayaAIChat() {
                             <UserIcon className="w-3.5 h-3.5" />
                             <span>Simama</span>
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsHeroQuickMenuOpen(false);
+                              updateHeroPosture('sleep');
+                            }}
+                            className={`min-h-[34px] px-1 py-1 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-bold cursor-pointer transition-colors ${
+                              heroPosture === 'sleep'
+                                ? 'bg-indigo-500 text-white'
+                                : 'bg-white/5 hover:bg-white/15 text-white/85'
+                            }`}
+                          >
+                            <MoonStar className="w-3.5 h-3.5" />
+                            <span>Lala</span>
+                          </button>
                         </div>
                         {isMobileViewport && hasBottomNavEl && !isDockedOnNav && (
                           <button
@@ -2115,8 +1925,9 @@ export default function MayaAIChat() {
                             onClick={() => {
                               setIsHeroQuickMenuOpen(false);
                               setIsDockedOnNav(true);
+                              triggerLandingBounce();
                               try { localStorage.setItem('papo_hero_docked_nav', 'true'); } catch {}
-                              triggerHeroMood('welcome', heroPosture === 'sit' ? 'Nimekaa juu ya menyu! 😊' : 'Nimerudi juu ya menyu! 🚶', 2800);
+                              triggerHeroMood('welcome', heroPosture === 'sit' || heroPosture === 'sleep' ? 'Nimekaa juu ya menyu! 😊' : 'Nimerudi juu ya menyu! 🚶', 2800);
                             }}
                             className="w-full min-h-[34px] px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-emerald-300 text-[11px] font-bold cursor-pointer"
                           >
@@ -2252,15 +2063,18 @@ export default function MayaAIChat() {
                       const maxX = Math.round(Math.max(minX, currentNav.right - 62));
                       snappedPos = {
                         x: Math.min(Math.max(minX, latestPos.x), maxX),
-                        y: Math.round(currentNav.top - 74 + (heroPosture === 'sit' ? 19 : 14)),
+                        y: Math.round(currentNav.top - 74 + (heroPosture === 'sit' || heroPosture === 'sleep' ? 19 : 14)),
                       };
                       setIsDockedOnNav(true);
+                      triggerLandingBounce();
+                      const droppedTip = getTabTipForX(snappedPos.x + 26, currentNav);
+                      if (droppedTip) setActiveNavTabTip(droppedTip);
                       try {
                         localStorage.setItem('papo_hero_docked_nav', 'true');
                       } catch {}
                       triggerHeroMood(
                         heroPosture === 'sit' ? 'idle' : 'celebration',
-                        heroPosture === 'sit' ? 'Nimekaa hapa juu ya menyu! 😊' : 'Nimekaa hapa juu ya menyu! 🚶',
+                        heroPosture === 'sit' || heroPosture === 'sleep' ? 'Nimekaa hapa juu ya menyu! 😊' : 'Nimekaa hapa juu ya menyu! 🚶',
                         2800
                       );
                     } else {
@@ -2319,6 +2133,7 @@ export default function MayaAIChat() {
                     singleTapTimerRef.current = null;
                   }
                   lastTapTimeRef.current = 0;
+                  triggerHeroJump();
                   const offerMsg = DOUBLE_TAP_OFFERS[Math.floor(Math.random() * DOUBLE_TAP_OFFERS.length)];
                   triggerHeroMood('celebration', offerMsg, 5500);
                   playHeroSound('celebrate', !autoVoiceEnabledRef.current);
@@ -2328,6 +2143,10 @@ export default function MayaAIChat() {
                 if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
                 singleTapTimerRef.current = setTimeout(() => {
                   singleTapTimerRef.current = null;
+                  if (heroPosture === 'sleep') {
+                    updateHeroPosture('sit', false);
+                  }
+                  triggerHeroJump();
                   setIsHeroQuickMenuOpen(false);
                   setIsOpen((prev) => !prev);
                 }, 220);
@@ -2349,6 +2168,10 @@ export default function MayaAIChat() {
                   isHeld={isFabHeld}
                   isWalking={isDockedNavActive && isActivelyWalking}
                   isSitting={isSittingActive}
+                  isNightMode={isNightMode}
+                  justLanded={justLanded}
+                  isJumping={isJumping}
+                  eyeOffset={eyeOffset}
                   facing={isDockedNavActive ? walkFacing : 'right'}
                 />
               </div>
@@ -2362,6 +2185,10 @@ export default function MayaAIChat() {
                   isDragging={isFabDragging}
                   isHeld={isFabHeld}
                   isSitting={isSittingActive}
+                  isNightMode={isNightMode}
+                  justLanded={justLanded}
+                  isJumping={isJumping}
+                  eyeOffset={eyeOffset}
                 />
               </div>
 
