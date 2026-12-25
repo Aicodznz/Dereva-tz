@@ -53,6 +53,7 @@ import {
 } from '../../lib/biometricPreload';
 import {
   BIOMETRIC_UPDATED_EVENT,
+  getMyBiometricStatus,
   hasProfileFaceEnrolled,
   hasProfilePalmEnrolled,
 } from '../../lib/faceRegistry';
@@ -602,11 +603,30 @@ export default function PapoPayHome() {
     }
   }, [user?.uid, linkedPhone, waToken, syncWalletFromServer]);
 
-  // Initial server wallet sync as soon as Firebase Auth uid is available (even before users/{uid} doc exists)
+  // Initial server wallet & PIN status sync as soon as Firebase Auth uid is available (even before users/{uid} doc exists)
   useEffect(() => {
     if (!user?.uid) return;
     const phoneCandidate = profile?.phoneNumber || profile?.phone || linkedPhone || '';
     syncWalletFromServer(phoneCandidate, user.uid);
+    let cancelled = false;
+    getMyBiometricStatus()
+      .then((bio) => {
+        if (cancelled || !bio?.ok) return;
+        if (bio.hasFaceEnrolled) setIsFaceRegistered(true);
+        if (bio.hasPalmEnrolled) setIsPalmRegistered(true);
+        if (bio.hasPinSet) {
+          serverPinSyncedRef.current = {
+            uid: user.uid,
+            hasPinSet: true,
+            ts: Date.now(),
+          };
+          setHasPinSet(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [user?.uid, profile?.phoneNumber, profile?.phone, linkedPhone, syncWalletFromServer]);
 
   // Live Firestore sync for logged-in user's PapoWallet, reservedBalance, username, PIN & points
@@ -626,8 +646,13 @@ export default function PapoPayHome() {
         if (d.username) {
           setUsernameHandle(`@${String(d.username).replace(/^@+/, '')}`);
         }
-        const docHasPin = Boolean(d.walletPinHash || d.walletPin || d.pin);
+        const docHasPin = Boolean(d.walletPinHash || d.walletPin || d.pin || d.hasPinSet || d.pinUpdatedAt);
         if (docHasPin) {
+          serverPinSyncedRef.current = {
+            uid: user.uid,
+            hasPinSet: true,
+            ts: Date.now(),
+          };
           setHasPinSet(true);
         } else if (
           !serverPinSyncedRef.current ||
@@ -8668,17 +8693,40 @@ export default function PapoPayHome() {
                   </div>
                 )}
 
+                {hasPinSet && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+                    <span>✓ Transaction PIN tayari imewekwa</span>
+                    <span className="text-[10px] uppercase text-emerald-600 dark:text-emerald-400">Active</span>
+                  </div>
+                )}
+
                 <div>
-                  <label className="text-[11px] font-bold uppercase text-neutral-400 block mb-1">
-                    PapoPay @username (mf. amourrashid)
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-bold uppercase text-neutral-400">
+                      PapoPay @username (Hiari — si lazima)
+                    </label>
+                    {(usernameHandle || profile?.displayName || linkedWalletInfo?.displayName) && (
+                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                        {usernameHandle || profile?.displayName || linkedWalletInfo?.displayName}
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="text"
-                    placeholder="amourrashid"
+                    placeholder={
+                      usernameHandle
+                        ? usernameHandle.replace(/^@+/, '')
+                        : String(profile?.displayName || linkedWalletInfo?.displayName || 'amourrashid')
+                            .toLowerCase()
+                            .replace(/[^a-z0-9_]/g, '') || 'amourrashid'
+                    }
                     value={securityUsernameInput}
                     onChange={(e) => setSecurityUsernameInput(e.target.value)}
                     className="w-full bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 px-3.5 py-2.5 rounded-xl text-sm font-mono font-bold"
                   />
+                  <p className="text-[10px] text-neutral-500 mt-1">
+                    Unaweza kuacha wazi kama unataka kuweka au kubadilisha PIN pekee.
+                  </p>
                 </div>
 
                 {hasPinSet && (

@@ -606,11 +606,25 @@ export async function updateWalletSecurityProfile(
     if (!pinFmt.valid) {
       return { ok: false, error: pinFmt.reason };
     }
-    const alreadyHasPin = Boolean(
+    const linkedForPin = await findAllLinkedWalletUsers(dbAdmin, {
+      uid: userRec.uid,
+      phone: safeLookupPhone || userRec.data?.normalizedPhone || userRec.data?.phoneNumber || userRec.data?.phone,
+    }).catch(() => null);
+    let pinHolderData = userRec.data;
+    let alreadyHasPin = Boolean(
       userRec.data?.walletPinHash || userRec.data?.walletPin || userRec.data?.pin
     );
+    if (!alreadyHasPin && linkedForPin) {
+      for (const cand of linkedForPin.candidates.values()) {
+        if (cand?.walletPinHash || cand?.walletPin || cand?.pin) {
+          pinHolderData = cand;
+          alreadyHasPin = true;
+          break;
+        }
+      }
+    }
     if (alreadyHasPin) {
-      const curCheck = verifyTransactionPinRecord(userRec.data, String(params.currentPin || ''));
+      const curCheck = verifyTransactionPinRecord(pinHolderData, String(params.currentPin || ''));
       if (!curCheck.ok) {
         return {
           ok: false,
@@ -2787,6 +2801,26 @@ export async function getUserWalletTransactions(
           .get();
         for (const d of pSnap.docs || []) {
           pushPayDoc(d.id, d.data() || {});
+        }
+      } catch {}
+    }
+
+    const txPhoneDigits = String(linked.discoveredPhone || params.phone || '').replace(/\D/g, '');
+    if (txPhoneDigits.length >= 9) {
+      const last9 = txPhoneDigits.slice(-9);
+      const normVariants = Array.from(new Set([`0${last9}`, `255${last9}`, `+255${last9}`]));
+      try {
+        const pPhoneSnap = await dbAdmin
+          .collection('payments')
+          .where('normalizedPhone', 'in', normVariants)
+          .limit(maxRows)
+          .get();
+        for (const d of pPhoneSnap.docs || []) {
+          const pd = d.data() || {};
+          const stored9 = String(pd.normalizedPhone || pd.customerPhone || '').replace(/\D/g, '').slice(-9);
+          if (stored9 === last9) {
+            pushPayDoc(d.id, pd);
+          }
         }
       } catch {}
     }

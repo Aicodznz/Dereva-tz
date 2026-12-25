@@ -1422,6 +1422,27 @@ export async function getPapoWalletSummaryAndStatement(
     } catch {}
   }
 
+  // Also include Wakala / POS payments matched strictly by customer's normalized phone (last 9 digits)
+  const summaryPhoneDigits = String(linked.discoveredPhone || phone || '').replace(/\D/g, '');
+  if (summaryPhoneDigits.length >= 9) {
+    const last9 = summaryPhoneDigits.slice(-9);
+    const normVariants = Array.from(new Set([`0${last9}`, `255${last9}`, `+255${last9}`]));
+    try {
+      const pPhoneSnap = await dbAdmin
+        .collection('payments')
+        .where('normalizedPhone', 'in', normVariants)
+        .limit(30)
+        .get();
+      for (const d of pPhoneSnap.docs || []) {
+        const pd = d.data() || {};
+        const stored9 = String(pd.normalizedPhone || pd.customerPhone || '').replace(/\D/g, '').slice(-9);
+        if (stored9 === last9) {
+          pushPayDoc(d.id, pd);
+        }
+      }
+    } catch {}
+  }
+
   if (callerIdToken && uid) {
     try {
       const [restWt, restPay] = await Promise.all([

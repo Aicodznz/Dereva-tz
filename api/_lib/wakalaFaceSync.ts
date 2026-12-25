@@ -18,6 +18,7 @@ import {
   verifyAndConsumePinAttempt,
 } from './walletEngine.js';
 import { emitInAppNotification } from './portalFinance.js';
+import { findAllLinkedWalletUsers } from './papoWalletSettlement.js';
 import { getPapoPayTreasurySettings } from './payoutProviders.js';
 import {
   computeWakalaCashInBreakdown,
@@ -893,6 +894,29 @@ export async function getMyBiometricStatus(
   const isDeleted = data.biometricDeleted === true;
   const docNormPhone = normalizeTzPhoneServer(data.normalizedPhone || data.phone || data.phoneNumber || '');
 
+  // Also check phone-linked docs (face_*, meta-whatsapp-*, web-*) so PIN & biometrics are never hidden by split docs
+  let linkedHasPin = false;
+  let linkedHasFace = false;
+  let linkedHasPalm = false;
+  if (dbAdmin) {
+    try {
+      const linked = await findAllLinkedWalletUsers(dbAdmin, {
+        uid,
+        phone: docNormPhone || undefined,
+        callerIdToken,
+      });
+      if (linked) {
+        for (const cand of linked.candidates.values()) {
+          if (cand?.walletPinHash || cand?.walletPin || cand?.pin) linkedHasPin = true;
+          if (!isDeleted && cand?.biometricDeleted !== true) {
+            if (cand?.hasFaceEnrolled || cand?.encryptedFaceBundle || cand?.faceRegisteredAt) linkedHasFace = true;
+            if (cand?.hasPalmEnrolled || cand?.encryptedPalmBundle || cand?.palmRegisteredAt) linkedHasPalm = true;
+          }
+        }
+      }
+    } catch {}
+  }
+
   // Merge with local encrypted server vault if present (match by uid OR normalized phone for Wakala-enrolled users)
   let vaultMatch: InternalBiometricRecord | undefined;
   if (!isDeleted) {
@@ -915,7 +939,8 @@ export async function getMyBiometricStatus(
       sanitizeTemplatesServer(data.faceTemplates) ||
       data.encryptedFaceBundle ||
       data.faceRegisteredAt ||
-      (docFaceEmbId && docFaceEmbId !== 'NOT_ENROLLED')
+      (docFaceEmbId && docFaceEmbId !== 'NOT_ENROLLED') ||
+      linkedHasFace
   );
   const hasPalmFromDoc = !isDeleted && Boolean(
     data.hasPalmEnrolled ||
@@ -923,7 +948,8 @@ export async function getMyBiometricStatus(
       sanitizePalmTemplatesServer(data.palmTemplates) ||
       data.encryptedPalmBundle ||
       data.palmRegisteredAt ||
-      (docPalmEmbId && docPalmEmbId !== 'NOT_ENROLLED')
+      (docPalmEmbId && docPalmEmbId !== 'NOT_ENROLLED') ||
+      linkedHasPalm
   );
   const serverHasFaceVectors = Boolean(
     vaultMatch?.faceDescriptor || (vaultMatch?.faceTemplates && vaultMatch.faceTemplates.length > 0)
@@ -945,7 +971,7 @@ export async function getMyBiometricStatus(
     palmEmbeddingId: data.palmEmbeddingId ? String(data.palmEmbeddingId) : vaultMatch?.dto?.palmEmbeddingId,
     palmHandedness: data.palmHandedness || vaultMatch?.dto?.palmHandedness || undefined,
     dailyLimit: Number(data.faceDailyLimit || vaultMatch?.dailyLimit || 500000),
-    hasPinSet: Boolean(data.walletPinHash || data.walletPin || data.pin || vaultMatch?.dto?.hasPinSet),
+    hasPinSet: Boolean(data.walletPinHash || data.walletPin || data.pin || vaultMatch?.dto?.hasPinSet || linkedHasPin),
     faceRegisteredAt: data.faceRegisteredAt ? String(data.faceRegisteredAt) : vaultMatch?.dto?.enrolledAt,
     palmRegisteredAt: data.palmRegisteredAt ? String(data.palmRegisteredAt) : vaultMatch?.dto?.palmRegisteredAt,
     ...(needsVaultHydration ? { needsVaultHydration: true } : {}),
@@ -2183,32 +2209,48 @@ export async function recordWakalaFaceTxServer(
     }
   }
 
-  // Resolve canonical user doc
+  // Resolve canonical user doc across all phone-linked records so stub face_/meta-whatsapp-/web- docs
+  // NEVER split balance, PIN, displayName, or transaction history away from the customer's main account.
   let resolvedDocId = customerId;
+  let linkedCustomer: Awaited<ReturnType<typeof findAllLinkedWalletUsers>> = null;
   try {
-    const directSnap = await dbAdmin.collection('users').doc(resolvedDocId).get().catch(() => null);
-    if (!directSnap?.exists && cleanNorm) {
-      const qNorm = await dbAdmin
-        .collection('users')
-        .where('normalizedPhone', '==', cleanNorm)
-        .limit(1)
-        .get()
-        .catch(() => null);
-      if (qNorm && !qNorm.empty) {
-        resolvedDocId = qNorm.docs[0].id;
+    linkedCustomer = await findAllLinkedWalletUsers(dbAdmin, {
+      uid: customerId,
+      phone: cleanNorm || customerPhone || undefined,
+    });
+    if (linkedCustomer?.primaryUid) {
+      resolvedDocId = linkedCustomer.primaryUid;
+    } else {
+      const directSnap = await dbAdmin.collection('users').doc(resolvedDocId).get().catch(() => null);
+      if (!directSnap?.exists && cleanNorm) {
+        const qNorm = await dbAdmin
+          .collection('users')
+          .where('normalizedPhone', '==', cleanNorm)
+          .limit(1)
+          .get()
+          .catch(() => null);
+        if (qNorm && !qNorm.empty) {
+          resolvedDocId = qNorm.docs[0].id;
+        }
       }
     }
   } catch {}
 
   // Require either a valid server-issued Biometric Assertion Token, account owner caller, OR privileged Wakala Direct Phone Deposit
-  const isOwnerCaller = Boolean(authenticatedCallerUid && authenticatedCallerUid === resolvedDocId);
+  const isOwnerCaller = Boolean(
+    authenticatedCallerUid &&
+      (authenticatedCallerUid === resolvedDocId ||
+        (linkedCustomer && linkedCustomer.linkedUids.includes(authenticatedCallerUid)))
+  );
   const isDirectPhoneDeposit = Boolean(
     type === 'deposit' && securityMethod === 'Direct Phone Deposit' && isPrivilegedWakalaCaller
   );
   const tokenCheck = verifyBiometricAssertionToken(biometricAssertionToken);
   const tokenMatchesCustomer =
     tokenCheck.valid &&
-    (tokenCheck.customerId === resolvedDocId || tokenCheck.customerId === customerId);
+    (tokenCheck.customerId === resolvedDocId ||
+      tokenCheck.customerId === customerId ||
+      Boolean(linkedCustomer && linkedCustomer.linkedUids.includes(tokenCheck.customerId)));
 
   if (!tokenMatchesCustomer && !isOwnerCaller && !isDirectPhoneDeposit) {
     return {
@@ -2218,11 +2260,16 @@ export async function recordWakalaFaceTxServer(
     };
   }
 
-  // Read user first for PIN & lockout check (updates failed attempt counter atomically)
+  // Read canonical user + any linked docs for biometric block & PIN lookup
   const preUserSnap = await dbAdmin.collection('users').doc(resolvedDocId).get().catch(() => null);
   const preUserData = preUserSnap?.exists ? preUserSnap.data() || {} : {};
   const vaultEntryPre = serverInternalRecords.get(cleanNorm || resolvedDocId) || serverInternalRecords.get(resolvedDocId);
-  if (preUserData.biometricBlocked || vaultEntryPre?.dto?.biometricBlocked) {
+  const anyLinkedBlocked = Boolean(
+    preUserData.biometricBlocked ||
+      vaultEntryPre?.dto?.biometricBlocked ||
+      (linkedCustomer && Array.from(linkedCustomer.candidates.values()).some((c) => Boolean(c?.biometricBlocked)))
+  );
+  if (anyLinkedBlocked) {
     return {
       ok: false,
       statusCode: 403,
@@ -2232,11 +2279,23 @@ export async function recordWakalaFaceTxServer(
         'Matumizi ya FacePay/PalmPay kwa mteja huyu yamezuiwa (Blocked) na Admin.',
     };
   }
-  const customerHasPin = Boolean(preUserData.walletPinHash || preUserData.walletPin || preUserData.pin);
+
+  // Find whichever linked doc actually stores the customer's Transaction PIN
+  let pinHolderUid = resolvedDocId;
+  let customerHasPin = Boolean(preUserData.walletPinHash || preUserData.walletPin || preUserData.pin);
+  if (!customerHasPin && linkedCustomer) {
+    for (const [candUid, candData] of linkedCustomer.candidates.entries()) {
+      if (candData?.walletPinHash || candData?.walletPin || candData?.pin) {
+        pinHolderUid = candUid;
+        customerHasPin = true;
+        break;
+      }
+    }
+  }
 
   // Enforce PIN strictly on ALL debits, and on biometric deposits whenever required or PIN exists/provided
   if (isDebit || Boolean(requirePin) || Boolean(customerPin) || (type === 'deposit' && customerHasPin && !isDirectPhoneDeposit)) {
-    const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, resolvedDocId, String(customerPin || ''));
+    const pinCheck = await verifyAndConsumePinAttempt(dbAdmin, pinHolderUid, String(customerPin || ''));
     if (!pinCheck.ok) {
       if (pinCheck.code === 'PIN_NOT_SET') {
         return {
@@ -2250,6 +2309,24 @@ export async function recordWakalaFaceTxServer(
         statusCode: pinCheck.code === 'LOCKED' ? 429 : 403,
         error: pinCheck.error || 'PIN ya muamala si sahihi. Tafadhali jaribu tena.',
       };
+    }
+    // Self-heal PIN hash onto canonical doc if it was only stored on a linked stub doc
+    if (pinHolderUid !== resolvedDocId) {
+      const pinHolderData = linkedCustomer?.candidates.get(pinHolderUid);
+      if (pinHolderData?.walletPinHash) {
+        await dbAdmin
+          .collection('users')
+          .doc(resolvedDocId)
+          .set(
+            cleanUndefined({
+              walletPinHash: pinHolderData.walletPinHash,
+              walletPinSalt: pinHolderData.walletPinSalt,
+              pinUpdatedAt: pinHolderData.pinUpdatedAt || new Date().toISOString(),
+            }),
+            { merge: true }
+          )
+          .catch(() => {});
+      }
     }
   }
 
@@ -2345,7 +2422,11 @@ export async function recordWakalaFaceTxServer(
         }
       }
 
-      const terminalData = terminalSnap?.exists ? terminalSnap.data() || {} : null;
+      const terminalData = terminalRef
+        ? terminalSnap?.exists
+          ? terminalSnap.data() || {}
+          : {}
+        : null;
       if (terminalData && (terminalData.status === 'blocked' || terminalData.approvalStatus === 'suspended' || terminalData.biometricTerminalBlocked)) {
         return {
           ok: false as const,
@@ -2527,8 +2608,8 @@ export async function recordWakalaFaceTxServer(
         { merge: true }
       );
 
-      // Update Merchant or Wakala server wallet/float/commission
-      if (terminalRef && terminalSnap?.exists && terminalData) {
+      // Update Merchant or Wakala server wallet/float/commission (always persist with merge:true even if doc was freshly created)
+      if (terminalRef && terminalData) {
         if (resolvedScope === 'merchant') {
           const curMerchantWallet = Number(terminalData.walletBalance || 0);
           const curUnsettled = Number(terminalData.merchantUnsettledBalance ?? curMerchantWallet);
@@ -2608,6 +2689,8 @@ export async function recordWakalaFaceTxServer(
         ledgerRef,
         cleanUndefined({
           ownerUid: resolvedDocId,
+          customerPhone: userData.phone || customerPhone || cleanNorm || undefined,
+          normalizedPhone: userData.normalizedPhone || cleanNorm || undefined,
           wakalaUid: resolvedWakalaUid,
           wakalaId,
           wakalaName,

@@ -234,16 +234,22 @@ export default function WakalaDashboard() {
         commissionEarned: nextComm,
       };
     });
-    if (typeof (profile as any)?.wakalaFloatBalance === 'number') {
-      setFloatBalance((profile as any).wakalaFloatBalance);
-    }
-    if (typeof (profile as any)?.commissionEarned === 'number') {
-      setCommissionEarned((profile as any).commissionEarned);
+    if (!serverBalanceLoadedRef.current) {
+      if (typeof (profile as any)?.wakalaFloatBalance === 'number') {
+        setFloatBalance((profile as any).wakalaFloatBalance);
+      }
+      const profComm = (profile as any)?.wakalaCommissionBalance ?? (profile as any)?.commissionEarned;
+      if (typeof profComm === 'number') {
+        setCommissionEarned(profComm);
+      }
     }
   }, [profile, user?.uid]);
 
+  const serverBalanceLoadedRef = useRef<boolean>(false);
   const [floatBalance, setFloatBalance] = useState<number>(Number(wakalaProfile.wakalaFloatBalance || 0));
-  const [commissionEarned, setCommissionEarned] = useState<number>(Number(wakalaProfile.commissionEarned || 0));
+  const [commissionEarned, setCommissionEarned] = useState<number>(
+    Number((wakalaProfile as any).wakalaCommissionBalance ?? wakalaProfile.commissionEarned ?? 0)
+  );
   const [stationCommissionRate, setStationCommissionRate] = useState<number>(1.2);
   const [treasuryFeeConfig, setTreasuryFeeConfig] = useState<PapoPayFeeConfigLike>({
     wakalaDepositFeePercent: 0.5,
@@ -618,8 +624,9 @@ export default function WakalaDashboard() {
       const json = await resp.json().catch(() => null);
       if (resp.ok && json?.profile) {
         const p = json.profile;
-        setFloatBalance(Number(p.floatBalance ?? 0));
-        setCommissionEarned(Number(p.commissionBalance ?? 0));
+        serverBalanceLoadedRef.current = true;
+        setFloatBalance(Number(p.floatBalance ?? p.wakalaFloatBalance ?? 0));
+        setCommissionEarned(Number(p.commissionBalance ?? p.wakalaCommissionBalance ?? p.commissionEarned ?? 0));
         setStationCommissionRate(Number(p.commissionRate ?? 1.2));
         setStationBlocked(Boolean(p.blocked));
         setFloatRequests(Array.isArray(p.floatRequests) ? p.floatRequests : []);
@@ -2037,6 +2044,7 @@ export default function WakalaDashboard() {
         } else {
           setFloatBalance(prev => Math.max(0, prev - cashInCalc.wakalaFloatDebit));
         }
+        void loadWakalaServerProfile();
         setCashInIdentityConfirmed(false);
         setEnteredPin('');
 
@@ -2146,6 +2154,8 @@ export default function WakalaDashboard() {
         playPaymentChime();
         triggerHapticTap();
         setCommissionEarned(prev => prev + commission);
+        setFloatBalance(prev => Math.max(0, prev - amt));
+        void loadWakalaServerProfile();
 
         const newTx = {
           id: newTxId,
@@ -2245,6 +2255,7 @@ export default function WakalaDashboard() {
       } else {
         setFloatBalance(prev => prev + cashOutCalc.wakalaFloatCredit);
       }
+      void loadWakalaServerProfile();
 
       const newTx = {
         id: newTxId,
@@ -2486,6 +2497,7 @@ export default function WakalaDashboard() {
         } else {
           setCommissionEarned(prev => prev + finalComm);
         }
+        void loadWakalaServerProfile();
         setTransactions(prev => [{
           id: txId,
           customer: saved.name,
@@ -2670,6 +2682,7 @@ export default function WakalaDashboard() {
       } else {
         setFloatBalance(prev => Math.max(0, prev - cashInCalc.wakalaFloatDebit));
       }
+      void loadWakalaServerProfile();
 
       const newTx = {
         id: newTxId,
