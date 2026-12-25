@@ -102,6 +102,8 @@ export interface SimulatedCustomer {
   hasPinSet?: boolean;
   nidaNumber?: string;
   dailyLimit?: number;
+  dailySpentToday?: number;
+  remainingDailyLimit?: number;
   enrolledAt?: string;
   biometricBlocked?: boolean;
   biometricBlockedReason?: string;
@@ -1205,6 +1207,8 @@ export default function WakalaDashboard() {
             hasPinSet: matched.hasPinSet,
             nidaNumber: matched.nidaNumber,
             dailyLimit: matched.dailyLimit,
+            dailySpentToday: matched.dailySpentToday,
+            remainingDailyLimit: matched.remainingDailyLimit,
             biometricAssertionToken: palmRes.biometricAssertionToken || matched.biometricAssertionToken,
             matchConfidence: conf,
             source: matched.source
@@ -1355,6 +1359,8 @@ export default function WakalaDashboard() {
           hasPinSet: matched.hasPinSet,
           nidaNumber: matched.nidaNumber,
           dailyLimit: matched.dailyLimit,
+          dailySpentToday: matched.dailySpentToday,
+          remainingDailyLimit: matched.remainingDailyLimit,
           biometricAssertionToken: result.biometricAssertionToken || matched.biometricAssertionToken,
           matchConfidence: conf,
           source: matched.source
@@ -2077,7 +2083,7 @@ export default function WakalaDashboard() {
       }
 
       const embId = `EMB-TZ-${Date.now()}`;
-      const nidaVal = regNida.trim() || `2001${Math.floor(10000000 + Math.random() * 90000000)}-44210-00012-77`;
+      const nidaVal = regNida.trim() || undefined;
 
       const saved = await saveEnrolledFaceCustomer({
         name: regFullName.trim(),
@@ -2102,7 +2108,7 @@ export default function WakalaDashboard() {
           treasuryFeeConfig.wakalaDepositCommissionPercent ?? 0.3
         );
         const comm = cashInCalc.wakalaCommission;
-        const txId = `WAK-DEP-${Math.floor(10000 + Math.random() * 89999)}`;
+        const txId = createUniqueTxId('WAK-DEP');
         const depRes = await recordWakalaFaceTransaction({
           customer: saved,
           txId,
@@ -4154,7 +4160,40 @@ export default function WakalaDashboard() {
                             +TZS {faceCashOutBreakdown.wakalaCommission.toLocaleString()}
                           </span>
                         </div>
+                        {typeof matchedCustomer.remainingDailyLimit === 'number' && (
+                          <div className="flex justify-between text-neutral-400 pt-1">
+                            <span>Kikomo cha Siku Kilichobaki:</span>
+                            <span
+                              className={`font-mono font-bold ${
+                                faceCashOutBreakdown.totalCustomerDebit > matchedCustomer.remainingDailyLimit
+                                  ? 'text-rose-400'
+                                  : 'text-emerald-300'
+                              }`}
+                            >
+                              TZS {matchedCustomer.remainingDailyLimit.toLocaleString()}
+                            </span>
+                          </div>
+                        )}
                       </div>
+
+                      {typeof matchedCustomer.remainingDailyLimit === 'number' &&
+                        faceCashOutBreakdown.totalCustomerDebit > matchedCustomer.remainingDailyLimit && (
+                          <div className="px-3 py-2.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-[11px] text-rose-200 flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                            <span>
+                              Kiasi hiki (pamoja na ada) kinazidi kikomo cha siku kilichobaki (TZS {matchedCustomer.remainingDailyLimit.toLocaleString()}).
+                            </span>
+                          </div>
+                        )}
+
+                      {withdrawAmount >= 100000 && (
+                        <div className="px-3 py-2.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-[11px] text-amber-200 flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                          <span>
+                            Kutoa kiasi kikubwa: Hakikisha jina la mteja na tarakimu za <strong>TZS {withdrawAmount.toLocaleString()}</strong> ziko sahihi kabla ya kukabidhi fedha taslimu.
+                          </span>
+                        </div>
+                      )}
 
                       <button
                         type="button"

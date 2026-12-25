@@ -78,6 +78,9 @@ interface SimulatedCustomer {
   palmHandedness?: 'Left' | 'Right' | 'Any';
   biometricProfile?: BiometricEnrollmentMeta;
   biometricAssertionToken?: string;
+  dailyLimit?: number;
+  dailySpentToday?: number;
+  remainingDailyLimit?: number;
   avatar: string;
   isRegistered: boolean;
   enrolledAt?: string;
@@ -945,6 +948,9 @@ export default function MerchantPOSDashboard() {
           palmHandedness: res.customer.palmHandedness,
           biometricProfile: res.customer.biometricProfile,
           biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
+          dailyLimit: res.customer.dailyLimit,
+          dailySpentToday: res.customer.dailySpentToday,
+          remainingDailyLimit: res.customer.remainingDailyLimit,
           avatar: res.customer.palmPhotoUrl || res.probePhotoUrl || res.customer.photoUrl,
           isRegistered: true,
           matchConfidence: res.match?.confidencePct || 96.5,
@@ -1029,6 +1035,9 @@ export default function MerchantPOSDashboard() {
           hasPalmEnrolled: res.customer.hasPalmEnrolled,
           palmEmbeddingId: res.customer.palmEmbeddingId,
           biometricAssertionToken: res.biometricAssertionToken || res.customer.biometricAssertionToken,
+          dailyLimit: res.customer.dailyLimit,
+          dailySpentToday: res.customer.dailySpentToday,
+          remainingDailyLimit: res.customer.remainingDailyLimit,
           avatar: res.customer.photoUrl,
           isRegistered: true,
           matchConfidence: res.match?.confidencePct || 96.5,
@@ -2880,7 +2889,32 @@ export default function MerchantPOSDashboard() {
                     TZS {activeBillTotal.toLocaleString()}
                   </span>
                 </div>
+                {!pendingNfcCustomer && typeof pendingCheckoutPayer?.remainingDailyLimit === 'number' && (
+                  <div className="pt-1 flex items-center justify-between text-[11px]">
+                    <span className="text-neutral-400">Kikomo cha siku kilichobaki:</span>
+                    <span
+                      className={`font-mono font-bold ${
+                        activeBillTotal > pendingCheckoutPayer.remainingDailyLimit
+                          ? 'text-rose-400'
+                          : 'text-emerald-300'
+                      }`}
+                    >
+                      TZS {pendingCheckoutPayer.remainingDailyLimit.toLocaleString()}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              {!pendingNfcCustomer &&
+                typeof pendingCheckoutPayer?.remainingDailyLimit === 'number' &&
+                activeBillTotal > pendingCheckoutPayer.remainingDailyLimit && (
+                  <div className="px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-400/40 text-[11px] text-rose-200 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                    <span>
+                      Bili hii inazidi kikomo cha siku kilichobaki (TZS {pendingCheckoutPayer.remainingDailyLimit.toLocaleString()}).
+                    </span>
+                  </div>
+                )}
 
               {activeBillTotal >= 100000 && (
                 <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-[11px] text-amber-200 flex items-start gap-2">

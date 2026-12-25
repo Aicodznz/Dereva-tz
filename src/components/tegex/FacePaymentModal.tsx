@@ -25,6 +25,7 @@ import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
 import { captureFrozenVideoCanvas, ensureFaceModelsLoaded } from '../../lib/faceBiometrics';
+import { createUniqueTxId } from '../../lib/biometricTxId';
 import {
   identifyCustomerFromCamera,
   loadRegisteredFaceCustomers,
@@ -321,7 +322,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       const t6 = setTimeout(() => {
         stopCamera();
         onSuccess({
-          txId: txId || `PAPO-FACE-${Math.floor(100000 + Math.random() * 900000)}`,
+          txId: txId || createUniqueTxId('PAPO-FACE'),
           method: `Face Payment (${verifiedCustomer.name})`,
           amount,
           time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
@@ -366,7 +367,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     setFaceConfidence(0);
     setMatchedPayerName(payerName);
 
-    const generatedTxId = `PAPO-FACE-${Math.floor(100000 + Math.random() * 900000)}`;
+    const generatedTxId = createUniqueTxId('PAPO-FACE');
     setTxId(generatedTxId);
 
     try {

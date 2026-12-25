@@ -53,6 +53,8 @@ export interface WakalaFaceCustomerDTO {
   hasNidaSet?: boolean;
   walletActivated?: boolean;
   dailyLimit?: number;
+  dailySpentToday?: number;
+  remainingDailyLimit?: number;
   enrolledAt?: string;
   biometricBlocked?: boolean;
   biometricBlockedAt?: string;
@@ -407,13 +409,34 @@ function ensureBioVaultHydrated(): void {
   } catch {}
 }
 
+const consumedAssertionTokens = new Map<string, number>();
+
+function pruneConsumedAssertionTokens(now = Date.now()): void {
+  if (consumedAssertionTokens.size < 200) return;
+  for (const [key, exp] of consumedAssertionTokens.entries()) {
+    if (exp <= now) consumedAssertionTokens.delete(key);
+  }
+}
+
+export function consumeBiometricAssertionToken(token: string | undefined | null): void {
+  const clean = String(token || '').trim();
+  if (!clean) return;
+  const parts = clean.split('.');
+  if (parts.length !== 6) return;
+  const [customerId, , , expStr, nonce] = parts;
+  const exp = Number(expStr);
+  if (!customerId || !nonce || !Number.isFinite(exp)) return;
+  pruneConsumedAssertionTokens();
+  consumedAssertionTokens.set(`${customerId}.${nonce}`, exp);
+}
+
 export function issueBiometricAssertionToken(params: {
   customerId: string;
   mode: 'face' | 'palm';
   confidencePct: number;
   ttlMs?: number;
 }): string {
-  const exp = Date.now() + Math.max(60_000, params.ttlMs || 5 * 60 * 1000);
+  const exp = Date.now() + Math.max(60_000, params.ttlMs || 2 * 60 * 1000);
   const nonce = crypto.randomBytes(8).toString('hex');
   const conf = Math.max(0, Math.min(100, Math.round(params.confidencePct)));
   const payload = `${params.customerId}.${params.mode}.${conf}.${exp}.${nonce}`;
@@ -443,6 +466,10 @@ export function verifyBiometricAssertionToken(
   const exp = Number(expStr);
   if (!Number.isFinite(exp) || Date.now() > exp) {
     return { valid: false, reason: 'Uthibitisho wa uso/kiganja umeisha muda wake. Tafadhali skani tena.' };
+  }
+  const usedExp = consumedAssertionTokens.get(`${customerId}.${nonce}`);
+  if (usedExp && usedExp > Date.now()) {
+    return { valid: false, reason: 'Uthibitisho huu wa uso/kiganja tayari umetumika. Tafadhali skani tena.' };
   }
   const payload = `${customerId}.${mode}.${confStr}.${expStr}.${nonce}`;
   const expectedSig = crypto
@@ -580,6 +607,10 @@ function extractInternalBiometricRecord(docId: string, data: any): InternalBiome
       : undefined);
 
   const dailyLimit = Number(data.faceDailyLimit || 500000);
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const dailySpentToday =
+    data.bioDailySpentDate === todayKey ? Math.max(0, Number(data.bioDailySpentTzs || 0)) : 0;
+  const remainingDailyLimit = Math.max(0, dailyLimit - dailySpentToday);
 
   const dto: WakalaFaceCustomerDTO = {
     id: docId,
@@ -605,6 +636,8 @@ function extractInternalBiometricRecord(docId: string, data: any): InternalBiome
     hasNidaSet: Boolean(data.nidaNumber && String(data.nidaNumber).replace(/\D/g, '').length >= 20),
     walletActivated: isUserWalletActivated(data),
     dailyLimit,
+    dailySpentToday,
+    remainingDailyLimit,
     enrolledAt: data.faceRegisteredAt
       ? String(data.faceRegisteredAt)
       : data.palmRegisteredAt
@@ -2699,6 +2732,20 @@ export async function recordWakalaFaceTxServer(
       statusCode: 500,
       error: err?.message || 'Imeshindikana kukamilisha muamala kwenye seva.',
     };
+  }
+
+  // Invalidate biometric assertion token immediately after successful commit so it cannot be replayed
+  if (biometricAssertionToken && tokenMatchesCustomer) {
+    consumeBiometricAssertionToken(biometricAssertionToken);
+  }
+  if (isDebit) {
+    const mirrorEntry = serverInternalRecords.get(cleanNorm || resolvedDocId) || serverInternalRecords.get(resolvedDocId);
+    if (mirrorEntry) {
+      const nextSpent = Number(mirrorEntry.dto.dailySpentToday || 0) + finalTotalDebit;
+      const limit = Number(mirrorEntry.dto.dailyLimit || mirrorEntry.dailyLimit || 500000);
+      mirrorEntry.dto.dailySpentToday = nextSpent;
+      mirrorEntry.dto.remainingDailyLimit = Math.max(0, limit - nextSpent);
+    }
   }
 
   return {

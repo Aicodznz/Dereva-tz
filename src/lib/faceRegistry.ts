@@ -50,6 +50,8 @@ export interface RegisteredFaceCustomer {
   hasPinSet?: boolean;
   nidaNumber?: string;
   dailyLimit?: number;
+  dailySpentToday?: number;
+  remainingDailyLimit?: number;
   enrolledAt?: string;
   biometricBlocked?: boolean;
   biometricBlockedAt?: string;
