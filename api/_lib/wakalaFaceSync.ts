@@ -2374,8 +2374,8 @@ export async function recordWakalaFaceTxServer(
           computedComm = cashIn.wakalaCommission;
           platformProfit = cashIn.platformProfit;
 
-          if (terminalData && typeof terminalData.wakalaFloatBalance === 'number') {
-            const curFloat = Number(terminalData.wakalaFloatBalance);
+          if (terminalData) {
+            const curFloat = Math.max(0, Math.round(Number(terminalData.wakalaFloatBalance ?? 0) || 0));
             if (curFloat < cashIn.wakalaFloatDebit) {
               return {
                 ok: false as const,
@@ -2396,16 +2396,19 @@ export async function recordWakalaFaceTxServer(
           computedComm = cashOut.wakalaCommission;
           platformProfit = cashOut.platformProfit;
 
-          if (terminalData && typeof terminalData.wakalaFloatBalance === 'number') {
-            const curFloat = Number(terminalData.wakalaFloatBalance);
+          if (terminalData) {
+            const curFloat = Math.max(0, Math.round(Number(terminalData.wakalaFloatBalance ?? 0) || 0));
             nextWakalaFloat = curFloat + cashOut.wakalaFloatCredit;
           }
         } else {
-          const ratePct = Number(terminalData?.commissionRate ?? treasurySettings.wakalaWithdrawCommissionPercent ?? 1.2);
-          computedComm = Math.max(50, Math.round((amt * ratePct) / 100));
+          const ratePct = Math.max(
+            0,
+            Math.min(10, Number(terminalData?.commissionRate ?? treasurySettings.wakalaWithdrawCommissionPercent ?? 1.2))
+          );
+          computedComm = ratePct > 0 ? Math.max(50, Math.round((amt * ratePct) / 100)) : 0;
           totalCustomerDebit = amt;
-          if (terminalData && typeof terminalData.wakalaFloatBalance === 'number') {
-            const curFloat = Number(terminalData.wakalaFloatBalance);
+          if (terminalData) {
+            const curFloat = Math.max(0, Math.round(Number(terminalData.wakalaFloatBalance ?? 0) || 0));
             if (curFloat < amt) {
               return {
                 ok: false as const,
@@ -2416,7 +2419,7 @@ export async function recordWakalaFaceTxServer(
             nextWakalaFloat = Math.max(0, curFloat - amt);
           }
         }
-        const curCommBal = Number(terminalData?.wakalaCommissionBalance ?? terminalData?.commissionEarned ?? 0);
+        const curCommBal = Math.max(0, Math.round(Number(terminalData?.wakalaCommissionBalance ?? terminalData?.commissionEarned ?? 0) || 0));
         nextWakalaComm = curCommBal + computedComm;
       } else if (resolvedScope === 'merchant') {
         const rawMerchantRate = terminalData?.merchantFeeRate;

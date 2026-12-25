@@ -43,6 +43,11 @@ import {
   evaluateFaceChallengeFrame,
   evaluatePalmChallengeFrame,
 } from './livenessChallenge';
+import {
+  computeWakalaCashInBreakdown,
+  computeWakalaCashOutBreakdown,
+  PapoPayFeeConfigLike
+} from '../../lib/papopayFees';
 import { toast } from 'sonner';
 
 export type BusinessType = 'duka' | 'mgahawa' | 'hotel' | 'general_wakala';
@@ -131,6 +136,24 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   // Input amounts
   const [depositAmount, setDepositAmount] = useState<number>(50000);
   const [withdrawAmount, setWithdrawAmount] = useState<number>(30000);
+  const [treasuryFeeConfig, setTreasuryFeeConfig] = useState<PapoPayFeeConfigLike>({
+    wakalaDepositFeePercent: 0.5,
+    wakalaDepositFeeMin: 100,
+    wakalaDepositCommissionPercent: 0.3,
+    wakalaWithdrawFeePercent: 1.8,
+    wakalaWithdrawFeeMin: 300,
+    wakalaWithdrawCommissionPercent: 1.2,
+  });
+  const cashInBreakdown = computeWakalaCashInBreakdown(
+    depositAmount,
+    treasuryFeeConfig,
+    treasuryFeeConfig.wakalaDepositCommissionPercent ?? 0.3
+  );
+  const cashOutBreakdown = computeWakalaCashOutBreakdown(
+    withdrawAmount,
+    treasuryFeeConfig,
+    treasuryFeeConfig.wakalaWithdrawCommissionPercent ?? 1.2
+  );
   const [cartItems, setCartItems] = useState<{ id: string; name: string; price: number; qty: number; icon: string }[]>([]);
 
   // Camera & Face Tracking / System Search Pipeline
@@ -317,6 +340,14 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     if (!isOpen) return;
     triggerSwModelPrecache(true);
     prefetchFaceModels(true).catch(() => ensureFaceModelsLoaded().catch(() => {}));
+    fetch('/api/wallet/settings')
+      .then((r) => r.json())
+      .then((json) => {
+        if (json?.ok && json?.settings) {
+          setTreasuryFeeConfig(json.settings);
+        }
+      })
+      .catch(() => {});
     prefetchPalmModels(true).catch(() => ensurePalmModelsLoaded().catch(() => {}));
     const unsub = subscribeEnrolledFaceCustomers((loaded) => {
       setRegisteredPool(loaded);
@@ -795,11 +826,22 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     );
 
     try {
-      const commission = Math.round(transactionAmount * 0.012);
+      const activeBreakdown =
+        operation === 'face_deposit'
+          ? cashInBreakdown
+          : operation === 'face_withdraw'
+          ? cashOutBreakdown
+          : null;
+      const estCommission =
+        operation === 'face_deposit'
+          ? cashInBreakdown.wakalaCommission
+          : operation === 'face_withdraw'
+          ? cashOutBreakdown.wakalaCommission
+          : Math.max(50, Math.round((transactionAmount * (treasuryFeeConfig.wakalaWithdrawCommissionPercent ?? 1.2)) / 100));
       const newTxId = `POS-TX-${Date.now().toString().slice(-6)}`;
       const needsPin = operation === 'face_withdraw' || operation === 'face_deposit';
 
-      await recordWakalaFaceTransaction({
+      const txRes = await recordWakalaFaceTransaction({
         customer: {
           id: matchedCustomer.id,
           uid: matchedCustomer.uid,
@@ -819,7 +861,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         type: opType,
         typeLabel: operationTitle,
         amount: transactionAmount,
-        commission,
+        commission: estCommission,
         customerPin: needsPin ? customerPinInput.trim() : undefined,
         requirePin: needsPin,
         biometricAssertionToken: matchedCustomer.biometricAssertionToken,
@@ -840,24 +882,42 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         faceConfidence: matchedCustomer.matchConfidence
       });
 
+      const finalCommission = typeof txRes?.commission === 'number' ? txRes.commission : estCommission;
       setTxSuccess(true);
       playPaymentChime();
       triggerHapticTap();
-      setTotalCommissionEarned(prev => prev + commission);
+      if (typeof txRes?.wakalaNewCommission === 'number') {
+        setTotalCommissionEarned(txRes.wakalaNewCommission);
+      } else {
+        setTotalCommissionEarned(prev => prev + finalCommission);
+      }
       setCustomerPinInput('');
       setIsDepositIdentityConfirmed(false);
 
       if (operation === 'face_deposit') {
-        setWakalaFloatBalance(prev => prev - transactionAmount + commission);
+        if (typeof txRes?.wakalaNewFloat === 'number') {
+          setWakalaFloatBalance(txRes.wakalaNewFloat);
+        } else {
+          setWakalaFloatBalance(prev => Math.max(0, prev - cashInBreakdown.wakalaFloatDebit));
+        }
         if (onBalanceDeposit) onBalanceDeposit(transactionAmount, matchedCustomer.name);
         speak(`Pesa shilingi ${transactionAmount.toLocaleString()} zimewekwa kikamilifu kwenye akaunti ya ${matchedCustomer.name.split(' ')[0]}.`);
         toast.success(`TZS ${transactionAmount.toLocaleString()} Zimewekwa! Risiti ya siri imetumwa WhatsApp ya mteja.`, { icon: '💰' });
       } else if (operation === 'face_withdraw') {
-        setWakalaFloatBalance(prev => prev + transactionAmount + commission);
+        if (typeof txRes?.wakalaNewFloat === 'number') {
+          setWakalaFloatBalance(txRes.wakalaNewFloat);
+        } else {
+          setWakalaFloatBalance(prev => prev + cashOutBreakdown.wakalaFloatCredit);
+        }
         if (onBalanceWithdraw) onBalanceWithdraw(transactionAmount, matchedCustomer.name);
         speak(`Kutoa pesa shilingi ${transactionAmount.toLocaleString()} kumethibitishwa. Mkabidhi mteja pesa taslimu.`);
         toast.success(`Kutoa Pesa Kumethibitishwa! Risiti imetumwa WhatsApp ya mteja.`, { icon: '💵' });
       } else {
+        if (typeof txRes?.wakalaNewFloat === 'number') {
+          setWakalaFloatBalance(txRes.wakalaNewFloat);
+        } else {
+          setWakalaFloatBalance(prev => Math.max(0, prev - transactionAmount));
+        }
         speak(`Malipo ya bili ya shilingi ${transactionAmount.toLocaleString()} yamethibitishwa.`);
         toast.success(`Bili ya TZS ${transactionAmount.toLocaleString()} Imelipwa!`, { icon: '✨' });
       }
@@ -868,7 +928,8 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         customerName: matchedCustomer.name,
         customerPhone: matchedCustomer.phone,
         amount: transactionAmount,
-        commission,
+        commission: finalCommission,
+        fee: typeof txRes?.fee === 'number' ? txRes.fee : activeBreakdown?.customerFee ?? 0,
         wakalaId,
         businessName,
         time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
@@ -1608,9 +1669,27 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                         <span className="font-mono text-cyan-300 font-bold">{matchedCustomer.phone}</span>
                       </div>
                       <div className="flex justify-between text-neutral-400">
-                        <span>Kamisheni ya Wakala (1.2%):</span>
+                        <span>Ada ya Kuweka (Mteja):</span>
+                        <span className="font-mono font-bold text-amber-400">
+                          TZS {cashInBreakdown.customerFee.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400">
+                        <span>Itakayoingia Pochi ya Mteja:</span>
+                        <span className="font-mono font-bold text-white">
+                          TZS {cashInBreakdown.netCreditedToCustomer.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400">
+                        <span>Kamisheni ya Wakala (Akaunti ya Kamisheni):</span>
                         <span className="font-mono font-bold text-emerald-400">
-                          +TZS {Math.round(depositAmount * 0.012).toLocaleString()}
+                          +TZS {cashInBreakdown.wakalaCommission.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400">
+                        <span>Float Yako Baada ya Kuweka:</span>
+                        <span className="font-mono font-bold text-cyan-300">
+                          TZS {Math.max(0, wakalaFloatBalance - cashInBreakdown.wakalaFloatDebit).toLocaleString()}
                         </span>
                       </div>
                       <div className="flex justify-between text-neutral-400 pt-1.5 border-t border-white/10">
@@ -1823,9 +1902,27 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
                         <span className="font-mono text-cyan-300 font-bold">{matchedCustomer.phone}</span>
                       </div>
                       <div className="flex justify-between text-neutral-400">
-                        <span>Kamisheni ya Wakala (1.2%):</span>
+                        <span>Ada ya Kutoa (Mteja):</span>
+                        <span className="font-mono font-bold text-amber-400">
+                          TZS {cashOutBreakdown.customerFee.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400">
+                        <span>Jumla Itakayokatwa Pochi:</span>
+                        <span className="font-mono font-bold text-rose-400">
+                          TZS {cashOutBreakdown.totalCustomerDebit.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400">
+                        <span>Kamisheni ya Wakala (Akaunti ya Kamisheni):</span>
                         <span className="font-mono font-bold text-emerald-400">
-                          +TZS {Math.round(withdrawAmount * 0.012).toLocaleString()}
+                          +TZS {cashOutBreakdown.wakalaCommission.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-neutral-400">
+                        <span>Float Yako Baada ya Kutoa:</span>
+                        <span className="font-mono font-bold text-cyan-300">
+                          TZS {(wakalaFloatBalance + cashOutBreakdown.wakalaFloatCredit).toLocaleString()}
                         </span>
                       </div>
                     </div>

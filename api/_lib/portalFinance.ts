@@ -826,6 +826,16 @@ export async function getMerchantPortalProfile(
     .map((d: any) => ({ id: d.id, ...(d.data() || {}) }))
     .sort((a: any, b: any) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
 
+  const settings = await getPapoPayTreasurySettings(dbAdmin);
+  const rawMerchantFeeRate = Number(data.merchantFeeRate ?? 0);
+  const effectiveFeeRate = Math.max(
+    0,
+    Math.min(
+      15,
+      rawMerchantFeeRate > 0 ? rawMerchantFeeRate : Number(settings.defaultMerchantFeePercent ?? 1.0)
+    )
+  );
+
   return {
     uid,
     merchantId: canonicalMerchantId,
@@ -835,7 +845,7 @@ export async function getMerchantPortalProfile(
     walletBalance: Number(data.walletBalance || 0),
     unsettledSalesBalance: Number(data.merchantUnsettledBalance ?? data.walletBalance ?? 0),
     totalSalesVolume: Number(data.merchantSalesTotal || 0),
-    feeRate: Number(data.merchantFeeRate ?? 0),
+    feeRate: effectiveFeeRate,
     approvalStatus: String(data.approvalStatus || 'approved'),
     status: String(data.status || 'active'),
     blocked: data.status === 'blocked' || data.approvalStatus === 'suspended' || Boolean(data.biometricTerminalBlocked),
@@ -2284,6 +2294,7 @@ export async function executeMerchantNfcPosCheckout(
         .filter((c) => c.productId || c.name)
     : [];
 
+  const treasurySettings = await getPapoPayTreasurySettings(dbAdmin);
   const custRef = dbAdmin.collection('users').doc(custUid);
   const paymentRef = dbAdmin.collection('payments').doc(txId);
 
@@ -2328,7 +2339,16 @@ export async function executeMerchantNfcPosCheckout(
         throw new Error('LOW_BAL:Salio la mteja halitoshi kukamilisha malipo haya.');
       }
 
-      const feePct = Math.max(0, Math.min(15, Number(mData.merchantFeeRate ?? 0)));
+      const rawMerchantRate = mData.merchantFeeRate;
+      const feePct = Math.max(
+        0,
+        Math.min(
+          15,
+          rawMerchantRate !== undefined && rawMerchantRate !== null && Number(rawMerchantRate) > 0
+            ? Number(rawMerchantRate)
+            : Number(treasurySettings.defaultMerchantFeePercent ?? 1.0)
+        )
+      );
       const merchantFeeAmt = Math.round((amt * feePct) / 100);
       const merchantNet = Math.max(0, amt - merchantFeeAmt);
 
@@ -2384,6 +2404,7 @@ export async function executeMerchantNfcPosCheckout(
           amount: amt,
           commission: merchantFeeAmt,
           fee: merchantFeeAmt,
+          platformProfit: merchantFeeAmt,
           merchantNetCredited: merchantNet,
           items: normalizedCartItems.length > 0 ? normalizedCartItems : undefined,
           wakalaId: posTerminalId,

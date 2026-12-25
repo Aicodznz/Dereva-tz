@@ -2883,11 +2883,29 @@ export default function MerchantPOSDashboard() {
                     ? `${pendingNfcCustomer.walletId} • ${pendingNfcCustomer.maskedPhone}`
                     : pendingCheckoutPayer?.phone}
                 </p>
-                <div className="pt-2 mt-2 border-t border-white/10 flex items-center justify-between">
-                  <span className="text-[11px] text-neutral-400">Jumla ya Bili:</span>
-                  <span className="text-lg font-black font-mono text-cyan-300">
-                    TZS {activeBillTotal.toLocaleString()}
-                  </span>
+                <div className="pt-2 mt-2 border-t border-white/10 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-neutral-400">Jumla ya Bili (Mteja):</span>
+                    <span className="text-lg font-black font-mono text-cyan-300">
+                      TZS {activeBillTotal.toLocaleString()}
+                    </span>
+                  </div>
+                  {merchantFeeRate > 0 && (() => {
+                    const estFee = Math.round((activeBillTotal * merchantFeeRate) / 100);
+                    const estNet = Math.max(0, activeBillTotal - estFee);
+                    return (
+                      <>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-neutral-400">Ada ya POS ({merchantFeeRate}%):</span>
+                          <span className="font-mono font-bold text-amber-300">-TZS {estFee.toLocaleString()}</span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-neutral-400">Utakachopokea Duka:</span>
+                          <span className="font-mono font-bold text-emerald-300">TZS {estNet.toLocaleString()}</span>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
                 {!pendingNfcCustomer && typeof pendingCheckoutPayer?.remainingDailyLimit === 'number' && (
                   <div className="pt-1 flex items-center justify-between text-[11px]">
