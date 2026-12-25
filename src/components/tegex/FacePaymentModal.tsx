@@ -18,7 +18,8 @@ import {
   AlertTriangle,
   UserX,
   UserPlus,
-  Camera
+  Camera,
+  Sun
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { FaceRegistrationModal } from '../papopay/FaceRegistrationModal';
@@ -105,7 +106,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
   const [qualityHint, setQualityHint] = useState<string>('Weka uso katikati ya kamera');
   const [antiSpoofScore, setAntiSpoofScore] = useState<number>(92);
   const [lowLightBoost, setLowLightBoost] = useState<boolean>(false);
-  const [fps, setFps] = useState<number>(30);
+  const [screenLightOn, setScreenLightOn] = useState<boolean>(false);
   const [txId, setTxId] = useState<string>('');
   const [matchedPayerName, setMatchedPayerName] = useState<string>(payerName);
 
@@ -121,6 +122,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
   const phaseRef = useRef<LivenessPhase>('standby');
   const enrolledPoolRef = useRef<RegisteredFaceCustomer[]>([]);
   const blinkBaseRef = useRef<number>(0);
+  const blinkCountRef = useRef<number>(0);
   const smileObservedRef = useRef<boolean>(false);
   const verifyingLockRef = useRef<boolean>(false);
   const alignTicksRef = useRef<number>(0);
@@ -245,9 +247,9 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         maxDistance: 0.47,
         enforceQuality: true,
         enforceAntiSpoof: true,
-        requireLiveness: false,
+        requireLiveness: true,
         livenessSignals: {
-          blinkCount,
+          blinkCount: blinkCountRef.current,
           smileObserved: smileObservedRef.current
         }
       });
@@ -303,9 +305,10 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       const finalScore = Number((checkRes.match?.confidencePct || 96.5).toFixed(1));
       setMatchedPayerName(verifiedCustomer.name);
       setFaceConfidence(finalScore);
-      setLivenessScore(smileObservedRef.current || blinkCount > 0 ? 99.4 : 96.0);
+      setLivenessScore(smileObservedRef.current || blinkCountRef.current > 0 ? 99.4 : 96.0);
       setPhase('success');
       setProgress(100);
+      try { navigator.vibrate?.([35, 45, 70]); } catch {}
 
       playPaymentChime();
       triggerHapticTap();
@@ -349,6 +352,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     alignTicksRef.current = 0;
     spoofTicksRef.current = 0;
     blinkBaseRef.current = 0;
+    blinkCountRef.current = 0;
     smileObservedRef.current = false;
 
     setErrorMessage(null);
@@ -458,6 +462,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         setLivenessScore(info.antiSpoofScore ?? 18);
         setErrorMessage(info.antiSpoofHint || 'Tahadhari: Jaribio la Picha/Kioo Limegunduliwa');
         playStepBeep(320, 350);
+        try { navigator.vibrate?.([100, 60, 100]); } catch {}
         toast.error(info.antiSpoofHint || 'Ulinzi wa Anti-Spoofing: Picha au kioo kimezuiwa!', { icon: '🛡️' });
         speakInstruction('Tahadhari, mfumo umegundua picha au kioo. Malipo yamesitishwa.');
         return;
@@ -494,25 +499,29 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     } else if (currentPhase === 'blink_detect') {
       const blinkedNow = info.blinkCount > blinkBaseRef.current || info.isBlinking;
       if (blinkedNow) {
-        setBlinkCount((prev) => Math.max(prev + 1, 1));
+        blinkCountRef.current += 1;
+        setBlinkCount(blinkCountRef.current);
         clearAllTimers();
         setPhase('smile_confirm');
         setProgress(78);
         playStepBeep(1180, 90);
+        try { navigator.vibrate?.(35); } catch {}
         speakInstruction('Tabasamu kidogo kuthibitisha malipo');
 
-        const graceSmile = setTimeout(() => {
-          if (phaseRef.current === 'smile_confirm') {
+        // If user already passed blink liveness, give extra time to smile and then complete cleanly without stalling
+        const finishAfterBlink = setTimeout(() => {
+          if (phaseRef.current === 'smile_confirm' && blinkCountRef.current > 0) {
             executeFinalIdentityMatch();
           }
-        }, 2400);
-        timersRef.current.push(graceSmile);
+        }, 2800);
+        timersRef.current.push(finishAfterBlink);
       }
     } else if (currentPhase === 'smile_confirm') {
       if (info.isSmiling || info.smileScore >= 0.40) {
         smileObservedRef.current = true;
         setLivenessScore(99.4);
         playStepBeep(1280, 90);
+        try { navigator.vibrate?.(45); } catch {}
         executeFinalIdentityMatch();
       }
     }
@@ -526,16 +535,14 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       setProgress(0);
       setCapturedPhoto(null);
       setErrorMessage(null);
-      const fpsInterval = setInterval(() => {
-        setFps(Math.floor(28 + Math.random() * 4));
-      }, 1500);
-      return () => clearInterval(fpsInterval);
+      setScreenLightOn(false);
     } else {
       clearAllTimers();
       stopCamera();
       setPhase('standby');
       setProgress(0);
       setCapturedPhoto(null);
+      setScreenLightOn(false);
     }
     return () => {
       clearAllTimers();
@@ -543,16 +550,59 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     };
   }, [isOpen]);
 
+  // Safety timeout: never leave a user stuck scanning forever if lighting or glasses block liveness
+  useEffect(() => {
+    if (!isOpen || !isCameraOpen) return;
+    if (phase !== 'align_center' && phase !== 'blink_detect' && phase !== 'smile_confirm') return;
+
+    const timeoutId = setTimeout(() => {
+      if (
+        phaseRef.current === 'align_center' ||
+        phaseRef.current === 'blink_detect' ||
+        phaseRef.current === 'smile_confirm'
+      ) {
+        clearAllTimers();
+        stopCamera();
+        verifyingLockRef.current = false;
+        setPhase('error');
+        setErrorMessage(
+          'Muda wa kuskani umeisha. Sogea kwenye mwanga mzuri (au washa Mwanga wa Skrini), vua miwani yenye kiza, kisha ujaribu tena.'
+        );
+        try { navigator.vibrate?.([60, 40, 60]); } catch {}
+        speakInstruction('Muda umeisha. Jaribu tena kwenye mwanga mzuri.');
+      }
+    }, 18000);
+
+    return () => clearTimeout(timeoutId);
+  }, [isOpen, isCameraOpen, phase]);
+
+  // Auto-enable soft front-screen ring light when night low-light boost kicks in
+  const effectiveScreenLight = screenLightOn || (isCameraOpen && lowLightBoost);
+
   if (!isOpen) return null;
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[2500] flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl">
+      <div
+        className={`fixed inset-0 z-[2500] flex items-center justify-center p-4 backdrop-blur-xl transition-colors duration-300 ${
+          effectiveScreenLight ? 'bg-white/90' : 'bg-black/85'
+        }`}
+      >
+        {effectiveScreenLight && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.96)_0%,rgba(241,245,249,0.88)_60%,rgba(255,255,255,0.98)_100%)]"
+          />
+        )}
         <motion.div
           initial={{ opacity: 0, scale: 0.92, y: 20 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.92, y: 20 }}
-          className="relative w-full max-w-md bg-[#0a0f1d] border border-cyan-500/30 rounded-[36px] overflow-hidden shadow-2xl shadow-cyan-950/70 flex flex-col text-white"
+          className={`relative w-full max-w-md bg-[#0a0f1d] border rounded-[36px] overflow-hidden flex flex-col text-white transition-shadow duration-300 ${
+            effectiveScreenLight
+              ? 'border-white/80 shadow-[0_0_90px_rgba(255,255,255,0.9)]'
+              : 'border-cyan-500/30 shadow-2xl shadow-cyan-950/70'
+          }`}
         >
           {/* Header Bar */}
           <div className="p-5 pb-3 flex items-center justify-between border-b border-white/10 relative z-10 bg-[#0d1424]">
@@ -574,12 +624,26 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setScreenLightOn((prev) => !prev)}
+                className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  effectiveScreenLight
+                    ? 'bg-amber-300 text-neutral-950 shadow-md shadow-amber-200/50'
+                    : 'bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-amber-300'
+                }`}
+                title={effectiveScreenLight ? 'Zima mwanga wa skrini' : 'Washa mwanga wa skrini (usiku)'}
+                aria-label={effectiveScreenLight ? 'Zima mwanga wa skrini' : 'Washa mwanga wa skrini'}
+              >
+                <Sun className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => setSoundEnabled(!soundEnabled)}
                 className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                 title={soundEnabled ? 'Zima sauti' : 'Washa maelekezo ya sauti'}
+                aria-label={soundEnabled ? 'Zima sauti' : 'Washa sauti'}
               >
                 {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
               </button>
@@ -603,24 +667,23 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
             </div>
           </div>
 
-          {/* Real-time 68-Landmark, EAR & Anti-Spoof Telemetry Ribbon */}
+          {/* Real-time status strip */}
           <div className="px-4 py-1.5 flex items-center justify-between text-[10px] font-mono border-y border-cyan-500/10 bg-black/40 tabular-nums">
             <div className="flex items-center gap-1.5 text-cyan-400">
               <Activity className="w-3 h-3" />
-              <span>{fps} FPS</span>
-              {lowLightBoost && <span className="text-amber-300 font-bold">· Night+</span>}
+              <span>{isCameraOpen ? 'INASKANI' : 'TAYARI'}</span>
+              {lowLightBoost && <span className="text-amber-300 font-bold">· Mwanga+</span>}
             </div>
             <div className="text-neutral-300">
-              EAR <strong className={blinkCount > 0 ? 'text-emerald-400' : 'text-cyan-300'}>{liveEar.toFixed(2)}</strong>
-              {blinkCount > 0 ? ' ✓' : ''}
+              Macho <strong className={blinkCount > 0 ? 'text-emerald-400' : 'text-cyan-300'}>{blinkCount > 0 ? '✓' : '...'}</strong>
             </div>
             <div className="text-neutral-300">
-              Smile <strong className={liveSmileScore >= 0.4 ? 'text-emerald-400' : 'text-neutral-200'}>{Math.round(liveSmileScore * 100)}%</strong>
+              Tabasamu <strong className={liveSmileScore >= 0.4 ? 'text-emerald-400' : 'text-neutral-200'}>{Math.round(liveSmileScore * 100)}%</strong>
             </div>
             <div className="flex items-center gap-1">
               <ShieldCheck className={`w-3 h-3 ${antiSpoofScore >= 52 ? 'text-emerald-400' : 'text-rose-400'}`} />
               <span className={antiSpoofScore >= 52 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                3D {livenessScore > 0 ? `${Math.round(antiSpoofScore)}%` : 'SCAN'}
+                Uhai {livenessScore > 0 ? `${Math.round(antiSpoofScore)}%` : '...'}
               </span>
             </div>
           </div>
@@ -629,7 +692,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
           <div className="px-6 pt-2 pb-1 flex items-center justify-between">
             <span className="text-[10px] font-mono text-cyan-300/80 uppercase tracking-wider flex items-center gap-1">
               <Cpu className="w-3 h-3 text-cyan-400" />
-              <span>Mtindo wa AI:</span>
+              <span>Mtazamo:</span>
             </span>
             <div className="flex items-center gap-1 bg-black/60 p-0.5 rounded-xl border border-cyan-500/20 text-[10px]">
               <button
@@ -639,7 +702,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                   hudMode === 'mesh' ? 'bg-cyan-500 text-neutral-950 shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                68-Mesh
+                Uso
               </button>
               <button
                 type="button"
@@ -648,7 +711,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                   hudMode === 'neural_box' ? 'bg-cyan-500 text-neutral-950 shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                YOLO Box
+                Fremu
               </button>
               <button
                 type="button"
@@ -657,7 +720,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                   hudMode === 'liveness_depth' ? 'bg-cyan-500 text-neutral-950 shadow-xs' : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                Depth
+                Undani
               </button>
             </div>
           </div>
@@ -729,9 +792,9 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                   className="absolute inset-0 bg-rose-950/90 backdrop-blur-xs flex flex-col items-center justify-center text-rose-400 p-4 text-center z-20"
                 >
                   <ShieldAlert className="w-16 h-16 text-rose-400 mb-2 drop-shadow-[0_0_20px_#f43f5e]" />
-                  <p className="text-sm font-black uppercase tracking-wider text-white">SPOOF DETECTED!</p>
+                  <p className="text-sm font-black uppercase tracking-wider text-white">USO HAUJATHIBITISHWA!</p>
                   <p className="text-xs text-rose-200 font-medium mt-1">
-                    {errorMessage || 'Jaribio la picha au kioo limezuiwa na Anti-Spoofing 3D & Texture check.'}
+                    {errorMessage || 'Tafadhali tumia uso wako halisi mbele ya kamera bila picha au kioo.'}
                   </p>
                 </motion.div>
               )}
@@ -810,10 +873,10 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                 <div className="space-y-0.5">
                   <div className="flex items-center justify-center gap-2 text-amber-300 font-black text-sm">
                     <Eye className="w-4 h-4 text-amber-400" />
-                    <span>Hatua 2: Pepesa Macho (Blink Once)</span>
+                    <span>Hatua 2: Pepesa Macho Mara Moja</span>
                   </div>
                   <p className="text-[11px] text-neutral-400">
-                    Eye Aspect Ratio (EAR) inathibitisha uhai wa binadamu.
+                    Funga na kufungua macho ili kuthibitisha kuwa ni wewe halisi.
                   </p>
                 </div>
               )}
@@ -834,10 +897,10 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
                 <div className="space-y-0.5">
                   <div className="flex items-center justify-center gap-2 text-cyan-400 font-black text-sm">
                     <Sparkles className="w-4 h-4 animate-spin" />
-                    <span>Inathibitisha Biometric Key na Mkoba...</span>
+                    <span>Inathibitisha Utambulisho na Mkoba...</span>
                   </div>
                   <p className="text-[11px] text-neutral-400">
-                    Deep Neural Network inalinganisha 68 landmarks &amp; 128-D vector.
+                    Subiri sekunde moja tunapokamilisha uhakiki wako salama.
                   </p>
                 </div>
               )}
@@ -886,30 +949,32 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
             </div>
           </div>
 
-          {/* Anti-Spoofing & Unregistered Test Strip */}
+          {/* Security Footer (dev-only simulation controls hidden from production users) */}
           <div className="px-5 py-2.5 bg-neutral-900/90 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="flex items-center gap-1.5 text-neutral-400">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>EAR + Multi-Template AI</span>
+              <span>Ulinzi wa PapoPay • Uthibitisho wa Uhai</span>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={triggerUnregisteredFaceTest}
-                className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 font-bold text-[10px] border border-amber-500/30 transition-colors flex items-center gap-1 cursor-pointer"
-              >
-                <UserX className="w-3 h-3" />
-                <span>Mgeni</span>
-              </button>
-              <button
-                type="button"
-                onClick={triggerSpoofAttackTest}
-                className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 font-bold text-[10px] border border-rose-500/30 transition-colors flex items-center gap-1 cursor-pointer"
-              >
-                <AlertTriangle className="w-3 h-3" />
-                <span>Picha Feki</span>
-              </button>
-            </div>
+            {import.meta.env.DEV && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={triggerUnregisteredFaceTest}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 font-bold text-[10px] border border-amber-500/30 transition-colors flex items-center gap-1 cursor-pointer"
+                >
+                  <UserX className="w-3 h-3" />
+                  <span>Mgeni</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={triggerSpoofAttackTest}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 font-bold text-[10px] border border-rose-500/30 transition-colors flex items-center gap-1 cursor-pointer"
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                  <span>Picha Feki</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Action buttons */}

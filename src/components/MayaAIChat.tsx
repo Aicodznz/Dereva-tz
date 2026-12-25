@@ -20,6 +20,8 @@ import PapoHeroMascot from './PapoHeroMascot';
 import { emitHeroMood, getServiceMoodFromPath, type HeroMood, type HeroMoodEventDetail } from '../lib/heroMascotEvents';
 import { playHeroSound } from '../utils/heroSoundEffects';
 import TypewriterBubbleText from './maya/TypewriterBubbleText';
+import { useMayaVoice } from './maya/useMayaVoice';
+import { compressImageForMaya, matchDirectNavCommand } from './maya/mayaCommands';
 import {
   DOUBLE_TAP_OFFERS,
   HERO_CALLOUTS,
@@ -58,8 +60,6 @@ export default function MayaAIChat() {
   const [autoVoiceEnabled, setAutoVoiceEnabled] = useState(true);
   const autoVoiceEnabledRef = useRef(true);
   autoVoiceEnabledRef.current = autoVoiceEnabled;
-  const [currentlySpeakingId, setCurrentlySpeakingId] = useState<string | null>(null);
-  const [isListening, setIsListening] = useState(false);
   const [userLocation, setUserLocation] = useState<string>('Dar es Salaam');
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [hasGreeted, setHasGreeted] = useState<boolean>(false);
@@ -87,12 +87,22 @@ export default function MayaAIChat() {
   const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fabContainerRef = useRef<HTMLDivElement>(null);
   const pointerCleanupsRef = useRef<(() => void) | null>(null);
-  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
-  const ttsAudioUrlRef = useRef<string | null>(null);
-  const ttsAbortRef = useRef<AbortController | null>(null);
-  const latestTranscriptRef = useRef<string>('');
+  const handleSendMessageRef = useRef<(textToSend?: string) => void>(() => {});
   const imageInputRef = useRef<HTMLInputElement>(null);
   const liveStatusMapRef = useRef<Record<string, string>>({});
+  const {
+    currentlySpeakingId,
+    isListening,
+    stopAllSpeech,
+    speakText,
+    toggleListening,
+  } = useMayaVoice({
+    activeRole,
+    userId: user?.uid,
+    autoVoiceEnabledRef,
+    onTranscriptChange: setInputMessage,
+    onFinalTranscript: (transcript) => handleSendMessageRef.current(transcript),
+  });
   const [isFabDragging, setIsFabDragging] = useState(false);
   const [isFabHeld, setIsFabHeld] = useState(false);
   const [isHeroQuickMenuOpen, setIsHeroQuickMenuOpen] = useState(false);
@@ -504,7 +514,6 @@ export default function MayaAIChat() {
     return () => clearInterval(timer);
   }, [isOpen, isFabHidden]);
 
-  const recognitionRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -710,10 +719,7 @@ export default function MayaAIChat() {
 
     setActiveRole(prevRole => {
       if (prevRole !== detectedRole) {
-        if ('speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-          setCurrentlySpeakingId(null);
-        }
+        stopAllSpeech();
         setHasGreeted(false);
         const firstName =
           profile?.displayName?.split(' ')[0] ||
@@ -759,10 +765,7 @@ export default function MayaAIChat() {
     localStorage.setItem('papo_ai_role', newRole);
     setHasGreeted(false);
 
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      setCurrentlySpeakingId(null);
-    }
+    stopAllSpeech();
 
     const userName = getUserFirstName();
     let welcomeText = '';
@@ -787,9 +790,8 @@ export default function MayaAIChat() {
   };
 
   const handleDeleteMessage = (msgId: string) => {
-    if ('speechSynthesis' in window && currentlySpeakingId === msgId) {
-      window.speechSynthesis.cancel();
-      setCurrentlySpeakingId(null);
+    if (currentlySpeakingId === msgId) {
+      stopAllSpeech();
     }
     setMessages(prev => prev.filter(m => m.id !== msgId));
     toast.success('Meseji imefutwa');
@@ -968,133 +970,6 @@ export default function MayaAIChat() {
     }
   }, [isOpen, user, profile, userLocation, hasGreeted, activeRole]);
 
-  const stopAllSpeech = () => {
-    if (ttsAbortRef.current) {
-      ttsAbortRef.current.abort();
-      ttsAbortRef.current = null;
-    }
-    if (ttsAudioRef.current) {
-      try {
-        ttsAudioRef.current.pause();
-        ttsAudioRef.current.src = '';
-      } catch {}
-      ttsAudioRef.current = null;
-    }
-    if (ttsAudioUrlRef.current) {
-      try {
-        URL.revokeObjectURL(ttsAudioUrlRef.current);
-      } catch {}
-      ttsAudioUrlRef.current = null;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    setCurrentlySpeakingId(null);
-  };
-
-  const speakWithBrowserFallback = (cleanText: string, msgId: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setCurrentlySpeakingId(null);
-      return;
-    }
-
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.pitch = activeRole === 'dereva' ? 0.95 : 1.05;
-    utterance.rate = 0.96;
-
-    const voices = window.speechSynthesis.getVoices();
-    const swVoice = voices.find((v) => v.lang.startsWith('sw') || v.lang.includes('sw-TZ') || v.lang.includes('sw-KE'));
-    const chosenVoice =
-      swVoice ||
-      voices.find((v) => {
-        const name = v.name.toLowerCase();
-        const lang = v.lang.toLowerCase();
-        return (
-          (lang.includes('sw') || lang.includes('en')) &&
-          (name.includes('female') || name.includes('zira') || name.includes('samantha') || name.includes('natural'))
-        );
-      }) ||
-      voices[0];
-
-    if (chosenVoice) {
-      utterance.voice = chosenVoice;
-      utterance.lang = chosenVoice.lang || 'sw-TZ';
-    } else {
-      utterance.lang = 'sw-TZ';
-    }
-
-    utterance.onstart = () => setCurrentlySpeakingId(msgId);
-    utterance.onend = () => setCurrentlySpeakingId(null);
-    utterance.onerror = () => setCurrentlySpeakingId(null);
-
-    window.speechSynthesis.speak(utterance);
-  };
-
-  // Studio Kiswahili Voice (Gemini TTS) with instant browser fallback
-  const speakText = async (text: string, msgId: string) => {
-    const wasSpeakingSame = currentlySpeakingId === msgId;
-    stopAllSpeech();
-    if (wasSpeakingSame) return;
-
-    const cleanText = text
-      .replace(/[*_#`~]/g, '')
-      .replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    if (!cleanText) return;
-
-    if (navigator.onLine && user?.uid && cleanText.length <= 800) {
-      const abortCtrl = new AbortController();
-      ttsAbortRef.current = abortCtrl;
-      setCurrentlySpeakingId(msgId);
-
-      try {
-        const res = await fetch('/api/maya/tts', {
-          method: 'POST',
-          headers: await getAuthHeaders(),
-          body: JSON.stringify({ text: cleanText, role: activeRole }),
-          signal: abortCtrl.signal,
-        });
-
-        if (abortCtrl.signal.aborted) return;
-
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.audioBase64) {
-            const binary = atob(data.audioBase64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) {
-              bytes[i] = binary.charCodeAt(i);
-            }
-            const blob = new Blob([bytes], { type: data.mimeType || 'audio/wav' });
-            const url = URL.createObjectURL(blob);
-            ttsAudioUrlRef.current = url;
-            const audio = new Audio(url);
-            ttsAudioRef.current = audio;
-
-            audio.onended = () => {
-              if (ttsAudioRef.current === audio) stopAllSpeech();
-            };
-            audio.onerror = () => {
-              if (ttsAudioRef.current === audio) {
-                stopAllSpeech();
-                speakWithBrowserFallback(cleanText, msgId);
-              }
-            };
-
-            await audio.play();
-            return;
-          }
-        }
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-      }
-    }
-
-    speakWithBrowserFallback(cleanText, msgId);
-  };
-
   // Offline Intelligence Engine based on Role
   const parseOfflineVoiceCommand = (text: string) =>
     parseOfflineVoiceCommandText(text, activeRole, getUserFirstName(), userLocation);
@@ -1122,57 +997,7 @@ export default function MayaAIChat() {
       return true;
     }
 
-    const words = clean.split(/\s+/).filter(Boolean);
-    const hasNavVerb = /(fungua|nenda|niende|peleka|onyesha|ingia|open|go to)\b/.test(clean);
-    if (!hasNavVerb && words.length > 4) return false;
-
-    const matchService = (): { route?: string; event?: string; mood: HeroMood; label: string } | null => {
-      if (clean.includes('papopay') || clean.includes('malipo') || clean.includes('wallet')) {
-        return { route: '/papopay', mood: 'papo_pay', label: 'PapoPay' };
-      }
-      if (clean.includes('paporide') || (hasNavVerb && (clean.includes('teksi') || clean.includes('taxi') || clean.includes('usafiri')))) {
-        return { route: '/taxi', mood: 'papo_ride', label: 'PapoRide' };
-      }
-      if (clean.includes('daladala')) {
-        return { route: '/daladala', mood: 'papo_daladala', label: 'PapoDaladala' };
-      }
-      if (clean.includes('papofood') || (hasNavVerb && (clean.includes('chakula') || clean.includes('mgahawa')))) {
-        return { route: '/service/chakula', mood: 'papo_food', label: 'PapoFood' };
-      }
-      if (clean.includes('papomart') || (hasNavVerb && clean.includes('sokoni'))) {
-        return { route: '/service/sokoni', mood: 'papo_mart', label: 'PapoMart' };
-      }
-      if (clean.includes('paposend') || (hasNavVerb && clean.includes('kifurushi'))) {
-        return { route: '/service/vifurushi', mood: 'papo_send', label: 'PapoSend' };
-      }
-      if (clean.includes('papomed') || (hasNavVerb && clean.includes('dawa'))) {
-        return { route: '/service/dawa', mood: 'papo_med', label: 'PapoMed' };
-      }
-      if (clean.includes('papostay') || (hasNavVerb && clean.includes('hoteli'))) {
-        return { route: '/service/hoteli', mood: 'papo_stay', label: 'PapoStay' };
-      }
-      if (clean.includes('papofix') || (hasNavVerb && clean.includes('fundi'))) {
-        return { route: '/service/fundi', mood: 'papo_fix', label: 'PapoFix' };
-      }
-      if (clean.includes('papomall') || (hasNavVerb && clean.includes('maduka'))) {
-        return { route: '/service/maduka', mood: 'papo_mall', label: 'PapoMall' };
-      }
-      if (clean.includes('oda zangu') || clean.includes('maagizo yangu') || clean.includes('orders')) {
-        return { route: '/my-orders', mood: 'papo_food', label: 'Oda Zangu' };
-      }
-      if (clean.includes('papo3d') || clean.includes('3d splat')) {
-        return { event: 'open_supersplat_modal', mood: 'papo_3d', label: 'Papo3D' };
-      }
-      if (clean.includes('papomap') || (hasNavVerb && clean.includes('ramani'))) {
-        return { event: 'open_papomap_modal', route: '/', mood: 'papo_map', label: 'PapoMap' };
-      }
-      if (hasNavVerb && (clean.includes('mwanzo') || clean.includes('nyumbani') || clean.includes('home'))) {
-        return { route: '/', mood: 'welcome', label: 'Mwanzo' };
-      }
-      return null;
-    };
-
-    const target = matchService();
+    const target = matchDirectNavCommand(rawText);
     if (!target) return false;
 
     const replyId = `nav-${Date.now()}`;
@@ -1203,112 +1028,17 @@ export default function MayaAIChat() {
     return true;
   };
 
-  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    if (!file.type.startsWith('image/')) {
-      toast.error('Tafadhali chagua picha halisi (JPG, PNG au WebP).');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 1024;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          toast.error('Imeshindikana kusoma picha hii.');
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        const base64Part = compressedDataUrl.split(',')[1] || '';
-        if (base64Part.length > 3.8 * 1024 * 1024) {
-          toast.error('Picha ni kubwa sana. Chagua picha ndogo zaidi.');
-          return;
-        }
-        setPendingImage({
-          previewUrl: compressedDataUrl,
-          base64: base64Part,
-          mimeType: 'image/jpeg',
-        });
-        playHeroSound('tap', !autoVoiceEnabledRef.current);
-      };
-      img.onerror = () => toast.error('Imeshindikana kufungua picha hii.');
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const toggleListening = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      toast.error('Kivinjari chako hakitogelei Speech Recognition.');
-      return;
-    }
-
-    if (isListening) {
-      recognitionRef.current?.stop();
-      setIsListening(false);
-      return;
-    }
-
     try {
-      const recognition = new SpeechRecognition();
-      recognitionRef.current = recognition;
-      recognition.continuous = false;
-      recognition.interimResults = true;
-      recognition.lang = 'sw-TZ';
-      latestTranscriptRef.current = '';
-
-      recognition.onstart = () => {
-        setIsListening(true);
-        playHeroSound('wake', !autoVoiceEnabledRef.current);
-        toast.info('🎙️ AI anasikiliza sauti yako kwa Kiswahili...', { id: 'maya-mic' });
-      };
-
-      recognition.onresult = (event: any) => {
-        const transcriptText = Array.from(event.results)
-          .map((result: any) => result[0])
-          .map((result: any) => result.transcript)
-          .join('');
-        latestTranscriptRef.current = transcriptText;
-        setInputMessage(transcriptText);
-      };
-
-      recognition.onerror = () => {
-        setIsListening(false);
-        latestTranscriptRef.current = '';
-        toast.dismiss('maya-mic');
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-        toast.dismiss('maya-mic');
-        const finalTranscript = latestTranscriptRef.current.trim();
-        latestTranscriptRef.current = '';
-        if (finalTranscript) {
-          setTimeout(() => handleSendMessage(finalTranscript), 80);
-        }
-      };
-
-      recognition.start();
+      const compressed = await compressImageForMaya(file);
+      setPendingImage(compressed);
+      playHeroSound('tap', !autoVoiceEnabledRef.current);
     } catch (err) {
-      console.error('Mic error:', err);
-      setIsListening(false);
+      toast.error(err instanceof Error ? err.message : 'Imeshindikana kusoma picha hii.');
     }
   };
 
@@ -1447,6 +1177,7 @@ export default function MayaAIChat() {
       }
     }
   };
+  handleSendMessageRef.current = handleSendMessage;
 
   const handleConfirmAction = async (msgId: string, details: any, confirmed: boolean) => {
     if (!confirmed) {

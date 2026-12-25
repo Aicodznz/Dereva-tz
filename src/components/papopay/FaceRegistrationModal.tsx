@@ -22,7 +22,10 @@ import {
   Flashlight,
   Hand,
   CreditCard,
-  MapPin
+  MapPin,
+  Sun,
+  ArrowLeft,
+  ArrowRight
 } from 'lucide-react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricFaceCanvas, FaceTrackResult } from './BiometricFaceCanvas';
@@ -34,6 +37,7 @@ import {
   extractFaceBiometrics,
   FaceTemplateEntry,
   matchFaceDescriptor,
+  maskBiometricOwnerHint,
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
 import {
@@ -169,6 +173,9 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchEnabled, setTorchEnabled] = useState(false);
+  const [screenLightOn, setScreenLightOn] = useState(false);
+  const effectiveScreenLight =
+    step === 'camera_capture' && cameraFacing === 'user' && (screenLightOn || liveLux < 34);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -342,7 +349,8 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         setStep('camera_capture');
         setStageIndex(0);
         setCapturedTemplates([]);
-        const msg = `Tahadhari: Uso huu tayari umesajiliwa na ${dupCheck.candidate.name} (${dupCheck.candidate.phone}). Kila uso una akaunti yake.`;
+        const ownerHint = maskBiometricOwnerHint(dupCheck.candidate.name, dupCheck.candidate.phone);
+        const msg = `Tahadhari: Uso huu tayari umesajiliwa kwenye akaunti nyingine (${ownerHint}). Kila uso una akaunti yake.`;
         setCaptureError(msg);
         toast.error(msg, { duration: 6000 });
         speak('Uso huu tayari umesajiliwa na mteja mwingine kwenye mfumo.');
@@ -362,26 +370,39 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
           }),
         });
         const srvDupJson = await srvDupRes.json().catch(() => null);
-        if (srvDupJson?.biometricExists) {
-          const ownNorm = normalizeTzPhone(phone);
-          const hintNorm = String(srvDupJson.maskedHint || '');
-          const likelySamePhone =
-            ownNorm.length >= 6 &&
-            hintNorm.includes(ownNorm.slice(0, 4)) &&
-            hintNorm.includes(ownNorm.slice(-2));
-          if (!likelySamePhone) {
-            setStep('camera_capture');
-            setStageIndex(0);
-            setCapturedTemplates([]);
-            const msg = String(srvDupJson.message || 'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay.');
-            setCaptureError(msg);
-            toast.error(msg, { duration: 6000 });
-            speak('Uso huu tayari umesajiliwa kwenye akaunti nyingine.');
-            return;
-          }
+        if (!srvDupRes.ok || !srvDupJson?.ok) {
+          setStep('camera_capture');
+          setStageIndex(0);
+          setCapturedTemplates([]);
+          const msg = String(
+            srvDupJson?.error || 'Imeshindwa kukagua usajili wa uso kwenye seva. Hakikisha una mtandao kisha jaribu tena.'
+          );
+          setCaptureError(msg);
+          toast.error(msg, { duration: 6000 });
+          speak('Imeshindwa kukagua uso kwenye seva. Tafadhali jaribu tena.');
+          return;
+        }
+        if (srvDupJson.biometricExists) {
+          setStep('camera_capture');
+          setStageIndex(0);
+          setCapturedTemplates([]);
+          const hintSuffix = srvDupJson.maskedHint ? ` (${srvDupJson.maskedHint})` : '';
+          const msg = `${String(srvDupJson.message || 'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay.')}${hintSuffix}`;
+          setCaptureError(msg);
+          toast.error(msg, { duration: 6000 });
+          speak('Uso huu tayari umesajiliwa kwenye akaunti nyingine.');
+          return;
         }
       } catch (err) {
-        console.warn('[FaceRegistrationModal] Server duplicate check skipped:', err);
+        console.warn('[FaceRegistrationModal] Server duplicate check failed:', err);
+        setStep('camera_capture');
+        setStageIndex(0);
+        setCapturedTemplates([]);
+        const msg = 'Imeshindwa kukagua usajili wa uso kwenye seva. Hakikisha una mtandao kisha jaribu tena.';
+        setCaptureError(msg);
+        toast.error(msg, { duration: 6000 });
+        speak('Hakuna muunganisho wa seva. Tafadhali jaribu tena.');
+        return;
       }
 
       setAnalysisProgress(85);
@@ -479,7 +500,7 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         return;
       }
 
-      if (extraction.antiSpoof && !extraction.antiSpoof.ok && extraction.antiSpoof.antiSpoofScore < 40) {
+      if (extraction.antiSpoof && !extraction.antiSpoof.ok) {
         const spoofMsg = `Ulinzi wa Usajili: ${extraction.antiSpoof.hint}.`;
         setCaptureError(spoofMsg);
         if (manualTrigger) toast.error(spoofMsg);
@@ -561,10 +582,10 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       stageConditionMet = info.usingRealLandmarks && (info.isSmiling || info.smileScore >= 0.38);
     } else if (stage.id === 'turn_right') {
       stageConditionMet =
-        info.usingRealLandmarks && (cameraFacing === 'user' ? info.headYaw >= 9 : info.headYaw <= -9);
+        info.usingRealLandmarks && (cameraFacing === 'user' ? info.headYaw >= 15 : info.headYaw <= -15);
     } else if (stage.id === 'turn_left') {
       stageConditionMet =
-        info.usingRealLandmarks && (cameraFacing === 'user' ? info.headYaw <= -9 : info.headYaw >= 9);
+        info.usingRealLandmarks && (cameraFacing === 'user' ? info.headYaw <= -15 : info.headYaw >= 15);
     }
 
     if (stageConditionMet) {
@@ -590,13 +611,25 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
 
       setStep('analyzing_mesh');
       setAnalysisProgress(25);
-      const extraction = await extractFaceBiometrics(dataUrl, { mirrored: false, requireSingleFace: true });
+      const extraction = await extractFaceBiometrics(dataUrl, {
+        mirrored: false,
+        requireSingleFace: true,
+        enforceQuality: true,
+      });
       if (!extraction.ok) {
         setStep('camera_capture');
         setCaptureError(extraction.message);
         toast.error(extraction.message, { icon: '⚠️' });
         return;
       }
+      if (extraction.antiSpoof && !extraction.antiSpoof.ok) {
+        const spoofMsg = `Picha imekataliwa: ${extraction.antiSpoof.hint}. Tafadhali tumia picha halisi au kamera ya moja kwa moja.`;
+        setStep('camera_capture');
+        setCaptureError(spoofMsg);
+        toast.error(spoofMsg, { icon: '🛡️' });
+        return;
+      }
+      toast.info('Umesajili picha 1. Kwa usahihi zaidi, kamilisha skani ya kamera ya hatua 5 baadaye.');
 
       await finalizeBiometricEnrollment(
         [
@@ -620,12 +653,26 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[2800] flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl overflow-y-auto">
+      <div
+        className={`fixed inset-0 z-[2800] flex items-center justify-center p-4 backdrop-blur-xl overflow-y-auto transition-colors duration-300 ${
+          effectiveScreenLight ? 'bg-white/90' : 'bg-black/85'
+        }`}
+      >
+        {effectiveScreenLight && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.96)_0%,rgba(241,245,249,0.88)_60%,rgba(255,255,255,0.98)_100%)]"
+          />
+        )}
         <motion.div
           initial={{ opacity: 0, scale: 0.94, y: 15 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.94, y: 15 }}
-          className="relative w-full max-w-md bg-[#0b1120] border border-cyan-500/40 rounded-[32px] overflow-hidden shadow-2xl shadow-cyan-950/80 flex flex-col text-white my-auto"
+          className={`relative w-full max-w-md bg-[#0b1120] border rounded-[32px] overflow-hidden flex flex-col text-white my-auto transition-shadow duration-300 ${
+            effectiveScreenLight
+              ? 'border-white/80 shadow-[0_0_90px_rgba(255,255,255,0.9)]'
+              : 'border-cyan-500/40 shadow-2xl shadow-cyan-950/80'
+          }`}
         >
           {/* Header */}
           <div className="p-5 pb-3 flex items-center justify-between border-b border-white/10 bg-[#0e1628]">
@@ -882,27 +929,46 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                     <SwitchCamera className="w-3.5 h-3.5" />
                     <span>Kamera: {cameraFacing === 'user' ? 'Mbele (Selfie)' : 'Nyuma (Wakala/POS)'}</span>
                   </button>
-                  {torchSupported && cameraFacing === 'environment' && (
+                  {cameraFacing === 'user' ? (
                     <button
                       type="button"
-                      onClick={toggleTorch}
-                      className={`px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer ${
-                        torchEnabled
-                          ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                      onClick={() => setScreenLightOn((prev) => !prev)}
+                      className={`px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        effectiveScreenLight
+                          ? 'bg-amber-300 text-neutral-950 border-amber-200 shadow-sm'
                           : 'bg-white/5 hover:bg-white/10 border-white/10 text-amber-300'
                       }`}
                     >
-                      <Flashlight className="w-3.5 h-3.5" />
-                      <span>{torchEnabled ? 'Tochi ON' : 'Tochi'}</span>
+                      <Sun className="w-3.5 h-3.5" />
+                      <span>{effectiveScreenLight ? 'Mwanga ON' : 'Mwanga'}</span>
                     </button>
+                  ) : (
+                    torchSupported && (
+                      <button
+                        type="button"
+                        onClick={toggleTorch}
+                        className={`px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer ${
+                          torchEnabled
+                            ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                            : 'bg-white/5 hover:bg-white/10 border-white/10 text-amber-300'
+                        }`}
+                      >
+                        <Flashlight className="w-3.5 h-3.5" />
+                        <span>{torchEnabled ? 'Tochi ON' : 'Tochi'}</span>
+                      </button>
+                    )
                   )}
                 </div>
 
                 {/* Live Camera Viewport */}
                 <div
                   className={`relative w-64 h-64 rounded-full overflow-hidden border-4 ${
-                    liveQualityOk && isFaceReady ? 'border-emerald-400/80' : 'border-cyan-500/60'
-                  } bg-black flex items-center justify-center shadow-2xl shadow-cyan-950/60 transition-colors`}
+                    effectiveScreenLight
+                      ? 'border-white shadow-[0_0_60px_rgba(255,255,255,0.85)]'
+                      : liveQualityOk && isFaceReady
+                      ? 'border-emerald-400/80 shadow-2xl shadow-cyan-950/60'
+                      : 'border-cyan-500/60 shadow-2xl shadow-cyan-950/60'
+                  } bg-black flex items-center justify-center transition-all duration-300`}
                 >
                   <video
                     ref={videoRef}
@@ -935,6 +1001,18 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
                   />
 
                   <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                    {activeStage.id === 'turn_right' && (
+                      <div className="absolute right-3 flex items-center gap-1 px-2 py-1 rounded-full bg-cyan-500/85 text-neutral-950 font-black text-[10px] shadow-lg animate-pulse">
+                        <span>Kulia</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </div>
+                    )}
+                    {activeStage.id === 'turn_left' && (
+                      <div className="absolute left-3 flex items-center gap-1 px-2 py-1 rounded-full bg-cyan-500/85 text-neutral-950 font-black text-[10px] shadow-lg animate-pulse">
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Kushoto</span>
+                      </div>
+                    )}
                     <span
                       className={`absolute bottom-3 text-[9px] font-mono px-2.5 py-0.5 rounded-full border ${
                         isFaceReady && liveQualityOk

@@ -1,6 +1,7 @@
 import { showConfirm } from '../lib/confirmDialog';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { db } from '../firebase';
+import { debugLog } from '../utils/logger';
 import { 
   collection, doc, getDocs, getDoc, setDoc, addDoc, updateDoc, deleteDoc, query, where, serverTimestamp 
 } from 'firebase/firestore';
@@ -225,7 +226,7 @@ export default function ARTourCreator({ vendorProfile }: ARTourCreatorProps) {
       setCameraStream(stream);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        videoRef.current.play().catch(e => console.log("Play interrupted:", e));
+        videoRef.current.play().catch(e => debugLog("Play interrupted:", e));
       }
     } catch (err: any) {
       console.warn("Camera access failed or blocked in preview:", err);

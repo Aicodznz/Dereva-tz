@@ -6,7 +6,7 @@ import {
   VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, 
   Clock, Coins, Plus, Trash2, ArrowRight, User, LogOut, 
-  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users, Lock, Edit3, AlertTriangle, Radio, Camera, SwitchCamera, Flashlight
+  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users, Lock, Edit3, AlertTriangle, Radio, Camera, SwitchCamera, Flashlight, Sun
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
@@ -26,6 +26,7 @@ import {
 import { captureFrozenVideoCanvas, ensureFaceModelsLoaded, FaceTemplateEntry, normalizeTzPhone } from '../../lib/faceBiometrics';
 import { ensurePalmModelsLoaded, PalmTemplateEntry } from '../../lib/palmBiometrics';
 import { prefetchFaceModels, prefetchPalmModels, triggerSwModelPrecache } from '../../lib/biometricPreload';
+import { createUniqueTxId } from '../../lib/biometricTxId';
 import {
   getBiometricRequestHeaders,
   subscribeEnrolledFaceCustomers,
@@ -285,6 +286,20 @@ export default function MerchantPOSDashboard() {
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchEnabled, setTorchEnabled] = useState(false);
+  const [screenLightOn, setScreenLightOn] = useState(false);
+  const effectiveScreenLight = isCameraOpen && cameraFacing === 'user' && (screenLightOn || liveTrack.brightness < 34);
+
+  // Security auto-expiry: clear matched biometric payer & PIN after 90s so an abandoned checkout cannot be reused
+  useEffect(() => {
+    if (!pendingCheckoutPayer) return;
+    const expiryTimer = setTimeout(() => {
+      setPendingCheckoutPayer(null);
+      setCustomerPinInput('');
+      setShowPinModal(false);
+      toast.info('Muda wa uthibitisho wa uso umeisha. Skani mteja tena kwa usalama.');
+    }, 90000);
+    return () => clearTimeout(expiryTimer);
+  }, [pendingCheckoutPayer?.id, pendingCheckoutPayer?.biometricAssertionToken]);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const isCameraOpenRef = useRef<boolean>(false);
   isCameraOpenRef.current = isCameraOpen;
@@ -956,6 +971,7 @@ export default function MerchantPOSDashboard() {
           mirrored: false,
           maxDistance: 0.47,
           enforceQuality: true,
+          enforceAntiSpoof: true,
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {
             blinkCount: Math.max(liveTrack.blinkCount, activeChallenge.completed ? 1 : 0),
@@ -983,6 +999,7 @@ export default function MerchantPOSDashboard() {
         }
 
         if (res.status === 'spoof_suspected') {
+          try { navigator.vibrate?.([100, 60, 100]); } catch {}
           toast.warning(res.message || 'Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.');
           speak('Tafadhali tabasamu kidogo au pepesa macho.');
           setVerificationPhase('idle');
@@ -1169,7 +1186,7 @@ export default function MerchantPOSDashboard() {
       const txId =
         pendingCheckoutTxIdRef.current?.signature === txSignature
           ? pendingCheckoutTxIdRef.current.txId
-          : `POS-NFC-${Math.floor(100000 + Math.random() * 900000)}`;
+          : createUniqueTxId('POS-NFC');
       pendingCheckoutTxIdRef.current = { signature: txSignature, txId };
       try {
         const headers = await getBiometricRequestHeaders();
@@ -1301,7 +1318,7 @@ export default function MerchantPOSDashboard() {
     const txId =
       pendingCheckoutTxIdRef.current?.signature === bioSig
         ? pendingCheckoutTxIdRef.current.txId
-        : `POS-SALE-${Math.floor(100000 + Math.random() * 900000)}`;
+        : createUniqueTxId('POS-SALE');
     pendingCheckoutTxIdRef.current = { signature: bioSig, txId };
 
     try {
@@ -2112,8 +2129,12 @@ export default function MerchantPOSDashboard() {
                 )}
               </div>
             ) : (
-            <div className={`relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 bg-black flex items-center justify-center shadow-2xl ${
-              biometricMode === 'palm' ? 'border-emerald-500/45 shadow-emerald-950/50' : 'border-cyan-500/40 shadow-cyan-950/60'
+            <div className={`relative w-full aspect-video sm:aspect-[4/3] rounded-3xl overflow-hidden border-4 bg-black flex items-center justify-center transition-all duration-300 ${
+              effectiveScreenLight
+                ? 'border-white shadow-[0_0_55px_rgba(255,255,255,0.75)] ring-4 ring-white/60'
+                : biometricMode === 'palm'
+                ? 'border-emerald-500/45 shadow-2xl shadow-emerald-950/50'
+                : 'border-cyan-500/40 shadow-2xl shadow-cyan-950/60'
             }`}>
               <video
                 ref={videoRef}
@@ -2238,19 +2259,34 @@ export default function MerchantPOSDashboard() {
                       <SwitchCamera className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">{cameraFacing === 'user' ? 'Mbele' : 'Nyuma'}</span>
                     </button>
-                    {torchSupported && cameraFacing === 'environment' && (
+                    {cameraFacing === 'user' ? (
                       <button
                         type="button"
-                        onClick={toggleTorch}
-                        className={`px-2 py-1 rounded-xl border text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
-                          torchEnabled
-                            ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                        onClick={() => setScreenLightOn((prev) => !prev)}
+                        className={`px-2 py-1 rounded-xl border text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                          effectiveScreenLight
+                            ? 'bg-amber-300 text-neutral-950 border-amber-200'
                             : 'bg-black/80 hover:bg-black/95 border-white/15 text-amber-300'
                         }`}
-                        title="Washa/Zima Tochi ya Kamera"
+                        title="Washa/Zima Mwanga wa Skrini (Usiku)"
                       >
-                        <Flashlight className="w-3.5 h-3.5" />
+                        <Sun className="w-3.5 h-3.5" />
                       </button>
+                    ) : (
+                      torchSupported && (
+                        <button
+                          type="button"
+                          onClick={toggleTorch}
+                          className={`px-2 py-1 rounded-xl border text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
+                            torchEnabled
+                              ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                              : 'bg-black/80 hover:bg-black/95 border-white/15 text-amber-300'
+                          }`}
+                          title="Washa/Zima Tochi ya Kamera"
+                        >
+                          <Flashlight className="w-3.5 h-3.5" />
+                        </button>
+                      )
                     )}
                     <button
                       type="button"
@@ -2845,6 +2881,15 @@ export default function MerchantPOSDashboard() {
                   </span>
                 </div>
               </div>
+
+              {activeBillTotal >= 100000 && (
+                <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-[11px] text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                  <span>
+                    Malipo makubwa: Hakikisha jina la duka na kiasi <strong>TZS {activeBillTotal.toLocaleString()}</strong> viko sahihi kabla ya kuweka PIN.
+                  </span>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-neutral-300 block">

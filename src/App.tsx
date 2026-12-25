@@ -1,5 +1,5 @@
 import React, { Suspense } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
 import { LanguageProvider } from './LanguageContext';
 import { CartProvider } from './CartContext';
@@ -16,6 +16,7 @@ import { PresenceAndActivityMonitor } from './components/PresenceAndActivityMoni
 import { lazyWithRetry } from './lib/lazyWithRetry';
 import { prefetchAllBiometricModels, scheduleIdleBiometricPrefetch } from './lib/biometricPreload';
 import SplashScreen, { PapoMiniLoader } from './components/SplashScreen';
+import ErrorBoundary from './components/ErrorBoundary';
 
 const RoleSelection = lazyWithRetry(() => import('./components/RoleSelection'));
 const Profile = lazyWithRetry(() => import('./components/Profile'));
@@ -162,6 +163,7 @@ function AppContent() {
   const { user, profile, loading } = useAuth();
   const { config, loading: configLoading } = useBusinessConfig();
   const location = useLocation();
+  const navigate = useNavigate();
 
   React.useEffect(() => {
     const isDarkMode = document.documentElement.classList.contains('dark');
@@ -211,6 +213,11 @@ function AppContent() {
       {!bypassSplash && <SplashScreen isAppLoading={loading || configLoading} />}
       <PresenceAndActivityMonitor />
       <ScrollToTop />
+      <ErrorBoundary
+        variant="fullscreen"
+        resetKey={location.pathname}
+        onNavigateHome={() => navigate('/')}
+      >
       <Suspense fallback={<RouteLoadingFallback />}>
       <Routes>
         {/* Auth & Tokenized Standalone Routes (No Layout) */}
@@ -288,6 +295,7 @@ function AppContent() {
         </Route>
       </Routes>
       </Suspense>
+      </ErrorBoundary>
       <OfflineIndicatorBanner />
     </>
   );

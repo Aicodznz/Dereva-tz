@@ -1,5 +1,6 @@
 import { storage } from '../firebase';
 import { ref, uploadBytesResumable, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
+import { debugLog } from '../utils/logger';
 
 export type BucketName = 'profiles' | 'vendors' | 'products' | 'reviews';
 
@@ -42,7 +43,7 @@ export const storageService = {
 
       // Check if Cloudinary is configured
       if (cloudName && uploadPreset) {
-        console.log(`Using Cloudinary with cloudName: ${cloudName} and preset: ${uploadPreset}`);
+        debugLog(`Using Cloudinary with cloudName: ${cloudName} and preset: ${uploadPreset}`);
         return new Promise((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', `https://api.cloudinary.com/v1_1/${cloudName}/upload`, true);
@@ -81,7 +82,7 @@ export const storageService = {
         });
       }
 
-      console.log("Cloudinary not configured. Falling back to Firebase Storage.");
+      debugLog("Cloudinary not configured. Falling back to Firebase Storage.");
       const storageRef = ref(storage, `${bucket}/${path}`);
       
       // Use uploadBytes instead of uploadBytesResumable for better compatibility in some environments

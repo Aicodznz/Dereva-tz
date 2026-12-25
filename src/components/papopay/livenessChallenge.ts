@@ -115,15 +115,25 @@ export function evaluateFaceChallengeFrame(
 
   if (challenge.kind === 'turn_head') {
     const yaw = Number(frame.yawDeg || 0);
-    const seenLeft = Boolean(challenge.seenLeft || yaw <= -8);
-    const seenRight = Boolean(challenge.seenRight || yaw >= 8);
-    if (seenLeft || seenRight) {
+    const seenLeft = Boolean(challenge.seenLeft || yaw <= -16);
+    const seenRight = Boolean(challenge.seenRight || yaw >= 16);
+    const turnedEnough = seenLeft || seenRight;
+    const returnedCenter = turnedEnough && Math.abs(yaw) <= 8;
+    if (returnedCenter) {
       return {
         ...challenge,
         seenLeft,
         seenRight,
         progress: challenge.targetCount,
         completed: true,
+      };
+    }
+    if (seenLeft !== Boolean(challenge.seenLeft) || seenRight !== Boolean(challenge.seenRight)) {
+      return {
+        ...challenge,
+        seenLeft,
+        seenRight,
+        subHintSw: 'Vizuri! Sasa rudisha uso katikati ya kamera',
       };
     }
     return challenge;

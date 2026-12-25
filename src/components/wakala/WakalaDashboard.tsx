@@ -9,7 +9,7 @@ import {
   LogOut, Wallet, Building2, Sliders, MapPin, Phone,
   Zap, Droplets, Tv, Send, FileText, ChevronRight, Camera,
   AlertTriangle, SwitchCamera, ChevronDown, ChevronUp, Users, CreditCard,
-  Lock, KeyRound, Download, Copy, Upload, Hand, Flashlight
+  Lock, KeyRound, Download, Copy, Upload, Hand, Flashlight, Sun
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
@@ -34,6 +34,7 @@ import {
   extractFaceBiometrics,
   FaceTemplateEntry,
   matchFaceDescriptor,
+  maskBiometricOwnerHint,
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
 import {
@@ -46,6 +47,7 @@ import {
   prefetchPalmModels,
   triggerSwModelPrecache,
 } from '../../lib/biometricPreload';
+import { createUniqueTxId } from '../../lib/biometricTxId';
 import {
   BiometricEnrollmentMeta,
   getBiometricRequestHeaders,
@@ -268,7 +270,7 @@ export default function WakalaDashboard() {
     if (pendingWakalaTxIdRef.current?.signature === signature) {
       return pendingWakalaTxIdRef.current.txId;
     }
-    const nextId = `${prefix}-${Math.floor(10000 + Math.random() * 89999)}`;
+    const nextId = createUniqueTxId(prefix);
     pendingWakalaTxIdRef.current = { signature, txId: nextId };
     return nextId;
   };
@@ -675,8 +677,25 @@ export default function WakalaDashboard() {
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const [torchSupported, setTorchSupported] = useState<boolean>(false);
   const [torchEnabled, setTorchEnabled] = useState<boolean>(false);
+  const [screenLightOn, setScreenLightOn] = useState<boolean>(false);
+
+  // Security auto-expiry: clear matched biometric identity & PIN after 90s so an abandoned counter session cannot be reused
+  useEffect(() => {
+    if (!matchedCustomer) return;
+    const expiryTimer = setTimeout(() => {
+      setMatchedCustomer(null);
+      setActiveSubject(null);
+      setEnteredPin('');
+      setIsPinModalOpen(false);
+      setCashInIdentityConfirmed(false);
+      setSearchState('idle_no_face');
+      toast.info('Muda wa uthibitisho wa uso umeisha. Skani mteja tena kwa usalama.');
+    }, 90000);
+    return () => clearTimeout(expiryTimer);
+  }, [matchedCustomer?.id, matchedCustomer?.biometricAssertionToken]);
   const [isMetricsCollapsed, setIsMetricsCollapsed] = useState<boolean>(false);
   const [isCameraOpen, setIsCameraOpen] = useState<boolean>(false);
+  const effectiveScreenLight = isCameraOpen && cameraFacing === 'user' && (screenLightOn || liveLux < 34);
   const isCameraOpenRef = useRef<boolean>(false);
   const cameraStartedAtRef = useRef<number>(0);
 
@@ -1240,6 +1259,7 @@ export default function WakalaDashboard() {
         mirrored: false, // frozenCanvas was already mirrored when captured
         maxDistance: 0.47,
         enforceQuality: true,
+        enforceAntiSpoof: true,
         requireLiveness: requireSmileOrBlink,
         livenessSignals: {
           blinkCount: blinkSnap,
@@ -1276,6 +1296,7 @@ export default function WakalaDashboard() {
         setSearchState('idle_no_face');
         setMatchedCustomer(null);
         setActiveSubject(null);
+        try { navigator.vibrate?.([100, 60, 100]); } catch {}
         speak("Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.");
         toast.warning(result.message || "Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.", { icon: '👁️' });
         return;
@@ -1994,11 +2015,63 @@ export default function WakalaDashboard() {
       );
       const dupCheck = matchFaceDescriptor(descriptor, otherEnrolled, 0.47);
       if (dupCheck.matched && dupCheck.candidate) {
+        const ownerHint = maskBiometricOwnerHint(dupCheck.candidate.name, dupCheck.candidate.phone);
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate([100, 60, 100]);
+        }
         toast.warning(
-          `Uso huu tayari umesajiliwa kwa jina la ${dupCheck.candidate.name} (${dupCheck.candidate.phone}).`,
+          `Uso huu tayari umesajiliwa kwenye akaunti nyingine (${ownerHint}).`,
           { duration: 6000 }
         );
-        speak(`Uso huu tayari umesajiliwa kwa ${dupCheck.candidate.name.split(' ')[0]}.`);
+        speak('Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay.');
+        setIsRegisteringCustomer(false);
+        return;
+      }
+
+      // Authoritative server-side duplicate face check (excludes this phone number so re-enrollment works cleanly)
+      try {
+        const srvDupRes = await fetch('/api/auth/check-biometric-duplicate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'face',
+            descriptor,
+            ...(normPhone ? { excludePhone: normPhone } : {}),
+          }),
+        });
+        const srvDupJson = await srvDupRes.json().catch(() => null);
+        if (!srvDupRes.ok || !srvDupJson?.ok) {
+          toast.error(
+            String(
+              srvDupJson?.error ||
+                'Imeshindwa kukagua usajili wa uso kwenye seva. Hakikisha una mtandao kisha jaribu tena.'
+            ),
+            { duration: 6000 }
+          );
+          speak('Imeshindwa kukagua uso kwenye seva. Tafadhali jaribu tena.');
+          setIsRegisteringCustomer(false);
+          return;
+        }
+        if (srvDupJson.biometricExists) {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate([100, 60, 100]);
+          }
+          const hintSuffix = srvDupJson.maskedHint ? ` (${srvDupJson.maskedHint})` : '';
+          toast.warning(
+            `${String(srvDupJson.message || 'Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay.')}${hintSuffix}`,
+            { duration: 6000 }
+          );
+          speak('Uso huu tayari umesajiliwa kwenye akaunti nyingine.');
+          setIsRegisteringCustomer(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('[WakalaDashboard] Server duplicate face check failed:', err);
+        toast.error(
+          'Imeshindwa kukagua usajili wa uso kwenye seva. Hakikisha una mtandao kisha jaribu tena.',
+          { duration: 6000 }
+        );
+        speak('Hakuna muunganisho wa seva. Tafadhali jaribu tena.');
         setIsRegisteringCustomer(false);
         return;
       }
@@ -2948,7 +3021,13 @@ export default function WakalaDashboard() {
             <div className={`lg:col-span-6 flex flex-col space-y-4 ${
               mobileTab === 'camera' || mobileTab === 'customers' ? 'flex' : 'hidden lg:flex'
             }`}>
-              <div className={`relative w-full min-h-[290px] sm:min-h-[340px] aspect-[4/3] rounded-3xl overflow-hidden border-2 ${biometricMode === 'palm' ? 'border-teal-400/50' : 'border-emerald-500/40'} bg-black flex items-center justify-center shadow-2xl shadow-emerald-950/60`}>
+              <div className={`relative w-full min-h-[290px] sm:min-h-[340px] aspect-[4/3] rounded-3xl overflow-hidden border-2 transition-all duration-300 ${
+                effectiveScreenLight
+                  ? 'border-white shadow-[0_0_55px_rgba(255,255,255,0.75)] ring-4 ring-white/60'
+                  : biometricMode === 'palm'
+                  ? 'border-teal-400/50 shadow-2xl shadow-emerald-950/60'
+                  : 'border-emerald-500/40 shadow-2xl shadow-emerald-950/60'
+              } bg-black flex items-center justify-center`}>
                 <video
                   ref={videoRef}
                   playsInline
@@ -3087,20 +3166,36 @@ export default function WakalaDashboard() {
                   {/* Camera Flip / Torch / Close Buttons */}
                   {isCameraOpen && (
                     <div className="pointer-events-auto flex items-center gap-1.5">
-                      {torchSupported && cameraFacing === 'environment' && (
+                      {cameraFacing === 'user' ? (
                         <button
                           type="button"
-                          onClick={toggleTorch}
+                          onClick={() => setScreenLightOn((prev) => !prev)}
                           className={`px-2.5 py-1 rounded-full backdrop-blur-md border flex items-center gap-1 text-[10px] sm:text-[11px] font-bold shadow-lg cursor-pointer active:scale-95 transition-all ${
-                            torchEnabled
-                              ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                            effectiveScreenLight
+                              ? 'bg-amber-300 text-neutral-950 border-amber-200'
                               : 'bg-black/70 hover:bg-black/90 text-amber-300 border-white/15'
                           }`}
-                          title="Washa / Zima Tochi"
+                          title="Washa / Zima Mwanga wa Skrini (Usiku)"
                         >
-                          <Flashlight className="w-3.5 h-3.5 shrink-0" />
-                          <span className="hidden sm:inline">{torchEnabled ? 'Tochi ON' : 'Tochi'}</span>
+                          <Sun className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">{effectiveScreenLight ? 'Mwanga ON' : 'Mwanga'}</span>
                         </button>
+                      ) : (
+                        torchSupported && (
+                          <button
+                            type="button"
+                            onClick={toggleTorch}
+                            className={`px-2.5 py-1 rounded-full backdrop-blur-md border flex items-center gap-1 text-[10px] sm:text-[11px] font-bold shadow-lg cursor-pointer active:scale-95 transition-all ${
+                              torchEnabled
+                                ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                                : 'bg-black/70 hover:bg-black/90 text-amber-300 border-white/15'
+                            }`}
+                            title="Washa / Zima Tochi"
+                          >
+                            <Flashlight className="w-3.5 h-3.5 shrink-0" />
+                            <span className="hidden sm:inline">{torchEnabled ? 'Tochi ON' : 'Tochi'}</span>
+                          </button>
+                        )
                       )}
                       <button
                         type="button"

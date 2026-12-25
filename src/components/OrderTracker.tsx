@@ -7,6 +7,7 @@ import { SmoothDriverMarker } from './map/SmoothDriverMarker';
 import { db } from '../firebase';
 import { doc, onSnapshot, getDoc } from 'firebase/firestore';
 import { Order } from '../types';
+import { debugLog } from '../utils/logger';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ChevronLeft, 
@@ -116,7 +117,7 @@ export default function OrderTracker({ order, onBack }: OrderTrackerProps) {
             const lat = parseFloat(data[0].lat);
             const lon = parseFloat(data[0].lon);
             setCustomerLocation([lat, lon]);
-            console.log(`[Geocoding] Found coordinates for "${order.deliveryAddress}": [${lat}, ${lon}]`);
+            debugLog(`[Geocoding] Found coordinates for "${order.deliveryAddress}": [${lat}, ${lon}]`);
           } else {
             setCustomerLocation([-6.7924, 39.2083]); // Mock location in Dar
           }

@@ -384,7 +384,7 @@ export function evaluateFaceRoiQuality(
   let hint = 'Uso uko tayari';
   let ok = true;
 
-  if (brightness < 10) {
+  if (brightness < 16) {
     ok = false;
     hint = 'Mwanga ni mdogo sana — washa mwanga';
   } else if (brightness > 96) {
@@ -396,7 +396,7 @@ export function evaluateFaceRoiQuality(
   } else if (relWidth > 0.84) {
     ok = false;
     hint = 'Rudi nyuma kidogo';
-  } else if (sharpness < 8) {
+  } else if (sharpness < 14) {
     ok = false;
     hint = 'Picha ina ukungu — tulia sekunde 1';
   } else if (Math.abs(pose.yawDeg) > maxYaw) {
@@ -1362,3 +1362,29 @@ export function matchFaceDescriptor<T extends BiometricCandidate>(
     reason: 'matched'
   };
 }
+
+/**
+ * Masks an existing account owner's name and phone number for privacy-safe duplicate biometric warnings.
+ * Matches server-side format: e.g. "J**** (0712***89)".
+ */
+export function maskBiometricOwnerHint(name?: string, phone?: string): string {
+  const cleanName = String(name || '').trim();
+  const maskedName = cleanName
+    ? `${cleanName.slice(0, 1)}${'*'.repeat(Math.min(4, Math.max(2, cleanName.length - 1)))}`
+    : 'Mteja';
+  const normDigits = String(phone || '').replace(/\D/g, '');
+  const digits =
+    normDigits.startsWith('255') && normDigits.length >= 12
+      ? `0${normDigits.slice(-9)}`
+      : normDigits.length === 9 && /^[67]/.test(normDigits)
+      ? `0${normDigits}`
+      : normDigits;
+  const maskedPhone =
+    digits.length >= 6
+      ? `${digits.slice(0, 4)}***${digits.slice(-2)}`
+      : digits
+      ? `***${digits.slice(-2)}`
+      : '';
+  return maskedPhone ? `${maskedName} (${maskedPhone})` : maskedName;
+}
+

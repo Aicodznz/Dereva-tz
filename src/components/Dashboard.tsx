@@ -2,6 +2,8 @@ import React, { Suspense } from 'react';
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
+import ErrorBoundary from './ErrorBoundary';
+import { PapoMiniLoader } from './SplashScreen';
 
 const CustomerDashboard = lazyWithRetry(() => import('./CustomerDashboard'));
 const VendorDashboard = lazyWithRetry(() => import('./VendorDashboard'));
@@ -22,11 +24,11 @@ function DashboardRoleFallback() {
 export default function Dashboard() {
   const { user, profile, loading } = useAuth();
 
-  if (loading) return <div className="flex items-center justify-center h-64">Loading...</div>;
+  if (loading) return <PapoMiniLoader label="Inathibitisha akaunti..." />;
 
   if (!user) return <Navigate to="/login" replace />;
 
-  if (!profile) return <div className="flex items-center justify-center h-64">Inapakia wasifu wako...</div>;
+  if (!profile) return <PapoMiniLoader label="Inapakia wasifu wako..." />;
 
   const role = String(profile.role || '').toLowerCase();
   const emailLower = String(profile.email || user.email || '').toLowerCase();
@@ -78,5 +80,13 @@ export default function Dashboard() {
     }
   };
 
-  return <Suspense fallback={<DashboardRoleFallback />}>{renderRoleView()}</Suspense>;
+  return (
+    <ErrorBoundary
+      variant="inline"
+      resetKey={`${role}:${profile.category || ''}:${profile.driverType || ''}`}
+      sectionLabel="dashibodi"
+    >
+      <Suspense fallback={<DashboardRoleFallback />}>{renderRoleView()}</Suspense>
+    </ErrorBoundary>
+  );
 }

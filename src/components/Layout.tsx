@@ -16,6 +16,7 @@ import { useTheme } from '../ThemeContext';
 import { useBusinessConfig } from '../BusinessConfigContext';
 import { resolveVendorModeState } from '../lib/vendorMode';
 import { lazyWithRetry } from '../lib/lazyWithRetry';
+import ErrorBoundary from './ErrorBoundary';
 
 const MayaAIChat = lazyWithRetry(() => import('./MayaAIChat'));
 
@@ -110,7 +111,14 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
       {!isVendorOrAdmin && !isDriverUser && !isLockedShell && !isCarRentalRoute && !isDaladalaRoute && <Header />}
 
       <main className={`flex-1 min-h-0 ${isLockedShell ? 'h-full w-full overflow-hidden overscroll-none p-0' : `max-w-[2400px] mx-auto w-full ${isFullWidthPage ? 'px-0 pt-0' : 'px-2 pt-1.5 md:pt-2 pb-16 md:pb-16 md:px-4 lg:px-6'} relative z-10`}`}>
-        {children || <Outlet />}
+        <ErrorBoundary
+          variant="inline"
+          resetKey={location.pathname}
+          sectionLabel="ukurasa huu"
+          onNavigateHome={() => navigate('/')}
+        >
+          {children || <Outlet />}
+        </ErrorBoundary>
       </main>
 
       {/* Bottom Navigation for Mobile (Sleek, Compact & Low-Profile) */}
@@ -443,10 +451,12 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
         )}
       </AnimatePresence>
 
-      {/* MAYA AI Floating Assistant */}
-      <Suspense fallback={null}>
-        <MayaAIChat />
-      </Suspense>
+      {/* MAYA AI Floating Assistant (bulkhead-isolated so mascot errors never crash browsing or checkout) */}
+      <ErrorBoundary fallback={null} resetKey={location.pathname} sectionLabel="Maya AI">
+        <Suspense fallback={null}>
+          <MayaAIChat />
+        </Suspense>
+      </ErrorBoundary>
     </div>
   );
 }

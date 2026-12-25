@@ -4,6 +4,7 @@ import { doc, updateDoc, serverTimestamp, collection, query, where, getDocs } fr
 import { Ride } from '../types/trip.types';
 import { generateSimulatedRoads, interpolatePoints } from './useRouting';
 import { optimizePapoShareSequence, calculateDistanceBasedPapoShareFare } from '../services/papoShareEngine';
+import { debugLog } from '../utils/logger';
 
 function getBearing(startLat: number, startLng: number, endLat: number, endLng: number): number {
   const radians = Math.PI / 180;
@@ -62,7 +63,7 @@ export function useMatchmaking(ride: Ride | null) {
       if (!isOurSimulation) {
         lastRealLocationUpdateRef.current = Date.now();
         if (!isMockDriver && isTakeoverActive) {
-          console.log("[Watchdog] Received real driver GPS coordinate. Suspending client-side simulation takeover.");
+          debugLog("[Watchdog] Received real driver GPS coordinate. Suspending client-side simulation takeover.");
           setIsTakeoverActive(false);
         }
       }
@@ -102,11 +103,11 @@ export function useMatchmaking(ride: Ride | null) {
 
           const onlineDocs = [...snapOnline.docs, ...snapStatus.docs];
           if (onlineDocs.length > 0) {
-            console.log("[Matchmaking] Real online drivers found. Leaving request pending for manual acceptance by nearby driver.");
+            debugLog("[Matchmaking] Real online drivers found. Leaving request pending for manual acceptance by nearby driver.");
             return;
           }
 
-          console.log("[Simulation] No real online drivers found. Automatching mock driver for simulation fallback...");
+          debugLog("[Simulation] No real online drivers found. Automatching mock driver for simulation fallback...");
           const pickupLat = ride.pickup.lat;
           const pickupLng = ride.pickup.lng;
 
@@ -244,7 +245,7 @@ export function useMatchmaking(ride: Ride | null) {
 
       const runSimulation = (coords: [number, number][]) => {
         let stepIdx = 0;
-        console.log(`[Simulation] Starting approach simulation to pickup. Route steps: ${coords.length}`);
+        debugLog(`[Simulation] Starting approach simulation to pickup. Route steps: ${coords.length}`);
 
         simulationIntervalRef.current = setInterval(async () => {
           if (stepIdx < coords.length) {
@@ -264,7 +265,7 @@ export function useMatchmaking(ride: Ride | null) {
             });
             stepIdx += 1; // Move 1 step at a time every 1.1s for realistic ~54 km/h urban speed
           } else {
-            console.log("[Simulation] Mock Driver arrived at pickup!");
+            debugLog("[Simulation] Mock Driver arrived at pickup!");
             clearInterval(simulationIntervalRef.current);
             simulationIntervalRef.current = null;
 
@@ -321,7 +322,7 @@ export function useMatchmaking(ride: Ride | null) {
                 (c: number[]) => [c[1], c[0]] as [number, number]
               );
               if (coords.length > 0) {
-                console.log("[Simulation] Successfully fetched real roads for driver approach route!");
+                debugLog("[Simulation] Successfully fetched real roads for driver approach route!");
                 const interpolated = interpolatePoints(coords);
                 runSimulation(interpolated);
                 return;
@@ -355,7 +356,7 @@ export function useMatchmaking(ride: Ride | null) {
       if (simulationIntervalRef.current) clearInterval(simulationIntervalRef.current);
 
       const startTripTimer = setTimeout(async () => {
-        console.log("[Simulation] Auto-starting trip to destination...");
+        debugLog("[Simulation] Auto-starting trip to destination...");
         await updateDoc(doc(db, 'rides', rideId), {
           status: 'on_trip',
           startedAt: serverTimestamp(),
@@ -399,12 +400,12 @@ export function useMatchmaking(ride: Ride | null) {
         }
       }
 
-      console.log(`[Simulation] Active trip started. Steps: ${interpolatedTripCoords.length}. Resuming index: ${currentIdx}`);
+      debugLog(`[Simulation] Active trip started. Steps: ${interpolatedTripCoords.length}. Resuming index: ${currentIdx}`);
 
       simulationIntervalRef.current = setInterval(async () => {
         // Pause active movement if client is in the middle of a route recalculation
         if ((rideRef.current as any)?.isRerouting === true) {
-          console.log("[Simulation] Suspended movement tick: waiting for client rerouting...");
+          debugLog("[Simulation] Suspended movement tick: waiting for client rerouting...");
           return;
         }
 
@@ -414,7 +415,7 @@ export function useMatchmaking(ride: Ride | null) {
           // Simulate automatic driver deviation (taking a different turn) at ~35% of the journey
           const hasDeviatedFlag = (rideRef.current as any)?.hasDeviated === true;
           if (!hasDeviatedFlag && currentIdx >= Math.floor(interpolatedTripCoords.length * 0.35) && currentIdx <= Math.floor(interpolatedTripCoords.length * 0.42)) {
-            console.log("[Simulation] Driver is changing path/turning on another road! Simulating deviation...");
+            debugLog("[Simulation] Driver is changing path/turning on another road! Simulating deviation...");
             const devLat = nextCoord[0] + 0.0022; // shift 240 meters away
             const devLng = nextCoord[1] - 0.0022;
             const heading = getBearing(nextCoord[0], nextCoord[1], devLat, devLng);
@@ -446,7 +447,7 @@ export function useMatchmaking(ride: Ride | null) {
           });
           currentIdx += 1; // Advance 1 index per tick every 1.1s for realistic ~54 km/h urban speed
         } else {
-          console.log("[Simulation] Reached destination!");
+          debugLog("[Simulation] Reached destination!");
           clearInterval(simulationIntervalRef.current);
           simulationIntervalRef.current = null;
 

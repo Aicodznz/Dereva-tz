@@ -411,11 +411,22 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
             const spo = cachedNeuralAnalysis.antiSpoof;
             const hist = noseDepthHistoryRef.current;
             let parallaxScore = spo?.depthScore ?? 84;
+            let staticPlanarSuspected = false;
             if (hist.length >= 5) {
               const mean = hist.reduce((s, v) => s + v, 0) / hist.length;
               const std = Math.sqrt(hist.reduce((s, v) => s + (v - mean) * (v - mean), 0) / hist.length);
               parallaxScore = std < 0.0005 ? 48 : Math.min(98, Math.round(76 + Math.min(22, std * 900)));
+              staticPlanarSuspected = hist.length >= 12 && std < 0.00035;
             }
+            const blendedAntiSpoofScore = spo
+              ? Math.round(spo.antiSpoofScore * 0.72 + parallaxScore * 0.28)
+              : parallaxScore;
+            const spoofDetectedNow = staticPlanarSuspected || (spo ? !spo.ok : false);
+            const spoofHintNow = staticPlanarSuspected
+              ? 'Picha iliyoganda bila mwendo wa 3D imegunduliwa — tumia uso wako halisi'
+              : spo
+              ? spo.hint
+              : 'Uso halisi wa 3D umethibitishwa';
             lastDetectedRef.current = true;
             const mappedCx = mapX(nb.x + nb.width / 2);
             const mappedCy = mapY(nb.y + nb.height * 0.48);
@@ -440,9 +451,9 @@ export const BiometricFaceCanvas: React.FC<BiometricFaceCanvasProps> = ({
               qualityScore: q.score,
               qualityHint: q.hint,
               usingRealLandmarks: cachedNeuralAnalysis.landmarks.length === 68,
-              antiSpoofScore: spo ? spo.antiSpoofScore : 86,
-              spoofSuspected: spo ? !spo.ok : false,
-              antiSpoofHint: spo ? spo.hint : 'Uso halisi wa 3D umethibitishwa',
+              antiSpoofScore: blendedAntiSpoofScore,
+              spoofSuspected: spoofDetectedNow,
+              antiSpoofHint: spoofHintNow,
               lowLightBoost: Boolean(cachedNeuralAnalysis.lowLightEnhanced),
               depthParallaxScore: parallaxScore
             };

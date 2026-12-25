@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { debugLog } from '../utils/logger';
 
 export interface RouteStep {
   distance: number;
@@ -312,7 +313,7 @@ export function useRouting(
 
         // If the server-side API returned a fallback, try direct client-side fetch with all waypoints
         if (json.isFallback) {
-          console.log("[useRouting] Server proxy returned a fallback route. Attempting DIRECT client-side browser fetch with waypoints...");
+          debugLog("[useRouting] Server proxy returned a fallback route. Attempting DIRECT client-side browser fetch with waypoints...");
           const directUrls = [
             `https://router.project-osrm.org/route/v1/driving/${allCoordsStr}?overview=full&geometries=geojson&steps=true`,
             `https://routing.openstreetmap.de/routed-car/route/v1/driving/${allCoordsStr}?overview=full&geometries=geojson&steps=true`,
@@ -322,12 +323,12 @@ export function useRouting(
 
           for (const directUrl of directUrls) {
             try {
-              console.log(`[useRouting] Trying direct browser fetch: ${directUrl}`);
+              debugLog(`[useRouting] Trying direct browser fetch: ${directUrl}`);
               const clientRes = await fetch(directUrl);
               if (clientRes.ok) {
                 const clientJson = await clientRes.json();
                 if (clientJson && clientJson.code === "Ok" && clientJson.routes && clientJson.routes.length > 0) {
-                  console.log(`[useRouting] Browser DIRECT fetch succeeded! Real street route found via ${directUrl}`);
+                  debugLog(`[useRouting] Browser DIRECT fetch succeeded! Real street route found via ${directUrl}`);
                   json = clientJson;
                   break;
                 }
@@ -349,7 +350,7 @@ export function useRouting(
           (c: number[]) => [c[1], c[0]] as [number, number],
         );
 
-        console.log(`[useRouting] Successfully fetched multi-stop route from API! Coordinates length: ${coords.length}`);
+        debugLog(`[useRouting] Successfully fetched multi-stop route from API! Coordinates length: ${coords.length}`);
 
         // Ensure the route connects exactly to the pickup and destination points
         if (coords.length > 0) {

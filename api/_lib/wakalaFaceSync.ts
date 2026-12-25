@@ -1657,6 +1657,55 @@ export async function upsertWakalaFaceCustomer(
     } catch {}
   }
 
+  // Enforce authoritative server-side duplicate face check (excludes this account's own docId/phone so re-enrollment works cleanly)
+  if (!isPalmMode && (descriptor || templates?.[0]?.descriptor)) {
+    const probeVec = descriptor || templates?.[0]?.descriptor;
+    const altVec = descriptor && templates?.[0]?.descriptor ? templates[0].descriptor : undefined;
+    const dupFaceCheck = await verifyFaceProbeServer(dbAdmin, {
+      descriptor: probeVec,
+      alternateDescriptor: altVec,
+      excludeUid: docId,
+      excludePhone: normPhone || undefined,
+      terminalId: `enroll_dup_face_${callerUid || docId}`,
+      purpose: 'signup_duplicate_check',
+      maxDistance: 0.47,
+      callerUid,
+      callerIdToken: _opts?.callerIdToken,
+    });
+    if (dupFaceCheck.matched && dupFaceCheck.customer) {
+      const matchedId = String(dupFaceCheck.customer.id || dupFaceCheck.customer.uid || '');
+      const matchedPhone = normalizeTzPhoneServer(dupFaceCheck.customer.normalizedPhone || dupFaceCheck.customer.phone);
+      const isSameAccount =
+        (matchedId && matchedId === docId) ||
+        Boolean(normPhone && matchedPhone && matchedPhone === normPhone);
+      if (!isSameAccount) {
+        const rawOwnerName = String(dupFaceCheck.customer.name || '').trim();
+        const maskedName = rawOwnerName
+          ? `${rawOwnerName.slice(0, 1)}${'*'.repeat(Math.min(4, Math.max(2, rawOwnerName.length - 1)))}`
+          : 'Mteja';
+        const rawOwnerDigits = String(dupFaceCheck.customer.phone || matchedPhone || '').replace(/\D/g, '');
+        const ownerDigits =
+          rawOwnerDigits.startsWith('255') && rawOwnerDigits.length >= 12
+            ? `0${rawOwnerDigits.slice(-9)}`
+            : rawOwnerDigits.length === 9 && /^[67]/.test(rawOwnerDigits)
+            ? `0${rawOwnerDigits}`
+            : rawOwnerDigits;
+        const maskedPhone =
+          ownerDigits.length >= 6
+            ? `${ownerDigits.slice(0, 4)}***${ownerDigits.slice(-2)}`
+            : ownerDigits
+            ? `***${ownerDigits.slice(-2)}`
+            : '';
+        const ownerHint = maskedPhone ? `${maskedName} (${maskedPhone})` : maskedName;
+        return {
+          ok: false,
+          statusCode: 409,
+          error: `Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay (${ownerHint}). Tafadhali ingia (Login) au tumia namba ya awali.`,
+        };
+      }
+    }
+  }
+
   // Preserve existing balance strictly on server; new accounts start at 0
   const preservedBalance = typeof existingData?.walletBalance === 'number' ? existingData.walletBalance : 0;
 
