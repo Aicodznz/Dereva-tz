@@ -396,8 +396,9 @@ export default function WakalaDashboard() {
   // DUAL SECURITY: Customer Secret PIN & Cash-In Confirmation State
   const [isPinModalOpen, setIsPinModalOpen] = useState<boolean>(false);
   const [enteredPin, setEnteredPin] = useState<string>('');
-  const [pinModalMode, setPinModalMode] = useState<'deposit' | 'withdraw'>('withdraw');
+  const [pinModalMode, setPinModalMode] = useState<'deposit' | 'withdraw' | 'bill'>('withdraw');
   const [pinPendingAmount, setPinPendingAmount] = useState<number | null>(null);
+  const [pinModalError, setPinModalError] = useState<string | null>(null);
   const [cashInIdentityConfirmed, setCashInIdentityConfirmed] = useState<boolean>(false);
   const [pendingCashInFromStandby, setPendingCashInFromStandby] = useState<boolean>(false);
   const [isCashInConfirmModalOpen, setIsCashInConfirmModalOpen] = useState<boolean>(false);
@@ -1714,6 +1715,7 @@ export default function WakalaDashboard() {
     }
 
     setEnteredPin('');
+    setPinModalError(null);
     setPinModalMode('deposit');
     setPinPendingAmount(depositAmount);
     setIsPinModalOpen(true);
@@ -1732,6 +1734,7 @@ export default function WakalaDashboard() {
 
     // Require Dual Security: Face Match + Customer Secret PIN (Verified securely on server)
     setEnteredPin('');
+    setPinModalError(null);
     setPinModalMode('withdraw');
     setPinPendingAmount(amt);
     setIsPinModalOpen(true);
@@ -1739,23 +1742,39 @@ export default function WakalaDashboard() {
     speak(`Uso wa ${matchedCustomer.name.split(' ')[0]} umethibitishwa. Mteja aingize PIN ya siri kuidhinisha kutoa shilingi ${amt.toLocaleString()}.`);
   };
 
+  // Reset active biometric identity after a single-use assertion token is consumed or invalidated
+  const clearCompletedBiometricSession = () => {
+    setIsPinModalOpen(false);
+    setEnteredPin('');
+    setPinModalError(null);
+    setPinPendingAmount(null);
+    setCashInIdentityConfirmed(false);
+    setIsCustomerConfirmed(false);
+    setMatchedCustomer(null);
+    setActiveSubject(null);
+    setSearchState('idle_no_face');
+  };
+
   const handleConfirmPinAction = async () => {
-    if (!pinPendingAmount || !matchedCustomer) return;
+    if (!pinPendingAmount || !matchedCustomer || isProcessingAction) return;
     if (stationBlocked) {
+      setPinModalError('Kituo chako kimesimamishwa na Admin kwa sasa.');
       toast.error('Kituo chako kimesimamishwa na Admin kwa sasa.');
       return;
     }
     const cleanPin = enteredPin.trim();
     if (!/^\d{4,6}$/.test(cleanPin)) {
-      toast.error('Tafadhali muombe mteja aingize PIN ya tarakimu 4 hadi 6.');
-      speak('Weka PIN ya siri ya tarakimu 4.');
+      const msg = 'Tafadhali muombe mteja aingize PIN ya tarakimu 4 hadi 6.';
+      setPinModalError(msg);
+      toast.error(msg);
+      speak('Weka PIN ya siri ya tarakimu 4 hadi 6.');
       triggerHapticTap();
       return;
     }
 
     const amt = pinPendingAmount;
     const mode = pinModalMode;
-    setIsPinModalOpen(false);
+    setPinModalError(null);
     setIsProcessingAction(true);
 
     if (mode === 'deposit') {
@@ -1846,14 +1865,122 @@ export default function WakalaDashboard() {
           body: `Mteja: ${matchedCustomer.name} | Kamisheni: +TZS ${finalCommission.toLocaleString()}`,
           image: matchedCustomer.avatar
         }).catch(() => {});
+
+        // Clear matched biometric session after commit so next tx requires a fresh face/palm scan
+        clearCompletedBiometricSession();
       } catch (err: any) {
         console.error('Deposit failed:', err);
-        const errMsg = err?.message || 'Hitilafu imetokea wakati wa kuweka pesa. Hakiki PIN ya mteja.';
+        const errMsg = String(err?.message || 'Hitilafu imetokea wakati wa kuweka pesa. Hakiki PIN ya mteja.');
         if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
           pendingWakalaTxIdRef.current = null;
-          setEnteredPin('');
+          clearCompletedBiometricSession();
           toast.info('Muamala huu tayari umekamilishwa awali. Hakiki historia ya miamala.');
+        } else if (/tayari umetumika|umeisha muda wake|Uthibitisho halisi wa uso/i.test(errMsg)) {
+          clearCompletedBiometricSession();
+          toast.error(errMsg);
+          speak('Uthibitisho wa uso umeisha. Skani mteja tena.');
+        } else if (/imesimamishwa|amefungwa|LOCKED|majaribio mengi/i.test(errMsg)) {
+          setIsPinModalOpen(false);
+          setEnteredPin('');
+          setPinModalError(null);
+          toast.error(errMsg);
+          speak(errMsg);
         } else {
+          setEnteredPin('');
+          setPinModalError(errMsg);
+          toast.error(errMsg);
+          speak(errMsg);
+        }
+      } finally {
+        setIsProcessingAction(false);
+      }
+      return;
+    }
+
+    if (mode === 'bill') {
+      const billName = billType === 'luku' ? 'LUKU Umeme' : billType === 'daway' ? 'DAWASCO Maji' : 'AzamTV';
+      const meterNote = billMeterNumber.trim() ? `Mita/Akaunti: ${billMeterNumber.trim()}` : undefined;
+      speak(`Inathibitisha PIN na kulipia bili ya ${billName} shilingi ${amt.toLocaleString()}...`);
+      try {
+        const commission = 500;
+        const newTxId = getStableWakalaTxId(
+          `bil:${matchedCustomer.uid || matchedCustomer.id}:${billType}:${billMeterNumber.trim()}:${amt}`,
+          'WAK-BIL'
+        );
+
+        await recordWakalaFaceTransaction({
+          customer: {
+            ...matchedCustomer,
+            normalizedPhone: matchedCustomer.normalizedPhone || normalizeTzPhone(matchedCustomer.phone),
+            photoUrl: matchedCustomer.avatar
+          },
+          txId: newTxId,
+          type: 'bill',
+          typeLabel: `Lipa Bili (${billName})`,
+          amount: amt,
+          commission,
+          customerPin: cleanPin,
+          requirePin: true,
+          wakalaId: wakalaProfile.wakalaId,
+          wakalaName: wakalaProfile.businessName,
+          terminalScope: 'wakala',
+          securityMethod:
+            biometricMode === 'palm'
+              ? 'AI Palm Pay + PIN ya Siri (Dual Security)'
+              : 'AI Face ID + PIN ya Siri (Dual Security)',
+          faceConfidence: matchedCustomer.matchConfidence,
+          extraNote: meterNote
+        });
+
+        pendingWakalaTxIdRef.current = null;
+        playPaymentChime();
+        triggerHapticTap();
+        setCommissionEarned(prev => prev + commission);
+
+        const newTx = {
+          id: newTxId,
+          customer: matchedCustomer.name,
+          type: `Lipa Bili (${billName})`,
+          amount: amt,
+          commission,
+          time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
+          date: 'Leo',
+          status: 'completed',
+          extraNote: meterNote
+        };
+        setTransactions(prev => [newTx, ...prev]);
+        setLastReceipt({
+          ...newTx,
+          customerPhone: matchedCustomer.phone,
+          customerPhoto: matchedCustomer.avatar,
+          wakalaId: wakalaProfile.wakalaId,
+          businessName: wakalaProfile.businessName
+        });
+
+        speak(`Bili ya ${billName} imelipwa kikamilifu. Risiti imetumwa.`);
+        toast.success(`Bili ya ${billName} TZS ${amt.toLocaleString()} Imelipwa!`, { icon: '⚡' });
+
+        // Clear matched biometric session after commit so next tx requires a fresh face/palm scan
+        clearCompletedBiometricSession();
+      } catch (err: any) {
+        const errMsg = String(err?.message || 'Imeshindwa kulipa bili. Hakiki PIN au salio la mteja.');
+        if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
+          pendingWakalaTxIdRef.current = null;
+          clearCompletedBiometricSession();
+          toast.info('Muamala huu tayari umekamilishwa awali.');
+        } else if (/tayari umetumika|umeisha muda wake|Uthibitisho halisi wa uso/i.test(errMsg)) {
+          clearCompletedBiometricSession();
+          toast.error(errMsg);
+          speak('Uthibitisho wa uso umeisha. Skani mteja tena.');
+        } else if (/imesimamishwa|amefungwa|LOCKED|majaribio mengi/i.test(errMsg)) {
+          setIsPinModalOpen(false);
+          setEnteredPin('');
+          setPinModalError(null);
+          toast.error(errMsg);
+          speak(errMsg);
+        } else {
+          setEnteredPin('');
+          setPinModalError(errMsg);
           toast.error(errMsg);
           speak(errMsg);
         }
@@ -1940,14 +2067,29 @@ export default function WakalaDashboard() {
         title: `💵 PapoPay: Kutoa Pesa TZS ${amt.toLocaleString()}`,
         body: `Imethibitishwa kwa Sura na PIN ya ${matchedCustomer.name}. Risiti ya siri imetumwa WhatsApp ya mteja.`
       }).catch(() => {});
+
+      // Clear matched biometric session after commit so next tx requires a fresh face/palm scan
+      clearCompletedBiometricSession();
     } catch (err: any) {
       console.error('Withdraw failed:', err);
       const errMsg = String(err?.message || 'Imeshindikana kukamilisha kutoa pesa. Hakiki PIN au salio kwenye App/WhatsApp.');
       if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
         pendingWakalaTxIdRef.current = null;
-        setEnteredPin('');
+        clearCompletedBiometricSession();
         toast.info('Muamala huu tayari umekamilishwa awali. Hakiki historia ya miamala.');
+      } else if (/tayari umetumika|umeisha muda wake|Uthibitisho halisi wa uso/i.test(errMsg)) {
+        clearCompletedBiometricSession();
+        toast.error(errMsg);
+        speak('Uthibitisho wa uso umeisha. Skani mteja tena.');
+      } else if (/imesimamishwa|amefungwa|LOCKED|majaribio mengi/i.test(errMsg)) {
+        setIsPinModalOpen(false);
+        setEnteredPin('');
+        setPinModalError(null);
+        toast.error(errMsg);
+        speak(errMsg);
       } else {
+        setEnteredPin('');
+        setPinModalError(errMsg);
         toast.error(errMsg);
         speak(errMsg);
       }
@@ -2414,70 +2556,21 @@ export default function WakalaDashboard() {
     }
   };
 
-  // 4. LIPA BILI (LUKU / MAJI / AZAMTV)
-  const handleExecuteBill = async () => {
+  // 4. LIPA BILI (LUKU / MAJI / AZAMTV - DUAL SECURITY: FACE/PALM + PIN)
+  const handleExecuteBill = () => {
     if (!matchedCustomer || isProcessingAction) return;
-    if (billAmount <= 0) return;
-
-    setIsProcessingAction(true);
-    const billName = billType === 'luku' ? 'LUKU Umeme' : billType === 'daway' ? 'DAWASCO Maji' : 'AzamTV';
-    speak(`Inalipia bili ya ${billName} shilingi ${billAmount.toLocaleString()}...`);
-
-    try {
-      const commission = 500;
-      const newTxId = getStableWakalaTxId(`bil:${matchedCustomer.uid || matchedCustomer.id}:${billType}:${billMeterNumber.trim()}:${billAmount}`, 'WAK-BIL');
-      const tokenLuku = billType === 'luku' ? `${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}-${Math.floor(1000 + Math.random()*9000)}` : undefined;
-
-      await recordWakalaFaceTransaction({
-        customer: {
-          ...matchedCustomer,
-          normalizedPhone: matchedCustomer.normalizedPhone || normalizeTzPhone(matchedCustomer.phone),
-          photoUrl: matchedCustomer.avatar
-        },
-        txId: newTxId,
-        type: 'bill',
-        typeLabel: `Lipa Bili (${billName})`,
-        amount: billAmount,
-        commission,
-        wakalaId: wakalaProfile.wakalaId,
-        wakalaName: wakalaProfile.businessName,
-        terminalScope: 'wakala',
-        securityMethod: 'AI Face ID 1:N',
-        faceConfidence: matchedCustomer.matchConfidence,
-        extraNote: tokenLuku ? `Token: ${tokenLuku}` : undefined
-      });
-
-      pendingWakalaTxIdRef.current = null;
-      playPaymentChime();
-      triggerHapticTap();
-      setCommissionEarned(prev => prev + commission);
-
-      const newTx = {
-        id: newTxId,
-        customer: matchedCustomer.name,
-        type: `Lipa Bili (${billName})`,
-        amount: billAmount,
-        commission,
-        time: new Date().toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
-        date: 'Leo',
-        status: 'completed',
-        extraNote: tokenLuku ? `Token: ${tokenLuku}` : undefined
-      };
-      setTransactions(prev => [newTx, ...prev]);
-
-      speak(`Bili ya ${billName} imelipwa kikamilifu. ${tokenLuku ? 'Token ya LUKU imetolewa.' : ''}`);
-      toast.success(`Bili ya ${billName} TZS ${billAmount.toLocaleString()} Imelipwa!`, { icon: '⚡' });
-    } catch (err: any) {
-      const errMsg = String(err?.message || '');
-      if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
-        pendingWakalaTxIdRef.current = null;
-        toast.info('Muamala huu tayari umekamilishwa awali.');
-      } else {
-        toast.error(errMsg || 'Imeshindwa kulipa bili. Mteja ahakiki salio lake kwenye App au WhatsApp.');
-      }
-    } finally {
-      setIsProcessingAction(false);
+    if (billAmount <= 0) {
+      toast.error('Weka kiasi sahihi cha bili!');
+      return;
     }
+    const billName = billType === 'luku' ? 'LUKU Umeme' : billType === 'daway' ? 'DAWASCO Maji' : 'AzamTV';
+    setEnteredPin('');
+    setPinModalError(null);
+    setPinModalMode('bill');
+    setPinPendingAmount(billAmount);
+    setIsPinModalOpen(true);
+    triggerHapticTap();
+    speak(`Mteja aingize PIN yake ya siri kuidhinisha malipo ya ${billName} shilingi ${billAmount.toLocaleString()}.`);
   };
 
   // Server-backed Float Top-Up Request (persisted for Admin verification & settlement)
@@ -5442,6 +5535,8 @@ export default function WakalaDashboard() {
               className={`bg-[#0d1627] border-2 rounded-3xl max-w-sm w-full p-5 text-white space-y-4 shadow-2xl ${
                 pinModalMode === 'deposit'
                   ? 'border-emerald-500/40 shadow-emerald-950/50'
+                  : pinModalMode === 'bill'
+                  ? 'border-cyan-500/40 shadow-cyan-950/50'
                   : 'border-amber-500/40 shadow-amber-950/50'
               }`}
             >
@@ -5449,6 +5544,8 @@ export default function WakalaDashboard() {
                 <div className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center shadow-lg border ${
                   pinModalMode === 'deposit'
                     ? 'bg-emerald-500/20 border-emerald-500/30 text-emerald-400'
+                    : pinModalMode === 'bill'
+                    ? 'bg-cyan-500/20 border-cyan-500/30 text-cyan-400'
                     : 'bg-amber-500/20 border-amber-500/30 text-amber-400'
                 }`}>
                   <KeyRound className="w-6 h-6" />
@@ -5456,45 +5553,103 @@ export default function WakalaDashboard() {
                 <h3 className="text-base font-black text-white">
                   {pinModalMode === 'deposit'
                     ? 'Idhinisha Kuweka Pesa (Cash-In)'
+                    : pinModalMode === 'bill'
+                    ? 'Idhinisha Malipo ya Bili'
                     : 'Idhinisha Kutoa Fedha Taslimu'}
                 </h3>
                 <p className="text-xs text-neutral-400">
                   {pinModalMode === 'deposit'
                     ? 'Sura na utambulisho vimethibitishwa. Mteja aingize PIN ya siri kukamilisha kuweka pesa.'
-                    : 'Uso wa mteja umethibitishwa 100%. Mteja aingize PIN ya siri.'}
+                    : pinModalMode === 'bill'
+                    ? 'Mteja aingize PIN yake ya siri kuidhinisha malipo ya bili.'
+                    : 'Uso wa mteja umethibitishwa. Mteja aingize PIN ya siri.'}
                 </p>
               </div>
 
               {/* AMOUNT & CUSTOMER INFO */}
-              <div className="p-3.5 rounded-2xl bg-black/50 border border-white/10 text-center space-y-1">
+              <div className="p-3.5 rounded-2xl bg-black/50 border border-white/10 text-center space-y-1.5">
                 <span className="text-[10px] uppercase font-bold text-neutral-400 block tracking-wider">
-                  {pinModalMode === 'deposit' ? 'Kiasi cha Kuweka (Cash-In)' : 'Kiasi cha Kutoa Taslimu'}
+                  {pinModalMode === 'deposit'
+                    ? 'Kiasi cha Kuweka (Cash-In)'
+                    : pinModalMode === 'bill'
+                    ? `Lipa Bili (${billType === 'luku' ? 'LUKU' : billType === 'daway' ? 'DAWASCO' : 'AzamTV'})`
+                    : 'Kiasi cha Kutoa Taslimu'}
                 </span>
                 <span className={`text-2xl font-black font-mono ${
-                  pinModalMode === 'deposit' ? 'text-emerald-400' : 'text-amber-400'
+                  pinModalMode === 'deposit'
+                    ? 'text-emerald-400'
+                    : pinModalMode === 'bill'
+                    ? 'text-cyan-400'
+                    : 'text-amber-400'
                 }`}>
                   TZS {pinPendingAmount?.toLocaleString()}
                 </span>
-                <div className="flex items-center justify-center gap-1.5 pt-1 text-xs text-neutral-300">
+                <div className="flex items-center justify-center gap-1.5 pt-0.5 text-xs text-neutral-300">
                   <img src={matchedCustomer?.avatar} alt="" className="w-4 h-4 rounded-full object-cover" />
                   <span className="font-bold">{matchedCustomer?.name}</span>
                 </div>
+                {pinModalMode === 'deposit' && pinPendingAmount ? (
+                  <div className="pt-1.5 border-t border-white/10 text-[11px] flex items-center justify-between text-neutral-400">
+                    <span>Itakayoingia Pochi:</span>
+                    <span className="font-mono font-bold text-emerald-300">
+                      TZS {computeWakalaCashInBreakdown(pinPendingAmount, treasuryFeeConfig, treasuryFeeConfig.wakalaDepositCommissionPercent ?? 0.3).netCreditedToCustomer.toLocaleString()}
+                    </span>
+                  </div>
+                ) : pinModalMode === 'withdraw' && pinPendingAmount ? (() => {
+                  const calc = computeWakalaCashOutBreakdown(pinPendingAmount, treasuryFeeConfig, stationCommissionRate);
+                  return (
+                    <div className="pt-1.5 border-t border-white/10 text-[11px] space-y-0.5 text-neutral-400">
+                      <div className="flex items-center justify-between">
+                        <span>Ada ya Kutoa:</span>
+                        <span className="font-mono font-bold text-amber-300">TZS {calc.customerFee.toLocaleString()}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span>Jumla Itakayokatwa:</span>
+                        <span className="font-mono font-bold text-rose-300">TZS {calc.totalCustomerDebit.toLocaleString()}</span>
+                      </div>
+                    </div>
+                  );
+                })() : pinModalMode === 'bill' && billMeterNumber.trim() ? (
+                  <div className="pt-1.5 border-t border-white/10 text-[11px] text-neutral-400">
+                    Mita/Akaunti: <span className="font-mono font-bold text-white">{billMeterNumber.trim()}</span>
+                  </div>
+                ) : null}
               </div>
 
-              {/* PIN DISPLAY */}
+              {(pinPendingAmount || 0) >= 100000 && (
+                <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-[11px] text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                  <span>
+                    Muamala mkubwa: Hakikisha jina la mteja na kiasi <strong>TZS {pinPendingAmount?.toLocaleString()}</strong> viko sahihi kabla ya kuweka PIN.
+                  </span>
+                </div>
+              )}
+
+              {pinModalError && (
+                <div className="px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-400/40 text-[11px] text-rose-200 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                  <span>{pinModalError}</span>
+                </div>
+              )}
+
+              {/* PIN DISPLAY (4–6 DIGITS) */}
               <div className="space-y-2">
                 <label className="text-xs font-bold text-neutral-300 block text-center">
-                  PIN ya Siri ya Mteja (Tarakimu 4):
+                  PIN ya Siri ya Mteja (Tarakimu 4–6):
                 </label>
-                <div className="flex items-center justify-center gap-3">
-                  {[0, 1, 2, 3].map((idx) => (
+                <div className="flex items-center justify-center gap-2">
+                  {[0, 1, 2, 3, 4, 5].map((idx) => (
                     <div
                       key={idx}
-                      className={`w-11 h-12 rounded-2xl border flex items-center justify-center text-xl font-bold font-mono transition-all ${
+                      className={`w-10 h-11 rounded-2xl border flex items-center justify-center text-lg font-bold font-mono transition-all ${
                         enteredPin.length > idx
                           ? pinModalMode === 'deposit'
                             ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300 shadow-md shadow-emerald-500/20'
+                            : pinModalMode === 'bill'
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-300 shadow-md shadow-cyan-500/20'
                             : 'border-amber-400 bg-amber-500/20 text-amber-300 shadow-md shadow-amber-500/20'
+                          : idx >= 4
+                          ? 'border-dashed border-white/15 bg-black/25 text-neutral-600'
                           : 'border-white/20 bg-black/40 text-neutral-600'
                       }`}
                     >
@@ -5510,46 +5665,54 @@ export default function WakalaDashboard() {
                   <button
                     key={digit}
                     type="button"
+                    disabled={isProcessingAction}
                     onClick={() => {
-                      if (enteredPin.length < 4) {
+                      if (enteredPin.length < 6) {
+                        setPinModalError(null);
                         setEnteredPin(prev => prev + digit);
                         triggerHapticTap();
                       }
                     }}
-                    className="py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 font-mono text-base font-bold text-white transition-all active:scale-95 cursor-pointer"
+                    className="py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 font-mono text-base font-bold text-white transition-all active:scale-95 cursor-pointer disabled:opacity-40"
                   >
                     {digit}
                   </button>
                 ))}
                 <button
                   type="button"
+                  disabled={isProcessingAction}
                   onClick={() => {
                     setEnteredPin('');
+                    setPinModalError(null);
                     triggerHapticTap();
                   }}
-                  className="py-3 rounded-2xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 font-bold text-xs active:scale-95 cursor-pointer"
+                  className="py-3 rounded-2xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 font-bold text-xs active:scale-95 cursor-pointer disabled:opacity-40"
                 >
                   Futa
                 </button>
                 <button
                   type="button"
+                  disabled={isProcessingAction}
                   onClick={() => {
-                    if (enteredPin.length < 4) {
+                    if (enteredPin.length < 6) {
+                      setPinModalError(null);
                       setEnteredPin(prev => prev + '0');
                       triggerHapticTap();
                     }
                   }}
-                  className="py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 font-mono text-base font-bold text-white transition-all active:scale-95 cursor-pointer"
+                  className="py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 font-mono text-base font-bold text-white transition-all active:scale-95 cursor-pointer disabled:opacity-40"
                 >
                   0
                 </button>
                 <button
                   type="button"
+                  disabled={isProcessingAction}
                   onClick={() => {
+                    setPinModalError(null);
                     setEnteredPin(prev => prev.slice(0, -1));
                     triggerHapticTap();
                   }}
-                  className="py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 text-neutral-300 font-bold text-xs active:scale-95 cursor-pointer"
+                  className="py-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 text-neutral-300 font-bold text-xs active:scale-95 cursor-pointer disabled:opacity-40"
                 >
                   ←
                 </button>
@@ -5559,27 +5722,43 @@ export default function WakalaDashboard() {
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
+                  disabled={isProcessingAction}
                   onClick={() => {
                     setIsPinModalOpen(false);
                     setEnteredPin('');
+                    setPinModalError(null);
                   }}
-                  className="flex-1 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer"
+                  className="flex-1 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer disabled:opacity-40"
                 >
                   Ghairi
                 </button>
 
                 <button
                   type="button"
-                  disabled={enteredPin.length < 4}
+                  disabled={isProcessingAction || enteredPin.length < 4}
                   onClick={handleConfirmPinAction}
                   className={`flex-1 py-3 rounded-2xl disabled:opacity-40 text-neutral-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer ${
                     pinModalMode === 'deposit'
                       ? 'bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 shadow-emerald-500/20'
+                      : pinModalMode === 'bill'
+                      ? 'bg-gradient-to-r from-cyan-500 to-blue-400 hover:from-cyan-400 hover:to-blue-300 shadow-cyan-500/20'
                       : 'bg-gradient-to-r from-amber-500 to-orange-400 hover:from-amber-400 hover:to-orange-300 shadow-amber-500/20'
                   }`}
                 >
-                  <Lock className="w-3.5 h-3.5 stroke-[2.5]" />
-                  <span>{pinModalMode === 'deposit' ? 'Weka Pesa Sasa' : 'Toa Pesa Sasa'}</span>
+                  {isProcessingAction ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 stroke-[2.5]" />
+                  )}
+                  <span>
+                    {isProcessingAction
+                      ? 'Inathibitisha...'
+                      : pinModalMode === 'deposit'
+                      ? 'Weka Pesa Sasa'
+                      : pinModalMode === 'bill'
+                      ? 'Lipa Bili Sasa'
+                      : 'Toa Pesa Sasa'}
+                  </span>
                 </button>
               </div>
             </motion.div>
