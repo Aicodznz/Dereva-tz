@@ -173,6 +173,34 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
   const [livePalmPinchCount, setLivePalmPinchCount] = useState(0);
   const [livePalmObserved, setLivePalmObserved] = useState(false);
 
+  const requireSmileOrBlinkRef = useRef<boolean>(requireSmileOrBlink);
+  const liveBlinksRef = useRef<number>(0);
+  const liveSmilingRef = useRef<boolean>(false);
+  const smileObservedRef = useRef<boolean>(false);
+  const faceChallengeDoneRef = useRef<boolean>(false);
+  const livePalmPinchCountRef = useRef<number>(0);
+  const livePalmObservedRef = useRef<boolean>(false);
+  const palmChallengeDoneRef = useRef<boolean>(false);
+  const activeChallengeRef = useRef<ActiveLivenessChallenge>(activeChallenge);
+  requireSmileOrBlinkRef.current = requireSmileOrBlink;
+
+  const resetPosLivenessState = (mode: 'face' | 'palm') => {
+    liveBlinksRef.current = 0;
+    liveSmilingRef.current = false;
+    smileObservedRef.current = false;
+    faceChallengeDoneRef.current = false;
+    livePalmPinchCountRef.current = 0;
+    livePalmObservedRef.current = false;
+    palmChallengeDoneRef.current = false;
+    setLiveBlinks(0);
+    setLiveSmiling(false);
+    setLivePalmPinchCount(0);
+    setLivePalmObserved(false);
+    const fresh = createRandomLivenessChallenge(mode);
+    activeChallengeRef.current = fresh;
+    setActiveChallenge(fresh);
+  };
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const [isCameraOpen, setIsCameraOpen] = useState(false);
@@ -198,7 +226,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     setFaceSystemStatus('scanning');
     setCustomerPinInput('');
     setIsDepositIdentityConfirmed(false);
-    setActiveChallenge(createRandomLivenessChallenge(nextMode));
+    resetPosLivenessState(nextMode);
     triggerHapticTap();
   };
 
@@ -271,6 +299,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       cameraStartedAtRef.current = Date.now();
       posFaceDebounceRef.current = 0;
       posPalmDebounceRef.current = 0;
+      resetPosLivenessState(biometricModeRef.current);
       setMatchedCustomer(null);
       setFaceSystemStatus('scanning');
       setIsCameraOpen(true);
@@ -343,9 +372,13 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     );
 
     try {
-      // LIVE 1:N BIOMETRIC RECOGNITION — capture frozen frame synchronously before closing camera
+      // LIVE 1:N BIOMETRIC RECOGNITION — capture frozen frame while keeping camera open for retry if liveness/quality fails
       const frozenCanvas = captureFrozenVideoCanvas(videoRef.current, true, 640);
-      stopCamera();
+      const blinkSnap = liveBlinksRef.current;
+      const smileSnap = liveSmilingRef.current;
+      const smileObservedSnap = smileObservedRef.current || faceChallengeDoneRef.current;
+      const palmPinchSnap = livePalmPinchCountRef.current;
+      const palmObservedSnap = livePalmObservedRef.current || palmChallengeDoneRef.current;
 
       if (!frozenCanvas) {
         if (searchRunIdRef.current === runId) {
@@ -362,10 +395,10 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           sourceAlreadyMirrored: true,
           maxDistance: 0.70,
           enforceQuality: true,
-          requireLiveness: requireSmileOrBlink,
+          requireLiveness: requireSmileOrBlinkRef.current,
           livenessSignals: {
-            pinchCount: livePalmPinchCount,
-            livenessObserved: livePalmObserved || activeChallenge.completed
+            pinchCount: palmPinchSnap,
+            livenessObserved: palmObservedSnap
           }
         });
 
@@ -416,6 +449,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
             source: c.source === 'local' ? 'local' : 'firestore'
           };
 
+          stopCamera();
           setMatchedCustomer(verified);
           setFaceSystemStatus('matched');
           playPaymentChime();
@@ -425,6 +459,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           return;
         }
 
+        stopCamera();
         setFaceSystemStatus('unregistered');
         setMatchedCustomer(null);
         triggerHapticTap();
@@ -438,10 +473,11 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         mirrored: false,
         maxDistance: 0.47,
         enforceQuality: true,
-        requireLiveness: requireSmileOrBlink,
+        requireLiveness: requireSmileOrBlinkRef.current,
         livenessSignals: {
-          blinkCount: liveBlinks,
-          isSmiling: liveSmiling || activeChallenge.completed
+          blinkCount: blinkSnap,
+          isSmiling: smileSnap,
+          smileObserved: smileObservedSnap
         }
       });
 
@@ -492,6 +528,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           source: c.source === 'local' ? 'local' : 'firestore'
         };
 
+        stopCamera();
         setMatchedCustomer(verified);
         setFaceSystemStatus('matched');
         playPaymentChime();
@@ -502,13 +539,13 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       }
 
       // Unregistered / Unknown visitor -> NEVER fall back to Baraka!
+      stopCamera();
       setFaceSystemStatus('unregistered');
       setMatchedCustomer(null);
       triggerHapticTap();
       speak("Samahani, uso huu haujasajiliwa kwenye mfumo wa PapoPay. Tafadhali sajili uso wa mteja kwanza.");
       toast.error(res.message || "Uso Haujasajiliwa Kwenye Mfumo!", { icon: '⚠️' });
     } finally {
-      stopCamera();
       if (searchRunIdRef.current === runId) {
         isPosSearchingRef.current = false;
       }
@@ -522,33 +559,62 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     setLiveDistance(data.distanceCm);
     setLiveYaw(data.headYaw);
     setLiveSharpness(data.sharpness);
-    setLiveQualityHint(data.qualityHint);
     setLiveBlinks(data.blinkCount);
     setLiveSmiling(data.isSmiling);
-    if (requireSmileOrBlink && biometricModeRef.current === 'face') {
-      setActiveChallenge((prev) =>
-        prev.mode === 'face' ? evaluateFaceChallengeFrame(prev, { ...data, yawDeg: data.headYaw }) : prev
-      );
+
+    liveBlinksRef.current = Math.max(liveBlinksRef.current, data.blinkCount || 0);
+    liveSmilingRef.current = Boolean(data.isSmiling);
+    if (data.isSmiling || data.smileScore >= 0.42) {
+      smileObservedRef.current = true;
+    }
+
+    if (requireSmileOrBlinkRef.current && biometricModeRef.current === 'face') {
+      const prev = activeChallengeRef.current;
+      if (prev.mode === 'face') {
+        const next = evaluateFaceChallengeFrame(prev, { ...data, yawDeg: data.headYaw });
+        activeChallengeRef.current = next;
+        if (next.completed) faceChallengeDoneRef.current = true;
+        if (next.completed !== prev.completed || next.progress !== prev.progress) {
+          setActiveChallenge(next);
+        }
+      }
     }
 
     if (biometricModeRef.current !== 'face') return;
-    if (Date.now() - cameraStartedAtRef.current < 900) return;
+    if (Date.now() - cameraStartedAtRef.current < 900) {
+      setLiveQualityHint(data.qualityHint);
+      return;
+    }
+
+    const livenessReady =
+      !requireSmileOrBlinkRef.current ||
+      liveBlinksRef.current > 0 ||
+      liveSmilingRef.current ||
+      smileObservedRef.current ||
+      faceChallengeDoneRef.current;
 
     if (
       data.detected &&
       data.usingRealLandmarks &&
       data.qualityOk &&
-      data.qualityScore >= 52 &&
-      data.sharpness >= 18
+      data.qualityScore >= 50 &&
+      data.sharpness >= 16
     ) {
+      if (!livenessReady) {
+        posFaceDebounceRef.current = 0;
+        setLiveQualityHint('Tabasamu kidogo 😊 au pepesa macho 😉');
+        return;
+      }
+      setLiveQualityHint('Uhai Umethibitishwa ✓ Inascan...');
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
         posFaceDebounceRef.current++;
-        if (posFaceDebounceRef.current >= 4) {
+        if (posFaceDebounceRef.current >= 3) {
           posFaceDebounceRef.current = 0;
           executeLiveSystemSearch();
         }
       }
     } else {
+      setLiveQualityHint(data.qualityHint);
       posFaceDebounceRef.current = 0;
     }
   };
@@ -558,17 +624,43 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
     setLivePalmConfidence(data.confidence);
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
-    setLivePalmQualityHint(data.qualityHint);
     setLivePalmPinchCount(data.pinchCount);
     setLivePalmObserved(data.livenessObserved);
-    if (requireSmileOrBlink && biometricModeRef.current === 'palm') {
-      setActiveChallenge((prev) => (prev.mode === 'palm' ? evaluatePalmChallengeFrame(prev, data) : prev));
+
+    livePalmPinchCountRef.current = Math.max(livePalmPinchCountRef.current, data.pinchCount || 0);
+    if (data.livenessObserved) livePalmObservedRef.current = true;
+
+    if (requireSmileOrBlinkRef.current && biometricModeRef.current === 'palm') {
+      const prev = activeChallengeRef.current;
+      if (prev.mode === 'palm') {
+        const next = evaluatePalmChallengeFrame(prev, data);
+        activeChallengeRef.current = next;
+        if (next.completed) palmChallengeDoneRef.current = true;
+        if (next.completed !== prev.completed || next.progress !== prev.progress) {
+          setActiveChallenge(next);
+        }
+      }
     }
 
     if (biometricModeRef.current !== 'palm') return;
-    if (Date.now() - cameraStartedAtRef.current < 900) return;
+    if (Date.now() - cameraStartedAtRef.current < 850) {
+      setLivePalmQualityHint(data.qualityHint);
+      return;
+    }
+
+    const palmLivenessReady =
+      !requireSmileOrBlinkRef.current ||
+      livePalmObservedRef.current ||
+      livePalmPinchCountRef.current > 0 ||
+      palmChallengeDoneRef.current;
 
     if (data.detected && data.isPalmFacing && data.isPalmOpen && data.qualityOk) {
+      if (!palmLivenessReady) {
+        posPalmDebounceRef.current = 0;
+        setLivePalmQualityHint('Fumbua kiganja kisha kunja vidole kidogo...');
+        return;
+      }
+      setLivePalmQualityHint('Uhai Umethibitishwa ✓ Inascan...');
       if (faceSystemStatus === 'scanning' && !isPosSearchingRef.current) {
         posPalmDebounceRef.current++;
         if (posPalmDebounceRef.current >= 3) {
@@ -577,6 +669,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         }
       }
     } else {
+      setLivePalmQualityHint(data.qualityHint);
       posPalmDebounceRef.current = 0;
     }
   };

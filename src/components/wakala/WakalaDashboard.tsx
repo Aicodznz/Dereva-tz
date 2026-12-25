@@ -479,11 +479,49 @@ export default function WakalaDashboard() {
   const [liveSmiling, setLiveSmiling] = useState(false);
   const [livePalmPinchCount, setLivePalmPinchCount] = useState(0);
   const [livePalmObserved, setLivePalmObserved] = useState(false);
+  const requireSmileOrBlinkRef = useRef<boolean>(requireSmileOrBlink);
+  const liveBlinksRef = useRef<number>(0);
+  const liveSmilingRef = useRef<boolean>(false);
+  const smileObservedRef = useRef<boolean>(false);
+  const faceChallengeDoneRef = useRef<boolean>(false);
+  const livePalmPinchCountRef = useRef<number>(0);
+  const livePalmObservedRef = useRef<boolean>(false);
+  const palmChallengeDoneRef = useRef<boolean>(false);
+  const activeChallengeRef = useRef<ActiveLivenessChallenge>(activeChallenge);
+  const livenessPromptSpokenRef = useRef<boolean>(false);
+  useEffect(() => {
+    requireSmileOrBlinkRef.current = requireSmileOrBlink;
+  }, [requireSmileOrBlink]);
+  useEffect(() => {
+    activeChallengeRef.current = activeChallenge;
+    if (activeChallenge.mode === 'face' && activeChallenge.completed) {
+      faceChallengeDoneRef.current = true;
+    } else if (activeChallenge.mode === 'palm' && activeChallenge.completed) {
+      palmChallengeDoneRef.current = true;
+    }
+  }, [activeChallenge]);
+  const resetLiveLivenessState = (mode: 'face' | 'palm' = biometricModeRef.current) => {
+    liveBlinksRef.current = 0;
+    liveSmilingRef.current = false;
+    smileObservedRef.current = false;
+    faceChallengeDoneRef.current = false;
+    livePalmPinchCountRef.current = 0;
+    livePalmObservedRef.current = false;
+    palmChallengeDoneRef.current = false;
+    livenessPromptSpokenRef.current = false;
+    setLiveBlinks(0);
+    setLiveSmiling(false);
+    setLivePalmPinchCount(0);
+    setLivePalmObserved(false);
+    const freshChallenge = createRandomLivenessChallenge(mode);
+    activeChallengeRef.current = freshChallenge;
+    setActiveChallenge(freshChallenge);
+  };
   const biometricModeRef = useRef<'face' | 'palm'>(biometricMode);
   useEffect(() => {
     biometricModeRef.current = biometricMode;
     setLiveFaceDetected(false);
-    setActiveChallenge(createRandomLivenessChallenge(biometricMode));
+    resetLiveLivenessState(biometricMode);
     setLiveQualityHint(biometricMode === 'palm' ? 'Weka ndani ya kiganja wazi ndani ya fremu' : 'Weka uso katikati ya kamera');
   }, [biometricMode]);
 
@@ -752,6 +790,7 @@ export default function WakalaDashboard() {
       setTorchEnabled(false);
       cameraStartedAtRef.current = Date.now();
       facePresenceCountRef.current = 0;
+      resetLiveLivenessState(biometricModeRef.current);
       isCameraOpenRef.current = true;
       setIsCameraOpen(true);
       await attachStreamToVideo(videoRef.current, stream);
@@ -917,25 +956,48 @@ export default function WakalaDashboard() {
     setLiveDistance(data.distanceCm);
     setLiveYaw(data.headYaw);
     setLiveSharpness(data.sharpness);
-    setLiveQualityHint(data.qualityHint);
     setLiveBlinks(data.blinkCount);
     setLiveSmiling(data.isSmiling);
-    if (requireSmileOrBlink) {
-      setActiveChallenge((prev) =>
-        prev.mode === 'face'
-          ? evaluateFaceChallengeFrame(prev, {
-              detected: data.detected,
-              isBlinking: data.isBlinking,
-              ear: data.ear,
-              isSmiling: data.isSmiling,
-              smileScore: data.smileScore,
-              yawDeg: data.headYaw,
-            })
-          : prev
-      );
+
+    // Keep fresh refs in sync so auto-scan and manual scan never read stale React state
+    liveBlinksRef.current = Math.max(liveBlinksRef.current, data.blinkCount || 0);
+    liveSmilingRef.current = Boolean(data.isSmiling);
+    if (data.isSmiling || data.smileScore >= 0.42) {
+      smileObservedRef.current = true;
     }
 
-    if (detectionMode !== 'live_camera') return;
+    if (requireSmileOrBlinkRef.current) {
+      const prev = activeChallengeRef.current;
+      if (prev.mode === 'face') {
+        const next = evaluateFaceChallengeFrame(prev, {
+          detected: data.detected,
+          isBlinking: data.isBlinking,
+          ear: data.ear,
+          isSmiling: data.isSmiling,
+          smileScore: data.smileScore,
+          yawDeg: data.headYaw,
+        });
+        activeChallengeRef.current = next;
+        if (next.completed) {
+          faceChallengeDoneRef.current = true;
+        }
+        if (next.completed !== prev.completed || next.progress !== prev.progress) {
+          setActiveChallenge(next);
+        }
+      }
+    }
+
+    const livenessSatisfied =
+      !requireSmileOrBlinkRef.current ||
+      liveBlinksRef.current > 0 ||
+      liveSmilingRef.current ||
+      smileObservedRef.current ||
+      faceChallengeDoneRef.current;
+
+    if (detectionMode !== 'live_camera') {
+      setLiveQualityHint(data.qualityHint);
+      return;
+    }
 
     setLiveFaceDetected(Boolean(data.detected));
 
@@ -951,12 +1013,24 @@ export default function WakalaDashboard() {
         cameraWarmedUp &&
         Boolean(data.usingRealLandmarks) &&
         Boolean(data.qualityOk) &&
-        data.qualityScore >= 52 &&
-        data.sharpness >= 18;
+        data.qualityScore >= 50 &&
+        data.sharpness >= 16;
 
-      if (readyToVerify && searchState === 'idle_no_face' && !isSearchingRef.current) {
+      if (readyToVerify && !livenessSatisfied) {
+        facePresenceCountRef.current = 0;
+        setLiveQualityHint('Tabasamu kidogo 😊 au pepesa macho 😉');
+        if (!livenessPromptSpokenRef.current && searchStateRef.current === 'idle_no_face' && !isSearchingRef.current) {
+          livenessPromptSpokenRef.current = true;
+          speak('Tabasamu kidogo au pepesa macho mbele ya kamera.');
+        }
+        return;
+      }
+
+      setLiveQualityHint(readyToVerify && livenessSatisfied ? 'Uhai Umethibitishwa ✓ Inascan...' : data.qualityHint);
+
+      if (readyToVerify && livenessSatisfied && searchStateRef.current === 'idle_no_face' && !isSearchingRef.current) {
         facePresenceCountRef.current++;
-        if (facePresenceCountRef.current >= 4) {
+        if (facePresenceCountRef.current >= 3) {
           facePresenceCountRef.current = 0;
           executeLiveCameraSearch();
         }
@@ -964,6 +1038,7 @@ export default function WakalaDashboard() {
         facePresenceCountRef.current = 0;
       }
     } else {
+      setLiveQualityHint(data.qualityHint);
       facePresenceCountRef.current = 0;
     }
   };
@@ -974,26 +1049,46 @@ export default function WakalaDashboard() {
     setLiveLux(data.brightness);
     setLiveDistance(data.distanceCm);
     setLiveSharpness(data.sharpness);
-    setLiveQualityHint(data.qualityHint);
     setLivePalmPinchCount(data.pinchCount);
     setLivePalmObserved(data.livenessObserved);
-    if (requireSmileOrBlink) {
-      setActiveChallenge((prev) =>
-        prev.mode === 'palm'
-          ? evaluatePalmChallengeFrame(prev, {
-              detected: data.detected,
-              isPalmFacing: data.isPalmFacing,
-              isPalmOpen: data.isPalmOpen,
-              opennessScore: data.opennessScore,
-              isPinching: data.isPinching,
-              pinchCount: data.pinchCount,
-              livenessObserved: data.livenessObserved,
-            })
-          : prev
-      );
+
+    livePalmPinchCountRef.current = Math.max(livePalmPinchCountRef.current, data.pinchCount || 0);
+    if (data.livenessObserved) {
+      livePalmObservedRef.current = true;
     }
 
-    if (detectionMode !== 'live_camera') return;
+    if (requireSmileOrBlinkRef.current) {
+      const prev = activeChallengeRef.current;
+      if (prev.mode === 'palm') {
+        const next = evaluatePalmChallengeFrame(prev, {
+          detected: data.detected,
+          isPalmFacing: data.isPalmFacing,
+          isPalmOpen: data.isPalmOpen,
+          opennessScore: data.opennessScore,
+          isPinching: data.isPinching,
+          pinchCount: data.pinchCount,
+          livenessObserved: data.livenessObserved,
+        });
+        activeChallengeRef.current = next;
+        if (next.completed) {
+          palmChallengeDoneRef.current = true;
+        }
+        if (next.completed !== prev.completed || next.progress !== prev.progress) {
+          setActiveChallenge(next);
+        }
+      }
+    }
+
+    const palmLivenessSatisfied =
+      !requireSmileOrBlinkRef.current ||
+      livePalmObservedRef.current ||
+      livePalmPinchCountRef.current > 0 ||
+      palmChallengeDoneRef.current;
+
+    if (detectionMode !== 'live_camera') {
+      setLiveQualityHint(data.qualityHint);
+      return;
+    }
     setLiveFaceDetected(Boolean(data.detected));
 
     if (data.detected) {
@@ -1003,9 +1098,19 @@ export default function WakalaDashboard() {
       }
       const cameraWarmedUp = Date.now() - cameraStartedAtRef.current >= 850;
       const readyToVerify = cameraWarmedUp && data.isPalmFacing && data.isPalmOpen && data.qualityOk;
-      if (readyToVerify && searchState === 'idle_no_face' && !isSearchingRef.current) {
+      if (readyToVerify && !palmLivenessSatisfied) {
+        facePresenceCountRef.current = 0;
+        setLiveQualityHint('Fumbua kiganja kisha kunja vidole kidogo...');
+        if (!livenessPromptSpokenRef.current && searchStateRef.current === 'idle_no_face' && !isSearchingRef.current) {
+          livenessPromptSpokenRef.current = true;
+          speak('Fumbua kiganja kisha kunja vidole kidogo kuthibitisha uhai.');
+        }
+        return;
+      }
+      setLiveQualityHint(readyToVerify && palmLivenessSatisfied ? 'Uhai Umethibitishwa ✓ Inascan...' : data.qualityHint);
+      if (readyToVerify && palmLivenessSatisfied && searchStateRef.current === 'idle_no_face' && !isSearchingRef.current) {
         facePresenceCountRef.current++;
-        if (facePresenceCountRef.current >= 4) {
+        if (facePresenceCountRef.current >= 3) {
           facePresenceCountRef.current = 0;
           executeLiveCameraSearch();
         }
@@ -1013,6 +1118,7 @@ export default function WakalaDashboard() {
         facePresenceCountRef.current = 0;
       }
     } else {
+      setLiveQualityHint(data.qualityHint);
       facePresenceCountRef.current = 0;
     }
   };
@@ -1072,13 +1178,15 @@ export default function WakalaDashboard() {
       frozenPreviewUrl = frozenCanvas.toDataURL('image/jpeg', 0.85);
     } catch {}
 
-    // Close hardware camera immediately after capturing the frame so it stays closed until pressed again
-    stopCamera();
-
+    // Keep the live hardware camera open until we have a definitive match/unregistered result
+    // so the customer can immediately blink/smile or adjust framing if liveness/quality asks for a retry.
     const runId = ++searchRunIdRef.current;
     const activeBiometricMode = biometricModeRef.current;
-    const blinkSnap = liveBlinks;
-    const smileSnap = liveSmiling;
+    const blinkSnap = liveBlinksRef.current;
+    const smileSnap = liveSmilingRef.current;
+    const smileObservedSnap = smileObservedRef.current || faceChallengeDoneRef.current;
+    const palmPinchSnap = livePalmPinchCountRef.current;
+    const palmObservedSnap = livePalmObservedRef.current || palmChallengeDoneRef.current;
 
     isSearchingRef.current = true;
     setCapturedScanPreview(frozenPreviewUrl || null);
@@ -1149,10 +1257,10 @@ export default function WakalaDashboard() {
           sourceAlreadyMirrored: isMirrored,
           maxDistance: 0.70,
           enforceQuality: true,
-          requireLiveness: requireSmileOrBlink,
+          requireLiveness: requireSmileOrBlinkRef.current,
           livenessSignals: {
-            pinchCount: livePalmPinchCount,
-            livenessObserved: livePalmObserved
+            pinchCount: palmPinchSnap,
+            livenessObserved: palmObservedSnap
           }
         });
 
@@ -1180,6 +1288,7 @@ export default function WakalaDashboard() {
           setSearchState('idle_no_face');
           setMatchedCustomer(null);
           setActiveSubject(null);
+          facePresenceCountRef.current = 0;
           toast.warning(palmRes.message || 'Onyesha upande wa ndani wa kiganja wazi mbele ya kamera.', { icon: '✋' });
           return;
         }
@@ -1188,6 +1297,8 @@ export default function WakalaDashboard() {
           setSearchState('idle_no_face');
           setMatchedCustomer(null);
           setActiveSubject(null);
+          facePresenceCountRef.current = 0;
+          setLiveQualityHint('Fumbua kiganja kisha kunja vidole kidogo...');
           speak('Fumbua kiganja kisha kunja vidole kidogo kuthibitisha uhai.');
           toast.warning(palmRes.message || 'Fumbua kiganja kisha kunja vidole kidogo.', { icon: '✋' });
           return;
@@ -1225,6 +1336,7 @@ export default function WakalaDashboard() {
             matchConfidence: conf,
             source: matched.source
           };
+          stopCamera();
           setLiveConfidence(conf);
           setMatchedCustomer(verified);
           setActiveSubject(verified);
@@ -1264,6 +1376,7 @@ export default function WakalaDashboard() {
           isRegistered: false,
           hasPalmEnrolled: false
         };
+        stopCamera();
         setActiveSubject(unregPalmSubject);
         setMatchedCustomer(null);
         setIsCustomerConfirmed(false);
@@ -1282,10 +1395,11 @@ export default function WakalaDashboard() {
         maxDistance: 0.47,
         enforceQuality: true,
         enforceAntiSpoof: true,
-        requireLiveness: requireSmileOrBlink,
+        requireLiveness: requireSmileOrBlinkRef.current,
         livenessSignals: {
           blinkCount: blinkSnap,
-          isSmiling: smileSnap
+          isSmiling: smileSnap,
+          smileObserved: smileObservedSnap
         }
       });
 
@@ -1294,6 +1408,9 @@ export default function WakalaDashboard() {
       isSearchingRef.current = false;
 
       if (result.status === 'auth_error') {
+        if (result.reasonCode === 'biometric_blocked') {
+          stopCamera();
+        }
         setSearchState('idle_no_face');
         setMatchedCustomer(null);
         setActiveSubject(null);
@@ -1310,6 +1427,7 @@ export default function WakalaDashboard() {
         setSearchState('idle_no_face');
         setMatchedCustomer(null);
         setActiveSubject(null);
+        facePresenceCountRef.current = 0;
         toast.warning(result.message || "Hakikisha uso unaonekana wazi kwenye mwanga mzuri mbele ya kamera.", { icon: '📷' });
         return;
       }
@@ -1318,6 +1436,8 @@ export default function WakalaDashboard() {
         setSearchState('idle_no_face');
         setMatchedCustomer(null);
         setActiveSubject(null);
+        facePresenceCountRef.current = 0;
+        setLiveQualityHint('Tabasamu kidogo 😊 au pepesa macho 😉');
         try { navigator.vibrate?.([100, 60, 100]); } catch {}
         speak("Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.");
         toast.warning(result.message || "Tafadhali tabasamu kidogo au pepesa macho kuthibitisha uhai.", { icon: '👁️' });
@@ -1384,6 +1504,7 @@ export default function WakalaDashboard() {
           source: matched.source
         };
 
+        stopCamera();
         setLiveConfidence(conf);
         setMatchedCustomer(verified);
         setActiveSubject(verified);
@@ -1423,6 +1544,7 @@ export default function WakalaDashboard() {
         avatar: result.probePhotoUrl || captureCurrentFrame(),
         isRegistered: false
       };
+      stopCamera();
       setActiveSubject(unregSubject);
       setMatchedCustomer(null);
       setIsCustomerConfirmed(false);
@@ -3677,11 +3799,11 @@ export default function WakalaDashboard() {
                 </div>
 
                 {/* Liveness & HUD Vision Mode Switcher */}
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto justify-between sm:justify-end">
                   <button
                     type="button"
                     onClick={() => setRequireSmileOrBlink(!requireSmileOrBlink)}
-                    className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold transition-all cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-xl border text-[10px] font-bold transition-all cursor-pointer shrink-0 ${
                       requireSmileOrBlink
                         ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
                         : 'bg-white/5 border-white/10 text-neutral-400 hover:text-white'
@@ -3691,14 +3813,14 @@ export default function WakalaDashboard() {
                     Liveness: {requireSmileOrBlink ? 'ON' : 'OFF'}
                   </button>
 
-                  <div className="flex items-center gap-1 bg-black/60 p-1 rounded-xl border border-white/10 text-[10px]">
+                  <div className="flex items-center gap-0.5 bg-black/60 p-1 rounded-xl border border-white/10 text-[10px] shrink-0">
                     <button
                       type="button"
                       onClick={() => {
                         setHudMode('mesh');
                         triggerHapticTap();
                       }}
-                      className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                      className={`px-2 py-1 rounded-lg font-bold transition-all cursor-pointer whitespace-nowrap ${
                         hudMode === 'mesh' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
                       }`}
                     >
@@ -3710,7 +3832,7 @@ export default function WakalaDashboard() {
                         setHudMode('neural_box');
                         triggerHapticTap();
                       }}
-                      className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                      className={`px-2 py-1 rounded-lg font-bold transition-all cursor-pointer whitespace-nowrap ${
                         hudMode === 'neural_box' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
                       }`}
                     >
@@ -3722,7 +3844,7 @@ export default function WakalaDashboard() {
                         setHudMode('liveness_depth');
                         triggerHapticTap();
                       }}
-                      className={`px-2.5 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                      className={`px-2 py-1 rounded-lg font-bold transition-all cursor-pointer whitespace-nowrap ${
                         hudMode === 'liveness_depth' ? 'bg-emerald-500 text-neutral-950 shadow-sm' : 'text-neutral-400 hover:text-white'
                       }`}
                     >
