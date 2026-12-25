@@ -388,12 +388,12 @@ export default function WakalaDashboard() {
 
   // POS Kaunta Standby & Direct Operations State
   const [posSearchQuery, setPosSearchQuery] = useState<string>('');
-  const [posStandbyTab, setPosStandbyTab] = useState<'queue' | 'direct_phone' | 'scan'>('queue');
+  const [posStandbyTab, setPosStandbyTab] = useState<'queue' | 'direct_phone' | 'withdraw_face' | 'scan'>('queue');
   const [directPhone, setDirectPhone] = useState<string>('0754 123 456');
   const [directPhoneAmount, setDirectPhoneAmount] = useState<number>(50000);
   const [directCustomerName, setDirectCustomerName] = useState<string>('Mteja wa PapoPay');
 
-  // DUAL SECURITY: Customer Secret PIN & Cash-In Confirmation State
+  // DUAL SECURITY: Customer Secret PIN & Cash-In / Cash-Out Confirmation State
   const [isPinModalOpen, setIsPinModalOpen] = useState<boolean>(false);
   const [enteredPin, setEnteredPin] = useState<string>('');
   const [pinModalMode, setPinModalMode] = useState<'deposit' | 'withdraw' | 'bill'>('withdraw');
@@ -401,6 +401,8 @@ export default function WakalaDashboard() {
   const [pinModalError, setPinModalError] = useState<string | null>(null);
   const [cashInIdentityConfirmed, setCashInIdentityConfirmed] = useState<boolean>(false);
   const [pendingCashInFromStandby, setPendingCashInFromStandby] = useState<boolean>(false);
+  const [pendingCashOutFromStandby, setPendingCashOutFromStandby] = useState<boolean>(false);
+  const [confirmModalMode, setConfirmModalMode] = useState<'deposit' | 'withdraw'>('deposit');
   const [isCashInConfirmModalOpen, setIsCashInConfirmModalOpen] = useState<boolean>(false);
 
   // FULL NEW CUSTOMER FACE & PIN ENROLLMENT MODAL
@@ -775,7 +777,7 @@ export default function WakalaDashboard() {
     }
   };
 
-  const openCameraForScan = async (keepPendingCashIn = false) => {
+  const openCameraForScan = async (keepPending: boolean | 'deposit' | 'withdraw' = false) => {
     searchRunIdRef.current++;
     isSearchingRef.current = false;
     facePresenceCountRef.current = 0;
@@ -787,7 +789,12 @@ export default function WakalaDashboard() {
       clearTimeout(unregisteredRetryTimerRef.current);
       unregisteredRetryTimerRef.current = null;
     }
-    if (!keepPendingCashIn) {
+    if (!keepPending) {
+      setPendingCashInFromStandby(false);
+      setPendingCashOutFromStandby(false);
+    } else if (keepPending === 'deposit') {
+      setPendingCashOutFromStandby(false);
+    } else if (keepPending === 'withdraw') {
       setPendingCashInFromStandby(false);
     }
     setDetectionMode('live_camera');
@@ -1046,7 +1053,7 @@ export default function WakalaDashboard() {
 
     const videoEl = videoRef.current;
     if (!isCameraOpenRef.current || !videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0) {
-      await openCameraForScan(pendingCashInFromStandby);
+      await openCameraForScan(pendingCashOutFromStandby ? 'withdraw' : pendingCashInFromStandby ? 'deposit' : false);
       return;
     }
 
@@ -1224,9 +1231,15 @@ export default function WakalaDashboard() {
           setSearchState('customer_found');
           setIsCustomerConfirmed(true);
           setCashInIdentityConfirmed(false);
-          if (pendingCashInFromStandby) {
+          if (pendingCashOutFromStandby) {
+            setActiveService('withdraw');
+            setPendingCashOutFromStandby(false);
+            setConfirmModalMode('withdraw');
+            setIsCashInConfirmModalOpen(true);
+          } else if (pendingCashInFromStandby) {
             setActiveService('deposit');
             setPendingCashInFromStandby(false);
+            setConfirmModalMode('deposit');
             setIsCashInConfirmModalOpen(true);
           }
           if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -1377,9 +1390,15 @@ export default function WakalaDashboard() {
         setSearchState('customer_found');
         setIsCustomerConfirmed(true);
         setCashInIdentityConfirmed(false);
-        if (pendingCashInFromStandby) {
+        if (pendingCashOutFromStandby) {
+          setActiveService('withdraw');
+          setPendingCashOutFromStandby(false);
+          setConfirmModalMode('withdraw');
+          setIsCashInConfirmModalOpen(true);
+        } else if (pendingCashInFromStandby) {
           setActiveService('deposit');
           setPendingCashInFromStandby(false);
+          setConfirmModalMode('deposit');
           setIsCashInConfirmModalOpen(true);
         }
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -1570,9 +1589,15 @@ export default function WakalaDashboard() {
         setSearchState('customer_found');
         setIsCustomerConfirmed(true);
         setCashInIdentityConfirmed(false);
-        if (pendingCashInFromStandby) {
+        if (pendingCashOutFromStandby) {
+          setActiveService('withdraw');
+          setPendingCashOutFromStandby(false);
+          setConfirmModalMode('withdraw');
+          setIsCashInConfirmModalOpen(true);
+        } else if (pendingCashInFromStandby) {
           setActiveService('deposit');
           setPendingCashInFromStandby(false);
+          setConfirmModalMode('deposit');
           setIsCashInConfirmModalOpen(true);
         }
         if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -1647,7 +1672,9 @@ export default function WakalaDashboard() {
       speak('Salio lako la float halitoshi kufanya muamala huu. Tafadhali ongeza float.');
       return;
     }
+    setPendingCashOutFromStandby(false);
     setPendingCashInFromStandby(true);
+    setConfirmModalMode('deposit');
     setCashInIdentityConfirmed(false);
     setActiveService('deposit');
     triggerHapticTap();
@@ -1663,7 +1690,43 @@ export default function WakalaDashboard() {
     if (isCameraOpenRef.current && videoRef.current && videoRef.current.readyState >= 2) {
       executeLiveCameraSearch();
     } else {
-      await openCameraForScan(true);
+      await openCameraForScan('deposit');
+    }
+  };
+
+  // 1B. KUTOA PESA (CASH-OUT: 1. KIASI -> 2. SURA/KIGANJA -> 3. THIBITISHA -> 4. PIN -> ANGALIA SALIO KWENYE SERVER)
+  const handleStartStandbyCashOutScan = async (overrideAmount?: number) => {
+    const amt = typeof overrideAmount === 'number' ? overrideAmount : withdrawAmount;
+    if (stationBlocked) {
+      toast.error('Kituo chako kimesimamishwa na Admin kwa sasa.');
+      return;
+    }
+    if (amt <= 0) {
+      toast.error('Weka kiasi sahihi cha kutoa pesa kwanza!');
+      return;
+    }
+    if (typeof overrideAmount === 'number' && overrideAmount !== withdrawAmount) {
+      setWithdrawAmount(overrideAmount);
+    }
+    setPendingCashInFromStandby(false);
+    setPendingCashOutFromStandby(true);
+    setConfirmModalMode('withdraw');
+    setCashInIdentityConfirmed(false);
+    setActiveService('withdraw');
+    triggerHapticTap();
+    setPortalMode('wakala_kiosk');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setMobileTab('camera');
+    }
+    speak(
+      biometricModeRef.current === 'palm'
+        ? `Kiasi cha kutoa shilingi ${amt.toLocaleString()} kimewekwa. Mteja aweke ndani ya kiganja chake mbele ya kamera sasa.`
+        : `Kiasi cha kutoa shilingi ${amt.toLocaleString()} kimewekwa. Mteja aweke sura yake mbele ya kamera sasa.`
+    );
+    if (isCameraOpenRef.current && videoRef.current && videoRef.current.readyState >= 2) {
+      executeLiveCameraSearch();
+    } else {
+      await openCameraForScan('withdraw');
     }
   };
 
@@ -1672,6 +1735,15 @@ export default function WakalaDashboard() {
     setCashInIdentityConfirmed(true);
     setIsCashInConfirmModalOpen(false);
     setEnteredPin('');
+    setPinModalError(null);
+    if (confirmModalMode === 'withdraw') {
+      setPinModalMode('withdraw');
+      setPinPendingAmount(withdrawAmount);
+      setIsPinModalOpen(true);
+      triggerHapticTap();
+      speak(`Mteja ${matchedCustomer.name.split(' ')[0]} amethibitisha ni yeye. Sasa aweke PIN yake ya siri kutoa shilingi ${withdrawAmount.toLocaleString()}.`);
+      return;
+    }
     setPinModalMode('deposit');
     setPinPendingAmount(depositAmount);
     setIsPinModalOpen(true);
@@ -1680,13 +1752,15 @@ export default function WakalaDashboard() {
   };
 
   const handleRejectCashInIdentity = () => {
+    const isWithdraw = confirmModalMode === 'withdraw';
     setCashInIdentityConfirmed(false);
     setIsCashInConfirmModalOpen(false);
     setMatchedCustomer(null);
     setActiveSubject(null);
     setIsCustomerConfirmed(false);
     setSearchState('idle_no_face');
-    setPendingCashInFromStandby(true);
+    setPendingCashInFromStandby(!isWithdraw);
+    setPendingCashOutFromStandby(isWithdraw);
     triggerHapticTap();
     const isPalm = biometricModeRef.current === 'palm';
     speak(
@@ -1712,6 +1786,7 @@ export default function WakalaDashboard() {
     }
 
     if (!cashInIdentityConfirmed) {
+      setConfirmModalMode('deposit');
       setIsCashInConfirmModalOpen(true);
       triggerHapticTap();
       speak(`Mteja athibitishe kama yeye ndiye ${matchedCustomer.name.split(' ')[0]} kisha aweke PIN.`);
@@ -1736,6 +1811,13 @@ export default function WakalaDashboard() {
       return;
     }
 
+    // Require fresh live biometric verification (face/palm assertion) before PIN for real accounts
+    if (matchedCustomer.source !== 'demo' && !matchedCustomer.biometricAssertionToken) {
+      toast.info('Kwanza thibitisha sura au kiganja cha mteja kabla ya kuingiza PIN ya kutoa pesa.', { icon: '📷' });
+      handleStartStandbyCashOutScan(amt);
+      return;
+    }
+
     // Require Dual Security: Face Match + Customer Secret PIN (Verified securely on server)
     setEnteredPin('');
     setPinModalError(null);
@@ -1753,6 +1835,8 @@ export default function WakalaDashboard() {
     setPinModalError(null);
     setPinPendingAmount(null);
     setCashInIdentityConfirmed(false);
+    setPendingCashInFromStandby(false);
+    setPendingCashOutFromStandby(false);
     setIsCustomerConfirmed(false);
     setMatchedCustomer(null);
     setActiveSubject(null);
@@ -3305,6 +3389,17 @@ export default function WakalaDashboard() {
                           : biometricMode === 'palm' ? 'Weka Kiganja Wazi' : 'Tazama Kamera Moja kwa Moja'}
                       </span>
                     </span>
+                    {isCameraOpen && searchState === 'idle_no_face' && (pendingCashOutFromStandby || pendingCashInFromStandby) && (
+                      <span className={`px-2.5 py-1 rounded-full backdrop-blur-md text-[10px] font-black font-mono border shadow-lg whitespace-nowrap ${
+                        pendingCashOutFromStandby
+                          ? 'bg-amber-500/90 text-neutral-950 border-amber-300'
+                          : 'bg-emerald-500/90 text-neutral-950 border-emerald-300'
+                      }`}>
+                        {pendingCashOutFromStandby
+                          ? `TOA: TZS ${withdrawAmount.toLocaleString()}`
+                          : `WEKA: TZS ${depositAmount.toLocaleString()}`}
+                      </span>
+                    )}
                   </div>
 
                   {/* Camera Flip / Torch / Close Buttons */}
@@ -4333,15 +4428,34 @@ export default function WakalaDashboard() {
                         </div>
                       )}
 
+                      {matchedCustomer.source !== 'demo' && !matchedCustomer.biometricAssertionToken && (
+                        <div className="px-3 py-2.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-[11px] text-cyan-200 flex items-start gap-2">
+                          <ScanFace className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5" />
+                          <span>
+                            Kwa usalama wa akaunti, thibitisha sura (au kiganja) ya mteja huyu kwanza, kisha ataweka PIN yake ili kutoa pesa.
+                          </span>
+                        </div>
+                      )}
+
                       <button
                         type="button"
-                        disabled={isProcessingAction}
+                        disabled={isProcessingAction || withdrawAmount <= 0}
                         onClick={() => handleExecuteWithdraw()}
-                        className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60"
+                        className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-500/25 flex items-center justify-center gap-2 active:scale-98 transition-all disabled:opacity-60 cursor-pointer"
                       >
-                        {isProcessingAction ? <RefreshCw className="w-5 h-5 animate-spin" /> : <Coins className="w-5 h-5" />}
+                        {isProcessingAction ? (
+                          <RefreshCw className="w-5 h-5 animate-spin" />
+                        ) : matchedCustomer.source !== 'demo' && !matchedCustomer.biometricAssertionToken ? (
+                          <ScanFace className="w-5 h-5" />
+                        ) : (
+                          <Coins className="w-5 h-5" />
+                        )}
                         <span>
-                          {isProcessingAction ? 'Inaidhinisha Kutoa...' : `Idhinisha Kutoa TZS ${withdrawAmount.toLocaleString()} & Mkabidhi Fedha`}
+                          {isProcessingAction
+                            ? 'Inaidhinisha Kutoa...'
+                            : matchedCustomer.source !== 'demo' && !matchedCustomer.biometricAssertionToken
+                            ? `Thibitisha Sura ya Mteja (Toa TZS ${withdrawAmount.toLocaleString()})`
+                            : `Weka PIN & Toa TZS ${withdrawAmount.toLocaleString()}`}
                         </span>
                       </button>
                     </motion.div>
@@ -4641,7 +4755,7 @@ export default function WakalaDashboard() {
                       </div>
 
                       {/* Standby Action Switcher Tabs */}
-                      <div className="flex items-center gap-1 p-1 bg-black/50 rounded-xl border border-white/10 shrink-0 self-start sm:self-auto">
+                      <div className="flex flex-wrap items-center gap-1 p-1 bg-black/50 rounded-xl border border-white/10 shrink-0 self-start sm:self-auto">
                         <button
                           type="button"
                           onClick={() => { setPosStandbyTab('queue'); triggerHapticTap(); }}
@@ -4653,6 +4767,19 @@ export default function WakalaDashboard() {
                         >
                           <Users className="w-3.5 h-3.5" />
                           <span>Wateja</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => { setPosStandbyTab('withdraw_face'); triggerHapticTap(); }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                            posStandbyTab === 'withdraw_face'
+                              ? 'bg-amber-500 text-neutral-950 font-black shadow-md'
+                              : 'text-amber-300/90 hover:text-amber-200'
+                          }`}
+                        >
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                          <span>Toa Pesa</span>
                         </button>
 
                         <button
@@ -4960,9 +5087,146 @@ export default function WakalaDashboard() {
                       </div>
                     )}
 
-                    {/* TAB 3: CASH-IN & BIOMETRIC FACE SCAN */}
+                    {/* TAB: DEDICATED AMOUNT-FIRST CASH-OUT (TOA PESA KWA SURA + PIN) */}
+                    {posStandbyTab === 'withdraw_face' && (
+                      <div className="space-y-4 p-3 sm:p-4 bg-black/45 rounded-2xl border border-amber-500/35">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 text-amber-300 text-xs font-black uppercase tracking-wider">
+                            <ArrowUpRight className="w-4 h-4 text-amber-400" />
+                            <span>Toa Pesa (Cash-Out): 1. Kiasi → 2. Sura → 3. Thibitisha → 4. PIN</span>
+                          </div>
+                          <p className="text-[11px] text-neutral-400">
+                            Weka kiasi mteja anachotaka kutoa. Baada ya kuthibitisha sura (au kiganja) na kuingiza PIN yake, mfumo utakagua salio lake na kukuruhusu kumkabidhi taslimu.
+                          </p>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-bold text-neutral-300">
+                            Hatua 1 — Kiasi Mteja Anachotaka Kutoa (TZS):
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={withdrawAmount || ''}
+                            onChange={(e) => setWithdrawAmount(Math.max(0, Number(e.target.value) || 0))}
+                            placeholder="mf. 30000"
+                            className="w-full bg-black/70 border border-amber-500/45 px-3.5 py-3 rounded-xl text-2xl font-mono font-black text-amber-400 focus:outline-none focus:border-amber-300"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                          {[10000, 20000, 30000, 50000, 100000, 200000].map(amt => (
+                            <button
+                              key={amt}
+                              type="button"
+                              onClick={() => { setWithdrawAmount(amt); triggerHapticTap(); }}
+                              className={`py-2 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                withdrawAmount === amt
+                                  ? 'bg-amber-500 text-neutral-950 font-black'
+                                  : 'bg-white/5 hover:bg-white/10 text-neutral-300'
+                              }`}
+                            >
+                              {amt >= 1000000 ? `${amt / 1000000}M` : `${amt / 1000}k`}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="p-3 rounded-xl bg-black/55 border border-white/10 space-y-1.5 text-xs">
+                          <div className="flex justify-between text-neutral-400">
+                            <span>Ada ya Kutoa (Mteja):</span>
+                            <span className="font-mono font-bold text-amber-300">
+                              TZS {faceCashOutBreakdown.customerFee.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-neutral-400">
+                            <span>Jumla Itakayokatwa Kwenye Akaunti:</span>
+                            <span className="font-mono font-bold text-rose-300">
+                              TZS {faceCashOutBreakdown.totalCustomerDebit.toLocaleString()}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-neutral-400 pt-1.5 border-t border-white/10">
+                            <span>Kamisheni Yako ya Wakala ({stationCommissionRate.toFixed(1)}%):</span>
+                            <span className="font-mono font-bold text-emerald-400">
+                              +TZS {faceCashOutBreakdown.wakalaCommission.toLocaleString()}
+                            </span>
+                          </div>
+                        </div>
+
+                        {withdrawAmount >= 100000 && (
+                          <div className="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-[11px] text-amber-200 flex items-start gap-2">
+                            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                            <span>
+                              Kiasi kikubwa: Hakikisha mteja anathibitisha jina lake na kiasi cha <strong>TZS {withdrawAmount.toLocaleString()}</strong> kabla ya kuweka PIN.
+                            </span>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleStartStandbyCashOutScan()}
+                          disabled={isSearchingRef.current || withdrawAmount <= 0}
+                          className="w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 disabled:opacity-50 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-500/25 flex items-center justify-center gap-2 cursor-pointer transition-all"
+                        >
+                          <ScanFace className="w-4 h-4" />
+                          <span>
+                            {biometricMode === 'palm'
+                              ? `Endelea: Thibitisha Kiganja (Toa TZS ${withdrawAmount.toLocaleString()})`
+                              : `Endelea: Thibitisha Sura (Toa TZS ${withdrawAmount.toLocaleString()})`}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* TAB 3: CASH-IN, CASH-OUT & BIOMETRIC FACE SCAN */}
                     {posStandbyTab === 'scan' && (
                       <div className="space-y-4 py-2">
+                        {/* Quick Amount-First Cash-Out Card */}
+                        <div className="p-4 rounded-2xl bg-black/50 border border-amber-500/35 space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black text-amber-300 uppercase tracking-wider">
+                              Toa Pesa (Cash-Out): 1. Kiasi → 2. Sura → 3. Thibitisha → 4. PIN
+                            </span>
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold text-neutral-300">
+                              Hatua 1 — Wakala Weka Kiasi cha Kutoa (TZS):
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={withdrawAmount || ''}
+                              onChange={(e) => setWithdrawAmount(Math.max(0, Number(e.target.value) || 0))}
+                              placeholder="Weka kiasi (mf. 30000)"
+                              className="w-full bg-black/70 border border-amber-500/40 px-3.5 py-2.5 rounded-xl text-xl font-mono font-black text-amber-400 focus:outline-none focus:border-amber-300"
+                            />
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[10000, 20000, 50000, 100000].map(amt => (
+                              <button
+                                key={amt}
+                                type="button"
+                                onClick={() => { setWithdrawAmount(amt); triggerHapticTap(); }}
+                                className={`py-1.5 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer ${
+                                  withdrawAmount === amt
+                                    ? 'bg-amber-500 text-neutral-950 font-black'
+                                    : 'bg-white/5 hover:bg-white/10 text-neutral-300'
+                                }`}
+                              >
+                                {amt / 1000}k
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleStartStandbyCashOutScan()}
+                            disabled={isSearchingRef.current || withdrawAmount <= 0}
+                            className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 disabled:opacity-50 text-neutral-950 font-black text-xs uppercase tracking-wider shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 cursor-pointer transition-all"
+                          >
+                            <ScanFace className="w-4 h-4" />
+                            <span>Endelea: Thibitisha Sura (Toa TZS {withdrawAmount.toLocaleString()})</span>
+                          </button>
+                        </div>
+
                         {/* Quick Amount-First Cash-In Card */}
                         <div className="p-4 rounded-2xl bg-black/50 border border-emerald-500/30 space-y-3">
                           <div className="flex items-center justify-between gap-2">
@@ -5604,17 +5868,27 @@ export default function WakalaDashboard() {
               initial={{ opacity: 0, scale: 0.94 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.94 }}
-              className="bg-[#0d1627] border-2 border-cyan-500/50 rounded-3xl max-w-sm w-full p-5 text-white space-y-4 shadow-2xl shadow-cyan-950/60"
+              className={`bg-[#0d1627] border-2 rounded-3xl max-w-sm w-full p-5 text-white space-y-4 shadow-2xl ${
+                confirmModalMode === 'withdraw'
+                  ? 'border-amber-500/50 shadow-amber-950/60'
+                  : 'border-cyan-500/50 shadow-cyan-950/60'
+              }`}
             >
               <div className="text-center space-y-1">
-                <span className="px-3 py-1 rounded-full bg-cyan-500/20 text-cyan-300 text-[10px] font-mono font-bold uppercase">
+                <span className={`px-3 py-1 rounded-full text-[10px] font-mono font-bold uppercase ${
+                  confirmModalMode === 'withdraw'
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'bg-cyan-500/20 text-cyan-300'
+                }`}>
                   Hatua ya 3 · Thibitisha Utambulisho
                 </span>
                 <h3 className="text-base font-black text-white pt-1">
                   Je, Huyu Ndiye Wewe?
                 </h3>
                 <p className="text-xs text-neutral-400">
-                  Mteja athibitishe kama akaunti hii ni yake kabla ya kuweka PIN.
+                  {confirmModalMode === 'withdraw'
+                    ? 'Mteja athibitishe akaunti na kiasi kabla ya kuweka PIN ya kutoa pesa.'
+                    : 'Mteja athibitishe kama akaunti hii ni yake kabla ya kuweka PIN.'}
                 </p>
               </div>
 
@@ -5622,30 +5896,70 @@ export default function WakalaDashboard() {
                 <img
                   src={matchedCustomer.avatar}
                   alt={matchedCustomer.name}
-                  className="w-20 h-20 rounded-2xl object-cover border-2 border-emerald-400 shadow-lg"
+                  className={`w-20 h-20 rounded-2xl object-cover border-2 shadow-lg ${
+                    confirmModalMode === 'withdraw' ? 'border-amber-400' : 'border-emerald-400'
+                  }`}
                 />
                 <div>
                   <p className="text-base font-black text-white">{matchedCustomer.name}</p>
                   <p className="text-xs font-mono text-cyan-300">{matchedCustomer.phone}</p>
                 </div>
-                <div className="w-full pt-2 border-t border-white/10">
+                <div className="w-full pt-2 border-t border-white/10 space-y-1">
                   <span className="text-[10px] uppercase font-bold text-neutral-400 block">
-                    Kiasi Kinachowekwa (Cash-In)
+                    {confirmModalMode === 'withdraw'
+                      ? 'Kiasi Kinachotolewa (Cash-Out)'
+                      : 'Kiasi Kinachowekwa (Cash-In)'}
                   </span>
-                  <span className="text-xl font-black font-mono text-emerald-400">
-                    TZS {depositAmount.toLocaleString()}
+                  <span className={`text-xl font-black font-mono block ${
+                    confirmModalMode === 'withdraw' ? 'text-amber-400' : 'text-emerald-400'
+                  }`}>
+                    TZS {(confirmModalMode === 'withdraw' ? withdrawAmount : depositAmount).toLocaleString()}
                   </span>
+                  {confirmModalMode === 'withdraw' && (() => {
+                    const calc = computeWakalaCashOutBreakdown(withdrawAmount, treasuryFeeConfig, stationCommissionRate);
+                    return (
+                      <div className="pt-1.5 text-[11px] space-y-0.5 text-neutral-400 text-left">
+                        <div className="flex justify-between">
+                          <span>Ada ya Kutoa:</span>
+                          <span className="font-mono font-bold text-amber-300">TZS {calc.customerFee.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Jumla Itakayokatwa:</span>
+                          <span className="font-mono font-bold text-rose-300">TZS {calc.totalCustomerDebit.toLocaleString()}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
+
+              {confirmModalMode === 'withdraw' &&
+                typeof matchedCustomer.remainingDailyLimit === 'number' &&
+                faceCashOutBreakdown.totalCustomerDebit > matchedCustomer.remainingDailyLimit && (
+                  <div className="px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-400/40 text-[11px] text-rose-200 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                    <span>
+                      Kiasi hiki (pamoja na ada) kinazidi kikomo cha siku kilichobaki (TZS {matchedCustomer.remainingDailyLimit.toLocaleString()}).
+                    </span>
+                  </div>
+                )}
 
               <div className="flex flex-col gap-2">
                 <button
                   type="button"
                   onClick={handleConfirmCashInIdentity}
-                  className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-neutral-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
+                  className={`w-full py-3.5 rounded-2xl text-neutral-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg cursor-pointer ${
+                    confirmModalMode === 'withdraw'
+                      ? 'bg-gradient-to-r from-amber-500 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 shadow-amber-500/20'
+                      : 'bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 shadow-emerald-500/20'
+                  }`}
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Ndiyo, Ni Mimi — Weka PIN Sasa</span>
+                  <span>
+                    {confirmModalMode === 'withdraw'
+                      ? 'Ndiyo, Ni Mimi — Weka PIN Kutoa'
+                      : 'Ndiyo, Ni Mimi — Weka PIN Sasa'}
+                  </span>
                 </button>
                 <button
                   type="button"
