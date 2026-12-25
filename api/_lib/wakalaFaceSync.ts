@@ -2578,13 +2578,39 @@ export async function recordWakalaFaceTxServer(
           : 'MONEY_SENT';
       const direction = type === 'deposit' ? 'credit' : 'debit';
 
+      const isGenericName = (v: any) => {
+        const s = String(v || '').trim().toLowerCase();
+        return (
+          !s ||
+          s === 'mteja wa papopay' ||
+          s === 'mteja' ||
+          s === 'papopay' ||
+          s === 'papopay wallet' ||
+          s === 'customer' ||
+          /^mteja\s*\(?\+?\d/.test(s)
+        );
+      };
+      const bestCustomerFullName =
+        [userData.fullName, userData.displayName, customerName].find((n) => !isGenericName(n)) ||
+        userData.fullName ||
+        userData.displayName ||
+        customerName ||
+        'Mteja wa PapoPay';
+      const bestCustomerDisplayName =
+        [userData.displayName, userData.fullName, customerName].find((n) => !isGenericName(n)) ||
+        userData.displayName ||
+        userData.fullName ||
+        customerName ||
+        'Mteja wa PapoPay';
+      const nowIso = now.toISOString();
+
       // ALL WRITES
       tx.set(
         userRef,
         cleanUndefined({
           uid: resolvedDocId,
-          fullName: userData.fullName || customerName || 'Mteja wa PapoPay',
-          displayName: userData.displayName || customerName || 'Mteja wa PapoPay',
+          fullName: bestCustomerFullName,
+          displayName: bestCustomerDisplayName,
           phone: userData.phone || customerPhone || cleanNorm || undefined,
           phoneNumber: userData.phoneNumber || customerPhone || cleanNorm || undefined,
           normalizedPhone: userData.normalizedPhone || cleanNorm || undefined,
@@ -2593,7 +2619,7 @@ export async function recordWakalaFaceTxServer(
           ...(shouldActivateNow
             ? {
                 walletActivated: true,
-                walletActivatedAt: userData.walletActivatedAt || now.toISOString(),
+                walletActivatedAt: userData.walletActivatedAt || nowIso,
                 activationMethod: userData.activationMethod || 'wakala_cash_in',
               }
             : {}),
@@ -2603,7 +2629,8 @@ export async function recordWakalaFaceTxServer(
                 bioDailySpentTzs: prevSpentToday + totalCustomerDebit,
               }
             : {}),
-          updatedAt: now,
+          updatedAt: nowIso,
+          updatedAtMs: nowMs,
         }),
         { merge: true }
       );
@@ -2620,7 +2647,8 @@ export async function recordWakalaFaceTxServer(
               walletBalance: curMerchantWallet + merchantNet,
               merchantUnsettledBalance: curUnsettled + merchantNet,
               merchantSalesTotal: curSalesTotal + amt,
-              updatedAt: now,
+              updatedAt: nowIso,
+              updatedAtMs: nowMs,
             },
             { merge: true }
           );
@@ -2629,7 +2657,8 @@ export async function recordWakalaFaceTxServer(
             wakalaCommissionBalance: nextWakalaComm,
             commissionEarned: nextWakalaComm,
             wakalaTotalCommissionEarned: Number(terminalData.wakalaTotalCommissionEarned ?? 0) + computedComm,
-            updatedAt: now,
+            updatedAt: nowIso,
+            updatedAtMs: nowMs,
           };
           if (typeof nextWakalaFloat === 'number') {
             patch.wakalaFloatBalance = nextWakalaFloat;
@@ -2645,7 +2674,7 @@ export async function recordWakalaFaceTxServer(
           ps.ref,
           {
             stock: Math.max(0, curStock - ps.qty),
-            updatedAt: now.toISOString(),
+            updatedAt: nowIso,
           },
           { merge: true }
         );
@@ -2657,7 +2686,7 @@ export async function recordWakalaFaceTxServer(
           txId,
           uid: resolvedDocId,
           customerId: resolvedDocId,
-          customerName: userData.fullName || userData.displayName || customerName || 'Mteja wa PapoPay',
+          customerName: bestCustomerFullName,
           customerPhone: userData.phone || customerPhone || cleanNorm,
           normalizedPhone: userData.normalizedPhone || cleanNorm,
           operation: type,

@@ -357,7 +357,7 @@ export default function PapoPayHome() {
   const [isSavingSecurity, setIsSavingSecurity] = useState(false);
   const [securityError, setSecurityError] = useState<string | null>(null);
   const [isPinOnboardingDismissed, setIsPinOnboardingDismissed] = useState(false);
-  const serverWalletSyncedRef = useRef<{ uid: string; balance: number; coins: number; ts: number } | null>(null);
+  const serverWalletSyncedRef = useRef<{ uid: string; balance: number; coins: number; updatedAtMs: number; ts: number } | null>(null);
   const serverPinSyncedRef = useRef<{ uid: string; hasPinSet: boolean; ts: number } | null>(null);
   const pendingNfcTxIdRef = useRef<{ signature: string; txId: string } | null>(null);
   const pendingStationTxIdRef = useRef<{ signature: string; txId: string } | null>(null);
@@ -445,11 +445,19 @@ export default function PapoPayHome() {
         const json = await resp.json().catch(() => null);
         if (!resp.ok || !json) return;
 
+        const cleanServerName = String(json.displayName || '').trim();
+        const isGenericServerName =
+          !cleanServerName ||
+          cleanServerName.toLowerCase() === 'mteja wa papopay' ||
+          cleanServerName.toLowerCase() === 'mteja' ||
+          cleanServerName.toLowerCase() === 'papopay' ||
+          cleanServerName.toLowerCase() === 'papopay wallet' ||
+          /^mteja\s*\(?\+?\d/.test(cleanServerName.toLowerCase());
         setLinkedWalletInfo({
           found: Boolean(json.found),
           uid: json.uid || null,
           walletId: json.walletId || (digits.length >= 9 ? `PP${digits.slice(-7)}` : ''),
-          displayName: json.displayName || null,
+          displayName: isGenericServerName ? null : cleanServerName,
           phone: json.phone || (digits.length >= 9 ? `+255${digits.slice(-9)}` : null),
           nidaNumber: json.nidaNumber || null,
           hasFaceEnrolled: Boolean(json.hasFaceEnrolled),
@@ -480,17 +488,17 @@ export default function PapoPayHome() {
 
         const serverBal = Number(json.walletBalance || 0);
         const serverCoins = Number(json.points || 0);
+        const serverUpdatedAtMs = Number(json.updatedAtMs || 0);
         if (json.found || serverBal > 0 || serverCoins > 0 || !uidStr) {
           serverWalletSyncedRef.current = {
             uid: uidStr || String(json.uid || ''),
             balance: serverBal,
             coins: serverCoins,
+            updatedAtMs: serverUpdatedAtMs,
             ts: Date.now(),
           };
-          if (!uidStr || json.found || serverBal > 0 || Number(profile?.walletBalance || 0) === 0) {
-            setBalanceTZS(serverBal);
-            setCoinsBalance(serverCoins);
-          }
+          setBalanceTZS(serverBal);
+          setCoinsBalance(serverCoins);
         }
 
         // Fetch unified 8-type ledger alongside summary
@@ -638,11 +646,27 @@ export default function PapoPayHome() {
         if (!snap.exists()) return;
         const d = snap.data() as any;
         const bal = typeof d.walletBalance === 'number' ? d.walletBalance : 0;
+        const parseSnapMs = (v: any): number => {
+          if (typeof v === 'number' && Number.isFinite(v)) return v;
+          if (v instanceof Date) return v.getTime() || 0;
+          if (typeof v?.toMillis === 'function') return Number(v.toMillis()) || 0;
+          if (typeof v === 'object' && v !== null) {
+            const sec = Number(v.seconds ?? v._seconds);
+            if (Number.isFinite(sec)) return Math.round(sec * 1000);
+          }
+          const parsed = Date.parse(String(v || ''));
+          return Number.isFinite(parsed) ? parsed : 0;
+        };
+        const docUpdatedMs = Math.max(parseSnapMs(d.updatedAtMs), parseSnapMs(d.updatedAt));
         const synced = serverWalletSyncedRef.current;
-        if (bal > 0 || !synced || synced.uid !== user.uid || synced.balance === 0) {
+        const shouldApplySnapshotBalances =
+          !synced ||
+          synced.uid !== user.uid ||
+          (docUpdatedMs > 0 && synced.updatedAtMs > 0 && docUpdatedMs > synced.updatedAtMs);
+        if (shouldApplySnapshotBalances) {
           setBalanceTZS(bal);
+          setReservedBalanceTZS(typeof d.reservedBalance === 'number' ? d.reservedBalance : 0);
         }
-        setReservedBalanceTZS(typeof d.reservedBalance === 'number' ? d.reservedBalance : 0);
         if (d.username) {
           setUsernameHandle(`@${String(d.username).replace(/^@+/, '')}`);
         }
@@ -672,10 +696,8 @@ export default function PapoPayHome() {
         ) {
           setSnapshotWalletActivated(true);
         }
-        if (typeof d.points === 'number') {
-          if (d.points > 0 || !synced || synced.uid !== user.uid || synced.coins === 0) {
-            setCoinsBalance(d.points);
-          }
+        if (typeof d.points === 'number' && shouldApplySnapshotBalances) {
+          setCoinsBalance(d.points);
         }
         const phoneToCheck = d.phoneNumber || d.phone || linkedPhone;
         syncWalletFromServer(phoneToCheck || '', user.uid);
@@ -3034,11 +3056,25 @@ export default function PapoPayHome() {
       : user?.uid
       ? `PP${user.uid.slice(-7).toUpperCase()}`
       : '');
+  const isPlaceholderDisplayName = (raw: any) => {
+    const s = String(raw || '').trim().toLowerCase();
+    return (
+      !s ||
+      s === 'mteja wa papopay' ||
+      s === 'mteja' ||
+      s === 'papopay' ||
+      s === 'papopay wallet' ||
+      /^mteja\s*\(?\+?\d/.test(s)
+    );
+  };
   const userDisplayName =
-    linkedWalletInfo?.displayName ||
-    profile?.displayName ||
-    profile?.fullName ||
-    user?.email?.split('@')[0] ||
+    [
+      linkedWalletInfo?.displayName,
+      profile?.displayName,
+      profile?.fullName,
+      user?.displayName,
+      user?.email?.split('@')[0],
+    ].find((n) => !isPlaceholderDisplayName(n)) ||
     (resolvedPhoneDigits.length >= 9 ? `Mteja ${resolvedPhoneDigits.slice(-4)}` : 'PapoPay');
   const userInitials = (userDisplayName || 'PP').slice(0, 2).toUpperCase();
 

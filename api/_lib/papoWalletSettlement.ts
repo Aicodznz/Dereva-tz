@@ -30,24 +30,143 @@ export function buildSettlementPhoneVariants(rawPhone?: string): {
   return { digits, phoneVariants };
 }
 
-function mergeUserDocRecords(existing: Record<string, any> | undefined, incoming: Record<string, any> | undefined): Record<string, any> {
+function toTimestampMs(val: any): number {
+  if (val === null || val === undefined || val === '') return 0;
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val instanceof Date) {
+    const t = val.getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof val?.toMillis === 'function') {
+    const t = Number(val.toMillis());
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof val?.toDate === 'function') {
+    const t = val.toDate()?.getTime?.();
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof val === 'object') {
+    const sec = Number(val.seconds ?? val._seconds);
+    if (Number.isFinite(sec)) {
+      const nano = Number(val.nanoseconds ?? val._nanoseconds ?? 0);
+      return Math.round(sec * 1000 + (Number.isFinite(nano) ? nano / 1_000_000 : 0));
+    }
+  }
+  const parsed = Date.parse(String(val));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function getRecordUpdatedAtMs(rec: Record<string, any> | undefined): number {
+  if (!rec) return 0;
+  return Math.max(
+    toTimestampMs(rec.updatedAtMs),
+    toTimestampMs(rec.updatedAt),
+    toTimestampMs(rec.lastTxAt)
+  );
+}
+
+function isGenericCustomerName(raw: any): boolean {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return true;
+  return (
+    s === 'mteja wa papopay' ||
+    s === 'mteja' ||
+    s === 'papopay' ||
+    s === 'papopay wallet' ||
+    s === 'papopay user' ||
+    s === 'customer' ||
+    /^mteja\s*\(?\+?\d/.test(s)
+  );
+}
+
+function pickBestCustomerName(...candidates: any[]): string | undefined {
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s && !isGenericCustomerName(s)) return s;
+  }
+  for (const c of candidates) {
+    const s = String(c || '').trim();
+    if (s) return s;
+  }
+  return undefined;
+}
+
+const AUTHORITATIVE_BALANCE_FIELDS = [
+  'walletBalance',
+  'reservedBalance',
+  'points',
+  'wakalaFloatBalance',
+  'wakalaCommissionBalance',
+  'commissionEarned',
+  'wakalaTotalCommissionEarned',
+  'merchantUnsettledBalance',
+  'merchantSalesTotal',
+  'activationDepositedTotalTzs',
+  'walletActivated',
+  'walletActivatedAt',
+  'bioDailySpentDate',
+  'bioDailySpentTzs',
+] as const;
+
+function mergeUserDocRecords(
+  existing: Record<string, any> | undefined,
+  incoming: Record<string, any> | undefined,
+  options?: { preferExistingOnTie?: boolean }
+): Record<string, any> {
   if (!existing) return { ...(incoming || {}) };
   if (!incoming) return { ...existing };
-  const balA = Number(existing.walletBalance || 0);
-  const balB = Number(incoming.walletBalance || 0);
-  const resA = Number(existing.reservedBalance || 0);
-  const resB = Number(incoming.reservedBalance || 0);
-  const ptsA = Number(existing.points || 0);
-  const ptsB = Number(incoming.points || 0);
-  const updA = Date.parse(String(existing.updatedAt || '')) || 0;
-  const updB = Date.parse(String(incoming.updatedAt || '')) || 0;
-  const newer = updB >= updA ? { ...existing, ...incoming } : { ...incoming, ...existing };
-  return {
-    ...newer,
-    walletBalance: Math.max(balA, balB),
-    reservedBalance: Math.max(resA, resB),
-    points: Math.max(ptsA, ptsB),
-  };
+
+  const updA = getRecordUpdatedAtMs(existing);
+  const updB = getRecordUpdatedAtMs(incoming);
+  const preferIncoming = options?.preferExistingOnTie ? updB > updA : updB >= updA;
+
+  const primary = preferIncoming ? incoming : existing;
+  const secondary = preferIncoming ? existing : incoming;
+  const merged: Record<string, any> = { ...secondary, ...primary };
+
+  // Never use Math.max() on wallet balances/points/reserves — debits reduce balances legitimately.
+  for (const field of AUTHORITATIVE_BALANCE_FIELDS) {
+    const hasPrimary = primary[field] !== undefined && primary[field] !== null;
+    const hasSecondary = secondary[field] !== undefined && secondary[field] !== null;
+    if (hasPrimary) {
+      merged[field] = primary[field];
+    } else if (hasSecondary) {
+      merged[field] = secondary[field];
+    }
+  }
+
+  // Always preserve real non-generic names over placeholders like "Mteja wa PapoPay"
+  const bestDisplay = pickBestCustomerName(
+    primary.displayName,
+    secondary.displayName,
+    primary.fullName,
+    secondary.fullName
+  );
+  if (bestDisplay) {
+    merged.displayName = bestDisplay;
+  }
+  const bestFull = pickBestCustomerName(
+    primary.fullName,
+    secondary.fullName,
+    primary.displayName,
+    secondary.displayName
+  );
+  if (bestFull) {
+    merged.fullName = bestFull;
+  }
+
+  // Keep the latest valid timestamp
+  const bestMs = Math.max(updA, updB);
+  if (bestMs > 0) {
+    merged.updatedAtMs = bestMs;
+    if (preferIncoming && primary.updatedAt !== undefined) {
+      merged.updatedAt = primary.updatedAt;
+    } else if (secondary.updatedAt !== undefined) {
+      merged.updatedAt = secondary.updatedAt;
+    }
+  }
+
+  return merged;
 }
 
 export async function findAllLinkedWalletUsers(
@@ -61,6 +180,7 @@ export async function findAllLinkedWalletUsers(
   totalWalletBalance: number;
   totalReservedBalance: number;
   totalPoints: number;
+  latestUpdatedAtMs: number;
   discoveredPhone: string;
 } | null> {
   if (!dbAdmin && !opts.callerIdToken) return null;
@@ -80,9 +200,18 @@ export async function findAllLinkedWalletUsers(
     if (opts.callerIdToken) {
       const restDoc = await firestoreRestGetDoc('users', rawUid, opts.callerIdToken).catch(() => null);
       if (restDoc) {
-        const merged = mergeUserDocRecords(candidates.get(rawUid), restDoc);
+        const existing = candidates.get(rawUid);
+        const merged = mergeUserDocRecords(existing, restDoc, {
+          preferExistingOnTie: true,
+        });
         candidates.set(rawUid, merged);
-        syncInMemoryFirestoreDoc('users', rawUid, merged, true);
+        // Only sync into memory if memory didn't exist or REST is strictly newer
+        // so stale Firestore snapshots never overwrite newer server-side debits.
+        const existingMs = getRecordUpdatedAtMs(existing);
+        const restMs = getRecordUpdatedAtMs(restDoc);
+        if (!existing || restMs > existingMs) {
+          syncInMemoryFirestoreDoc('users', rawUid, merged, true);
+        }
       }
     }
   }
@@ -107,7 +236,12 @@ export async function findAllLinkedWalletUsers(
           .get();
         for (const docSnap of qSnap.docs || []) {
           const existing = candidates.get(docSnap.id);
-          candidates.set(docSnap.id, mergeUserDocRecords(existing, docSnap.data() || {}));
+          candidates.set(
+            docSnap.id,
+            mergeUserDocRecords(existing, docSnap.data() || {}, {
+              preferExistingOnTie: true,
+            })
+          );
         }
       } catch {}
     }
@@ -159,10 +293,12 @@ export async function findAllLinkedWalletUsers(
   let totalWalletBalance = 0;
   let totalReservedBalance = 0;
   let totalPoints = 0;
+  let latestUpdatedAtMs = 0;
   for (const [, data] of candidates.entries()) {
     totalWalletBalance += Math.max(0, Number(data?.walletBalance || 0));
     totalReservedBalance += Math.max(0, Number(data?.reservedBalance || 0));
     totalPoints += Math.max(0, Number(data?.points || 0));
+    latestUpdatedAtMs = Math.max(latestUpdatedAtMs, getRecordUpdatedAtMs(data));
   }
 
   return {
@@ -173,6 +309,7 @@ export async function findAllLinkedWalletUsers(
     totalWalletBalance,
     totalReservedBalance,
     totalPoints,
+    latestUpdatedAtMs,
     discoveredPhone,
   };
 }
@@ -1269,6 +1406,7 @@ export async function getPapoWalletSummaryAndStatement(
   walletBalance: number;
   reservedBalance: number;
   points: number;
+  updatedAtMs?: number;
   isCardFrozen: boolean;
   displayName?: string;
   username?: string | null;
@@ -1514,6 +1652,16 @@ export async function getPapoWalletSummaryAndStatement(
     linked.totalWalletBalance >= 10500 ||
     linked.totalReservedBalance > 0;
 
+  const nonStubProfiles = Array.from(linked.candidates.entries())
+    .filter(([id]) => !id.startsWith('meta-whatsapp-') && !id.startsWith('web-') && !id.startsWith('face_'))
+    .map(([, p]) => p);
+  const resolvedDisplayName = pickBestCustomerName(
+    ...nonStubProfiles.flatMap((p) => [p?.displayName, p?.fullName]),
+    primaryData?.displayName,
+    primaryData?.fullName,
+    ...allProfiles.flatMap((p) => [p?.displayName, p?.fullName])
+  );
+
   return {
     found: true,
     uid: primaryUid,
@@ -1521,12 +1669,9 @@ export async function getPapoWalletSummaryAndStatement(
     walletBalance: linked.totalWalletBalance,
     reservedBalance: linked.totalReservedBalance,
     points: linked.totalPoints,
+    updatedAtMs: linked.latestUpdatedAtMs || undefined,
     isCardFrozen: Boolean(primaryData?.virtualCardFrozen),
-    displayName:
-      primaryData?.displayName ||
-      primaryData?.fullName ||
-      allProfiles.find((p) => p?.displayName || p?.fullName)?.displayName ||
-      undefined,
+    displayName: resolvedDisplayName,
     username: mergedUsername
       ? `@${String(mergedUsername).replace(/^@+/, '')}`
       : mergedUsernameLower
