@@ -21,6 +21,60 @@ export type NotificationTypeKey =
   | 'silent'
   | 'progress';
 
+export type PaymentNotificationKind =
+  | 'deposit'
+  | 'withdraw'
+  | 'direct_deposit'
+  | 'bill'
+  | 'merchant'
+  | 'commission';
+
+export interface PaymentNotificationParams {
+  kind: PaymentNotificationKind;
+  amount: number;
+  netAmount?: number;
+  fee?: number;
+  commission?: number;
+  customerName?: string;
+  customerPhone?: string;
+  methodLabel?: string;
+  serviceLabel?: string;
+  reference?: string;
+  businessName?: string;
+  url?: string;
+}
+
+export const NOTIFICATION_BANNERS = {
+  deposit: '/brand/notif-deposit.jpg',
+  withdraw: '/brand/notif-withdraw.jpg',
+  payment: '/brand/notif-payment.jpg',
+} as const;
+
+export function formatNotificationCustomerName(rawName?: string, rawPhone?: string): string {
+  const clean = String(rawName || '').trim();
+  const lower = clean.toLowerCase();
+  const isGeneric =
+    !clean ||
+    lower === 'mteja wa papopay' ||
+    lower === 'mteja' ||
+    lower === 'papopay' ||
+    lower === 'papopay wallet' ||
+    lower === 'customer' ||
+    /^mteja\s*\(?\+?\d/.test(lower);
+  if (!isGeneric) return clean;
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length >= 3) {
+    return `Mteja ••• ${digits.slice(-3)}`;
+  }
+  return 'Mteja';
+}
+
+function shortRef(ref?: string): string {
+  const s = String(ref || '').trim();
+  if (!s) return '';
+  return s.length > 14 ? `#${s.slice(-8).toUpperCase()}` : `#${s.replace(/^#+/, '').toUpperCase()}`;
+}
+
 export interface PushNotificationPayload {
   title: string;
   body: string;
@@ -35,6 +89,7 @@ export interface PushNotificationPayload {
   requireInteraction?: boolean;
   renotify?: boolean;
   badgeCount?: number;
+  timestamp?: number;
 }
 
 export interface ActionClickEvent {
@@ -144,19 +199,22 @@ class PushNotificationService {
     }
 
     const title = payload.title;
-    const options: NotificationOptions & { 
-      image?: string; 
-      actions?: any[]; 
-      vibrate?: number[]; 
-      renotify?: boolean; 
+    const options: NotificationOptions & {
+      image?: string;
+      actions?: any[];
+      vibrate?: number[];
+      renotify?: boolean;
+      timestamp?: number;
     } = {
       body: payload.body,
       icon: payload.icon || this.defaultIcon,
       badge: payload.badge || this.defaultBadge,
       image: payload.image || undefined,
       tag: payload.tag || undefined,
+      dir: 'auto',
+      timestamp: payload.timestamp ?? Date.now(),
       data: payload.data || { url: window.location.pathname },
-      vibrate: payload.vibrate !== undefined ? payload.vibrate : [200, 100, 200],
+      vibrate: payload.vibrate !== undefined ? payload.vibrate : [160, 80, 160],
       silent: Boolean(payload.silent),
       requireInteraction: Boolean(payload.requireInteraction),
       renotify: Boolean(payload.renotify),
@@ -223,17 +281,24 @@ class PushNotificationService {
     amount?: number;
     customerName?: string;
   }): Promise<boolean> {
-    const title = params?.title || '🔔 PapoPay: Muamala Umeidhinishwa';
-    const body = params?.body || (params?.amount 
-      ? `TZS ${params.amount.toLocaleString()} zimethibitishwa na sura ya ${params.customerName || 'Mteja'}. Bofya kufungua risiti.`
-      : 'Uthibitisho wa uso na PIN umefaulu. Salio lako limelindwa kikamilifu.');
+    const cust = formatNotificationCustomerName(params?.customerName);
+    const title = params?.title || '✨ PapoPay • Muamala Umeidhinishwa';
+    const body = params?.body || (params?.amount
+      ? `✅ TZS ${params.amount.toLocaleString()} • 👤 ${cust}\n🛡️ Face ID + PIN  •  Bofya kufungua risiti`
+      : '🛡️ Uthibitisho wa uso na PIN umefaulu.\n✨ Salio lako limelindwa kikamilifu.');
 
     return this.sendNotification({
       title,
       body,
+      image: NOTIFICATION_BANNERS.payment,
       tag: 'papopay_lockscreen',
+      renotify: true,
       requireInteraction: true,
-      vibrate: [300, 150, 300],
+      vibrate: [180, 80, 180],
+      actions: [
+        { action: 'view_receipt', title: '🧾 Risiti' },
+        { action: 'view_txs', title: '📊 Miamala' },
+      ],
       data: { url: '/wakala', type: 'lock_screen' },
       badgeCount: 1,
     });
@@ -320,26 +385,146 @@ class PushNotificationService {
 
   // ==========================================
   // 5. 🖼️ RICH NOTIFICATION
-  // Huonyesha picha kubwa, thumbnail ya risiti/video/mtumaji
+  // Huonyesha picha kubwa ya kisasa ya fintech
   // ==========================================
   public async showRichNotification(params?: {
     title?: string;
     body?: string;
     image?: string;
+    actions?: Array<{ action: string; title: string }>;
+    tag?: string;
+    url?: string;
   }): Promise<boolean> {
-    const title = params?.title || '🖼️ PapoPay Risiti: Malipo Yamekamilika';
-    const body = params?.body || 'Umepokea TZS 250,000 kutoka kwa Baraka Mrema kupitia AI Face Scan.';
-    // High-res visual receipt image
-    const image = params?.image || 'https://images.unsplash.com/photo-1559526324-4b87b5e36e44?w=800&auto=format&fit=crop&q=80';
+    const title = params?.title || '✨ +TZS 250,000 • Malipo Yamekamilika';
+    const body = params?.body || '👤 Baraka Mrema  •  🛡️ Face ID + PIN\n🧾 Risiti ya siri imetumwa WhatsApp';
+    const image = params?.image || NOTIFICATION_BANNERS.payment;
 
     return this.sendNotification({
       title,
       body,
       image,
-      tag: 'papopay_rich_receipt',
-      vibrate: [300, 100, 300],
-      data: { url: '/wakala', type: 'rich' },
+      tag: params?.tag || 'papopay_rich_receipt',
+      renotify: true,
+      vibrate: [160, 80, 160],
+      actions: params?.actions || [
+        { action: 'view_receipt', title: '🧾 Risiti' },
+        { action: 'view_txs', title: '📊 Miamala' },
+      ],
+      data: { url: params?.url || '/wakala', type: 'rich' },
       badgeCount: 3,
+    });
+  }
+
+  // ==========================================
+  // 5B. 💳 MODERN PAYMENT NOTIFICATION (Unified Fintech Alert)
+  // Muonekano wa kisasa kwa Cash-In, Cash-Out, Bili, POS & Kamisheni
+  // ==========================================
+  public async showPaymentNotification(params: PaymentNotificationParams): Promise<boolean> {
+    const amtText = Math.max(0, Math.round(Number(params.amount || 0))).toLocaleString();
+    const cust = formatNotificationCustomerName(params.customerName, params.customerPhone);
+    const ref = shortRef(params.reference);
+    const commText =
+      typeof params.commission === 'number' && params.commission > 0
+        ? `💎 Kamisheni +TZS ${Math.round(params.commission).toLocaleString()}`
+        : '';
+    const feeText =
+      typeof params.fee === 'number' && params.fee > 0
+        ? `Ada TZS ${Math.round(params.fee).toLocaleString()}`
+        : '';
+    const method = params.methodLabel || 'Face ID + PIN';
+
+    let title = '';
+    let lines: string[] = [];
+    let image: string = NOTIFICATION_BANNERS.payment;
+    let tag = 'papopay_tx_alert';
+    let url = params.url || '/wakala';
+    let requireInteraction = false;
+    let actions: Array<{ action: string; title: string }> = [
+      { action: 'view_receipt', title: '🧾 Risiti' },
+      { action: 'view_txs', title: '📊 Miamala' },
+    ];
+
+    if (params.kind === 'deposit') {
+      const netLine =
+        typeof params.netAmount === 'number' && params.netAmount !== params.amount
+          ? `Pochi +TZS ${Math.round(params.netAmount).toLocaleString()}`
+          : '';
+      title = `✨ +TZS ${amtText} • Pesa Imewekwa`;
+      lines = [
+        [`👤 ${cust}`, netLine].filter(Boolean).join('  •  '),
+        [`🛡️ ${method}`, commText || feeText].filter(Boolean).join('  •  '),
+        ['📲 Risiti imetumwa WhatsApp', ref].filter(Boolean).join('  •  '),
+      ];
+      image = NOTIFICATION_BANNERS.deposit;
+      tag = `papopay_deposit_${params.reference || Date.now()}`;
+    } else if (params.kind === 'direct_deposit') {
+      const phoneLabel = params.customerPhone ? ` (${params.customerPhone})` : '';
+      title = `📲 +TZS ${amtText} • Imewekwa kwa Simu`;
+      lines = [
+        `👤 ${cust}${phoneLabel}`,
+        ['✅ Imekamilika papo hapo', commText].filter(Boolean).join('  •  '),
+        ['🧾 Risiti imetumwa WhatsApp', ref].filter(Boolean).join('  •  '),
+      ];
+      image = NOTIFICATION_BANNERS.deposit;
+      tag = `papopay_direct_${params.reference || Date.now()}`;
+    } else if (params.kind === 'withdraw') {
+      title = `💸 -TZS ${amtText} • Kutoa Pesa`;
+      lines = [
+        `👤 ${cust}  •  Mkabidhi taslimu`,
+        [`🛡️ ${method}`, commText || feeText].filter(Boolean).join('  •  '),
+        ['📲 Risiti ya siri WhatsApp', ref].filter(Boolean).join('  •  '),
+      ];
+      image = NOTIFICATION_BANNERS.withdraw;
+      tag = `papopay_withdraw_${params.reference || Date.now()}`;
+      requireInteraction = true;
+    } else if (params.kind === 'bill') {
+      const svc = params.serviceLabel || 'Bili';
+      title = `⚡ TZS ${amtText} • ${svc} Imelipwa`;
+      lines = [
+        `👤 ${cust}`,
+        ['✅ Malipo yamekamilika', commText].filter(Boolean).join('  •  '),
+        [`🛡️ ${method}`, ref].filter(Boolean).join('  •  '),
+      ];
+      image = NOTIFICATION_BANNERS.payment;
+      tag = `papopay_bill_${params.reference || Date.now()}`;
+    } else if (params.kind === 'merchant') {
+      const netLine =
+        typeof params.netAmount === 'number'
+          ? `Dukani +TZS ${Math.round(params.netAmount).toLocaleString()}`
+          : 'Salio limeingia dukani';
+      title = `🛍️ +TZS ${amtText} • Malipo Yamepokelewa`;
+      lines = [
+        [`👤 ${cust}`, `🛡️ ${method}`].filter(Boolean).join('  •  '),
+        [`✅ ${netLine}`, ref].filter(Boolean).join('  •  '),
+      ];
+      image = NOTIFICATION_BANNERS.payment;
+      tag = `papopay_pos_${params.reference || Date.now()}`;
+      url = params.url || '/merchant';
+      actions = [
+        { action: 'view_receipt', title: '🧾 Risiti' },
+        { action: 'view_txs', title: '📈 Mauzo' },
+      ];
+    } else {
+      title = `💎 TZS ${amtText} • Kamisheni Imehamishwa`;
+      lines = [
+        [`✅ ${params.methodLabel || 'Imekamilika'}`, ref].filter(Boolean).join('  •  '),
+        params.businessName ? `🏪 ${params.businessName}` : '💰 Faida yako ya Wakala imesafirishwa',
+      ];
+      image = NOTIFICATION_BANNERS.deposit;
+      tag = `papopay_comm_${Date.now()}`;
+    }
+
+    return this.sendNotification({
+      title,
+      body: lines.filter(Boolean).join('\n'),
+      image,
+      tag,
+      renotify: true,
+      requireInteraction,
+      vibrate: params.kind === 'withdraw' ? [200, 90, 200] : [140, 60, 140],
+      actions,
+      data: { url, type: `payment_${params.kind}`, ref: params.reference || null },
+      badgeCount: 1,
     });
   }
 

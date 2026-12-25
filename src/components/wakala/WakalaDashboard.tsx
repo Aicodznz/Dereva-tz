@@ -2073,15 +2073,20 @@ export default function WakalaDashboard() {
         });
 
         speak(`Pesa shilingi ${netCustCredit.toLocaleString()} zimewekwa kikamilifu kwa ${matchedCustomer.name.split(' ')[0]}. Risiti ya siri imetumwa WhatsApp ya mteja.`);
-        toast.success(`TZS ${amt.toLocaleString()} Zimewekwa Kikamilifu!`, {
-          description: `Pochi +TZS ${netCustCredit.toLocaleString()} | Uthibitisho: ${biometricMode === 'palm' ? 'Kiganja' : 'Sura'} + PIN ✓ | Kamisheni: +TZS ${finalCommission.toLocaleString()}`,
-          icon: '💰'
+        toast.success(`✨ +TZS ${amt.toLocaleString()} • Pesa Imewekwa`, {
+          description: `Pochi +TZS ${netCustCredit.toLocaleString()} • 🛡️ ${biometricMode === 'palm' ? 'Palm Pay' : 'Face ID'} + PIN • 💎 Kamisheni +TZS ${finalCommission.toLocaleString()}`,
         });
 
-        pushNotificationService.showRichNotification({
-          title: `💰 PapoPay: TZS ${amt.toLocaleString()} Zimewekwa!`,
-          body: `Mteja: ${matchedCustomer.name} | Kamisheni: +TZS ${finalCommission.toLocaleString()}`,
-          image: matchedCustomer.avatar
+        pushNotificationService.showPaymentNotification({
+          kind: 'deposit',
+          amount: amt,
+          netAmount: netCustCredit,
+          commission: finalCommission,
+          customerName: matchedCustomer.name,
+          customerPhone: matchedCustomer.phone,
+          methodLabel: biometricMode === 'palm' ? 'Palm Pay + PIN' : 'Face ID + PIN',
+          reference: newTxId,
+          url: '/wakala',
         }).catch(() => {});
 
         // Clear matched biometric session after commit so next tx requires a fresh face/palm scan
@@ -2178,7 +2183,20 @@ export default function WakalaDashboard() {
         });
 
         speak(`Bili ya ${billName} imelipwa kikamilifu. Risiti imetumwa.`);
-        toast.success(`Bili ya ${billName} TZS ${amt.toLocaleString()} Imelipwa!`, { icon: '⚡' });
+        toast.success(`⚡ TZS ${amt.toLocaleString()} • ${billName} Imelipwa`, {
+          description: `✅ Imekamilika • 💎 Kamisheni +TZS ${commission.toLocaleString()} • 🧾 Risiti imetumwa`,
+        });
+        pushNotificationService.showPaymentNotification({
+          kind: 'bill',
+          amount: amt,
+          commission,
+          customerName: matchedCustomer.name,
+          customerPhone: matchedCustomer.phone,
+          serviceLabel: billName,
+          methodLabel: biometricMode === 'palm' ? 'Palm Pay + PIN' : 'Face ID + PIN',
+          reference: newTxId,
+          url: '/wakala',
+        }).catch(() => {});
 
         // Clear matched biometric session after commit so next tx requires a fresh face/palm scan
         clearCompletedBiometricSession();
@@ -2279,14 +2297,19 @@ export default function WakalaDashboard() {
       });
 
       speak(`Kutoa pesa kwa shilingi ${amt.toLocaleString()} kumethibitishwa kwa uso na PIN. Mkabidhi mteja pesa taslimu.`);
-      toast.success(`Kutoa Pesa Kumethibitishwa! Mkabidhi mteja TZS ${amt.toLocaleString()}`, {
-        description: `Mteja: ${matchedCustomer.name} | Uthibitisho: ${biometricMode === 'palm' ? 'Palm Pay' : 'Face ID'} + PIN ✓ | Risiti imetumwa WhatsApp`,
-        icon: '💵'
+      toast.success(`💸 -TZS ${amt.toLocaleString()} • Kutoa Pesa`, {
+        description: `Mkabidhi mteja taslimu • 🛡️ ${biometricMode === 'palm' ? 'Palm Pay' : 'Face ID'} + PIN • 📲 Risiti imetumwa WhatsApp`,
       });
 
-      pushNotificationService.showLockScreenNotification({
-        title: `💵 PapoPay: Kutoa Pesa TZS ${amt.toLocaleString()}`,
-        body: `Imethibitishwa kwa Sura na PIN ya ${matchedCustomer.name}. Risiti ya siri imetumwa WhatsApp ya mteja.`
+      pushNotificationService.showPaymentNotification({
+        kind: 'withdraw',
+        amount: amt,
+        commission: finalCommission,
+        customerName: matchedCustomer.name,
+        customerPhone: matchedCustomer.phone,
+        methodLabel: biometricMode === 'palm' ? 'Palm Pay + PIN' : 'Face ID + PIN',
+        reference: newTxId,
+        url: '/wakala',
       }).catch(() => {});
 
       // Clear matched biometric session after commit so next tx requires a fresh face/palm scan
@@ -2705,10 +2728,18 @@ export default function WakalaDashboard() {
       });
 
       speak(`Pesa shilingi ${directPhoneAmount.toLocaleString()} zimewekwa kwa namba ${directPhone}. Kamisheni yako ni shilingi ${commission.toLocaleString()}. Risiti ya siri imetumwa WhatsApp ya mteja.`);
-      toast.success(`TZS ${directPhoneAmount.toLocaleString()} Zimewekwa kwa Namba ya Simu!`, {
-        description: `Akaunti: ${targetName} (${directPhone}) | Kamisheni: +TZS ${commission.toLocaleString()} | Risiti imetumwa WhatsApp`,
-        icon: '📱'
+      toast.success(`📲 +TZS ${directPhoneAmount.toLocaleString()} • Imewekwa kwa Simu`, {
+        description: `${directPhone} • 💎 Kamisheni +TZS ${commission.toLocaleString()} • 🧾 Risiti imetumwa WhatsApp`,
       });
+      pushNotificationService.showPaymentNotification({
+        kind: 'direct_deposit',
+        amount: directPhoneAmount,
+        commission,
+        customerName: targetName,
+        customerPhone: directPhone,
+        reference: newTxId,
+        url: '/wakala',
+      }).catch(() => {});
     } catch (err: any) {
       console.error('Direct deposit failed:', err);
       toast.error(err?.message || 'Hitilafu imetokea wakati wa kuweka pesa kwa namba.');
@@ -2765,7 +2796,20 @@ export default function WakalaDashboard() {
       setTransactions(prev => [newTx, ...prev]);
 
       speak(`Vocha ya ${airtimeNetwork} ya shilingi ${airtimeAmount.toLocaleString()} imetumwa kwenye simu ya ${matchedCustomer.name.split(' ')[0]}.`);
-      toast.success(`Vocha ya ${airtimeNetwork} TZS ${airtimeAmount.toLocaleString()} Imetumwa!`, { icon: '📱' });
+      toast.success(`⚡ TZS ${airtimeAmount.toLocaleString()} • Vocha ya ${airtimeNetwork}`, {
+        description: `✅ Imetumwa kikamilifu • 💎 Kamisheni +TZS ${commission.toLocaleString()}`,
+      });
+      pushNotificationService.showPaymentNotification({
+        kind: 'bill',
+        amount: airtimeAmount,
+        commission,
+        customerName: matchedCustomer.name,
+        customerPhone: matchedCustomer.phone,
+        serviceLabel: `Vocha ${airtimeNetwork}`,
+        methodLabel: biometricMode === 'palm' ? 'Palm Pay + PIN' : 'Face ID + PIN',
+        reference: newTxId,
+        url: '/wakala',
+      }).catch(() => {});
     } catch (err: any) {
       const errMsg = String(err?.message || '');
       if (/tayari umekamilishwa|CONFLICT/i.test(errMsg)) {
@@ -2892,7 +2936,14 @@ export default function WakalaDashboard() {
       if (typeof json.newFloatBalance === 'number') setFloatBalance(json.newFloatBalance);
       setIsCommModalOpen(false);
       await loadWakalaServerProfile();
-      toast.success(json.message || `Kamisheni TZS ${amt.toLocaleString()} imehamishwa!`);
+      toast.success(json.message || `💎 TZS ${amt.toLocaleString()} • Kamisheni Imehamishwa`);
+      pushNotificationService.showPaymentNotification({
+        kind: 'commission',
+        amount: amt,
+        methodLabel: commDest === 'float' ? 'Umeongezwa kwenye Float' : `Imetumwa ${commPhone.trim() || wakalaProfile.phone}`,
+        businessName: wakalaProfile.businessName,
+        url: '/wakala',
+      }).catch(() => {});
       speak(`Kamisheni ya shilingi ${amt.toLocaleString()} imehamishwa kikamilifu.`);
     } catch (err: any) {
       toast.error(err?.message || 'Hitilafu ya mtandao.');

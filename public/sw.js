@@ -1,4 +1,4 @@
-const CACHE_NAME = 'papo-hapo-v7';
+const CACHE_NAME = 'papo-hapo-v8';
 const MAP_TILE_CACHE = 'papo-map-tiles-v1';
 const MAP_STYLE_CACHE = 'papo-map-styles-v1';
 const MODEL_CACHE = 'papo-ai-models-v1';
@@ -14,6 +14,9 @@ const ASSETS = [
   '/brand/icon-maskable-512.png',
   '/brand/logo-full.png',
   '/brand/whatsapp-badge.png',
+  '/brand/notif-deposit.jpg',
+  '/brand/notif-withdraw.jpg',
+  '/brand/notif-payment.jpg',
 ];
 
 const BIOMETRIC_MODEL_ASSETS = [
@@ -309,16 +312,18 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const title = data.title || 'Papo Hapo';
+  const title = data.title || '✨ PapoPay';
   const options = {
-    body: data.body || 'Una taarifa mpya kutoka Papo Hapo',
+    body: data.body || 'Una taarifa mpya kutoka Papo Hapo.',
     icon: data.icon || '/brand/app-icon.png',
     badge: data.badge || '/brand/whatsapp-badge.png',
     image: data.image || undefined,
     tag: data.tag || 'papopay_general',
+    dir: 'auto',
+    timestamp: typeof data.timestamp === 'number' ? data.timestamp : Date.now(),
     data: data.data || { url: data.url || '/notifications' },
     actions: data.actions || [],
-    vibrate: data.vibrate !== undefined ? data.vibrate : [200, 100, 200],
+    vibrate: data.vibrate !== undefined ? data.vibrate : [160, 80, 160],
     silent: Boolean(data.silent),
     requireInteraction: Boolean(data.requireInteraction),
     renotify: Boolean(data.renotify),

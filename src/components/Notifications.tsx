@@ -400,14 +400,18 @@ export default function Notifications() {
 
   // 5. Rich Notification Test
   const handleTestRich = async () => {
-    const ok = await pushNotificationService.showRichNotification({
-      title: "🖼️ PapoPay: Risiti ya Muamala",
-      body: "Malipo ya TZS 350,000 kwa Baraka Msuya yamekamilika kwa uthibitisho wa uso.",
-      image: "https://images.unsplash.com/photo-1559526324-4b87b5e36e44?w=800&auto=format&fit=crop&q=80"
+    const ok = await pushNotificationService.showPaymentNotification({
+      kind: 'deposit',
+      amount: 350000,
+      commission: 1050,
+      customerName: 'Baraka Msuya',
+      methodLabel: 'Face ID + PIN',
+      reference: 'WAK-DEP-DEMO88',
+      url: '/wakala',
     });
     if (ok) {
-      toast.success("🖼️ Rich Notification Imetumwa!", {
-        description: "Inaonyesha picha kamili ya risiti ya muamala ndani ya arifa."
+      toast.success("✨ Arifa ya Malipo ya Kisasa Imetumwa!", {
+        description: "Inaonyesha muonekano mpya wa PapoPay bila picha ya kamera ya mteja.",
       });
     }
   };

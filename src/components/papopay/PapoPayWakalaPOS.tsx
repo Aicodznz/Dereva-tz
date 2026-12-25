@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
+import { pushNotificationService } from '../../utils/pushNotificationService';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from './BiometricFaceCanvas';
 import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
 import { FaceRegistrationModal } from './FaceRegistrationModal';
@@ -902,7 +903,19 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         }
         if (onBalanceDeposit) onBalanceDeposit(transactionAmount, matchedCustomer.name);
         speak(`Pesa shilingi ${transactionAmount.toLocaleString()} zimewekwa kikamilifu kwenye akaunti ya ${matchedCustomer.name.split(' ')[0]}.`);
-        toast.success(`TZS ${transactionAmount.toLocaleString()} Zimewekwa! Risiti ya siri imetumwa WhatsApp ya mteja.`, { icon: '💰' });
+        toast.success(`✨ +TZS ${transactionAmount.toLocaleString()} • Pesa Imewekwa`, {
+          description: `💎 Kamisheni +TZS ${finalCommission.toLocaleString()} • 📲 Risiti imetumwa WhatsApp`,
+        });
+        pushNotificationService.showPaymentNotification({
+          kind: 'deposit',
+          amount: transactionAmount,
+          commission: finalCommission,
+          customerName: matchedCustomer.name,
+          customerPhone: matchedCustomer.phone,
+          methodLabel: biometricMode === 'palm' ? 'Palm Pay + PIN' : 'Face ID + PIN',
+          reference: newTxId,
+          url: '/wakala',
+        }).catch(() => {});
       } else if (operation === 'face_withdraw') {
         if (typeof txRes?.wakalaNewFloat === 'number') {
           setWakalaFloatBalance(txRes.wakalaNewFloat);
@@ -911,7 +924,19 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         }
         if (onBalanceWithdraw) onBalanceWithdraw(transactionAmount, matchedCustomer.name);
         speak(`Kutoa pesa shilingi ${transactionAmount.toLocaleString()} kumethibitishwa. Mkabidhi mteja pesa taslimu.`);
-        toast.success(`Kutoa Pesa Kumethibitishwa! Risiti imetumwa WhatsApp ya mteja.`, { icon: '💵' });
+        toast.success(`💸 -TZS ${transactionAmount.toLocaleString()} • Kutoa Pesa`, {
+          description: `Mkabidhi mteja taslimu • 📲 Risiti ya siri imetumwa WhatsApp`,
+        });
+        pushNotificationService.showPaymentNotification({
+          kind: 'withdraw',
+          amount: transactionAmount,
+          commission: finalCommission,
+          customerName: matchedCustomer.name,
+          customerPhone: matchedCustomer.phone,
+          methodLabel: biometricMode === 'palm' ? 'Palm Pay + PIN' : 'Face ID + PIN',
+          reference: newTxId,
+          url: '/wakala',
+        }).catch(() => {});
       } else {
         if (typeof txRes?.wakalaNewFloat === 'number') {
           setWakalaFloatBalance(txRes.wakalaNewFloat);
@@ -919,7 +944,20 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
           setWakalaFloatBalance(prev => Math.max(0, prev - transactionAmount));
         }
         speak(`Malipo ya bili ya shilingi ${transactionAmount.toLocaleString()} yamethibitishwa.`);
-        toast.success(`Bili ya TZS ${transactionAmount.toLocaleString()} Imelipwa!`, { icon: '✨' });
+        toast.success(`⚡ TZS ${transactionAmount.toLocaleString()} • Bili Imelipwa`, {
+          description: `✅ Imekamilika • 💎 Kamisheni +TZS ${finalCommission.toLocaleString()}`,
+        });
+        pushNotificationService.showPaymentNotification({
+          kind: 'bill',
+          amount: transactionAmount,
+          commission: finalCommission,
+          customerName: matchedCustomer.name,
+          customerPhone: matchedCustomer.phone,
+          serviceLabel: operationTitle || 'Bili',
+          methodLabel: biometricMode === 'palm' ? 'Palm Pay + PIN' : 'Face ID + PIN',
+          reference: newTxId,
+          url: '/wakala',
+        }).catch(() => {});
       }
 
       setLastReceipt({

@@ -12,6 +12,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../AuthContext';
 import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
+import { pushNotificationService } from '../../utils/pushNotificationService';
 import { formatLocationText } from '../../utils/locationFormat';
 import { BiometricFaceCanvas, BiometricHudMode, FaceTrackResult } from '../papopay/BiometricFaceCanvas';
 import { BiometricPalmCanvas, PalmTrackResult } from '../papopay/BiometricPalmCanvas';
@@ -1285,7 +1286,19 @@ export default function MerchantPOSDashboard() {
         speak(
           `Malipo ya NFCPay shilingi ${chargeAmt.toLocaleString()} yamethibitishwa kwa ${(json.customerName || nfcPayer.name).split(' ')[0]}.`
         );
-        toast.success(`Malipo ya TZS ${chargeAmt.toLocaleString()} (NFCPay + PIN) Yamethibitishwa!`, { icon: '📲' });
+        toast.success(`🛍️ +TZS ${chargeAmt.toLocaleString()} • Malipo Yamepokelewa`, {
+          description: `🛡️ NFCPay + PIN • Dukani +TZS ${netCredited.toLocaleString()}`,
+        });
+        pushNotificationService.showPaymentNotification({
+          kind: 'merchant',
+          amount: chargeAmt,
+          netAmount: netCredited,
+          customerName: json.customerName || nfcPayer.name,
+          customerPhone: json.customerMaskedPhone || nfcPayer.maskedPhone,
+          methodLabel: 'NFCPay + PIN',
+          reference: txId,
+          url: '/merchant',
+        }).catch(() => {});
 
         setLastReceipt({
           txId,
@@ -1412,7 +1425,19 @@ export default function MerchantPOSDashboard() {
       speak(
         `Malipo ya shilingi ${chargeAmt.toLocaleString()} yamethibitishwa kwa ${payer.name.split(' ')[0]}. Risiti imetolewa.`
       );
-      toast.success(`Malipo ya TZS ${chargeAmt.toLocaleString()} Yamethibitishwa! Salio limeingia dukani.`, { icon: '✨' });
+      toast.success(`🛍️ +TZS ${chargeAmt.toLocaleString()} • Malipo Yamepokelewa`, {
+        description: `🛡️ ${biometricMode === 'palm' ? 'PalmPay' : 'FacePay'} + PIN • Dukani +TZS ${netCredited.toLocaleString()}`,
+      });
+      pushNotificationService.showPaymentNotification({
+        kind: 'merchant',
+        amount: chargeAmt,
+        netAmount: netCredited,
+        customerName: payer.name,
+        customerPhone: payer.phone,
+        methodLabel: biometricMode === 'palm' ? 'PalmPay + PIN' : 'FacePay + PIN',
+        reference: txId,
+        url: '/merchant',
+      }).catch(() => {});
 
       const receipt = {
         txId,
