@@ -51,6 +51,11 @@ import {
   prefetchPalmModels,
   triggerSwModelPrecache,
 } from '../../lib/biometricPreload';
+import {
+  BIOMETRIC_UPDATED_EVENT,
+  hasProfileFaceEnrolled,
+  hasProfilePalmEnrolled,
+} from '../../lib/faceRegistry';
 
 export type PapoPayNavSection = 
   | 'overview' 
@@ -631,8 +636,8 @@ export default function PapoPayHome() {
         ) {
           setHasPinSet(false);
         }
-        if (d.hasFaceEnrolled) setIsFaceRegistered(true);
-        if (d.hasPalmEnrolled) setIsPalmRegistered(true);
+        if (hasProfileFaceEnrolled(d)) setIsFaceRegistered(true);
+        if (hasProfilePalmEnrolled(d)) setIsPalmRegistered(true);
         if (d.nidaNumber) setSnapshotNidaNumber(String(d.nidaNumber));
         if (
           d.walletActivated === true ||
@@ -713,41 +718,63 @@ export default function PapoPayHome() {
       setIsPalmRegistered(false);
       return;
     }
-    if (profile?.hasFaceEnrolled) {
+    if (hasProfileFaceEnrolled(profile)) {
       setIsFaceRegistered(true);
     } else if (user?.uid) {
       try {
         const stored = localStorage.getItem('papopay_registered_face');
         if (stored) {
           const parsed = JSON.parse(stored);
-          if ((!parsed.uid || parsed.uid === user.uid) && parsed.isEnrolled) {
+          if (
+            (!parsed.uid || parsed.uid === user.uid) &&
+            (parsed.isEnrolled || parsed.hasFaceEnrolled || parsed.isRegistered) &&
+            !parsed.biometricDeleted
+          ) {
             setIsFaceRegistered(true);
           }
         }
       } catch {}
     }
-    if ((profile as any)?.hasPalmEnrolled) {
+    if (hasProfilePalmEnrolled(profile)) {
       setIsPalmRegistered(true);
     } else if (user?.uid) {
       try {
         const stored = localStorage.getItem('papopay_registered_face');
         if (stored) {
           const parsed = JSON.parse(stored);
-          if ((!parsed.uid || parsed.uid === user.uid) && parsed.hasPalmEnrolled) {
+          if ((!parsed.uid || parsed.uid === user.uid) && parsed.hasPalmEnrolled && !parsed.biometricDeleted) {
             setIsPalmRegistered(true);
           }
         }
       } catch {}
     }
-  }, [user?.uid, waToken, profile?.hasFaceEnrolled, (profile as any)?.hasPalmEnrolled]);
+    const handleBioUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.uid && user?.uid && detail.uid !== user.uid) return;
+      if (detail?.hasFaceEnrolled) setIsFaceRegistered(true);
+      if (detail?.hasPalmEnrolled) setIsPalmRegistered(true);
+    };
+    window.addEventListener(BIOMETRIC_UPDATED_EVENT, handleBioUpdated);
+    return () => window.removeEventListener(BIOMETRIC_UPDATED_EVENT, handleBioUpdated);
+  }, [
+    user?.uid,
+    waToken,
+    profile?.hasFaceEnrolled,
+    (profile as any)?.encryptedFaceBundle,
+    (profile as any)?.faceRegisteredAt,
+    (profile as any)?.hasPalmEnrolled,
+    (profile as any)?.encryptedPalmBundle,
+    (profile as any)?.palmRegisteredAt,
+    (profile as any)?.biometricDeleted,
+  ]);
 
   const ACTIVATION_MIN_TZS = 10500;
   const isAuthenticatedSession = Boolean(user?.uid || (waToken && linkedWalletInfo?.found));
   const hasEnrolledBiometric = Boolean(
     isFaceRegistered ||
       isPalmRegistered ||
-      profile?.hasFaceEnrolled ||
-      (profile as any)?.hasPalmEnrolled ||
+      hasProfileFaceEnrolled(profile) ||
+      hasProfilePalmEnrolled(profile) ||
       linkedWalletInfo?.hasFaceEnrolled ||
       linkedWalletInfo?.hasPalmEnrolled
   );

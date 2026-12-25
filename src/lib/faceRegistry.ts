@@ -8,6 +8,7 @@ import {
   FaceQualityMetrics,
   FaceTemplateEntry
 } from './faceBiometrics';
+export { normalizeTzPhone };
 import {
   extractPalmBiometrics,
   PALM_DESCRIPTOR_LENGTH,
@@ -107,6 +108,38 @@ const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1534528741775-53994a69
 
 let cachedCustomersPool: RegisteredFaceCustomer[] = [];
 const inTabListeners = new Set<(customers: RegisteredFaceCustomer[]) => void>();
+
+export const BIOMETRIC_UPDATED_EVENT = 'papopay:biometric-updated';
+
+export function hasProfileFaceEnrolled(profile: any): boolean {
+  if (!profile || profile.biometricDeleted === true) return false;
+  const embId = String(profile.faceEmbeddingId || '').trim();
+  return Boolean(
+    profile.hasFaceEnrolled ||
+      profile.encryptedFaceBundle ||
+      profile.faceRegisteredAt ||
+      (embId && embId !== 'NOT_ENROLLED')
+  );
+}
+
+export function hasProfilePalmEnrolled(profile: any): boolean {
+  if (!profile || profile.biometricDeleted === true) return false;
+  const embId = String(profile.palmEmbeddingId || '').trim();
+  return Boolean(
+    profile.hasPalmEnrolled ||
+      profile.encryptedPalmBundle ||
+      profile.palmRegisteredAt ||
+      (embId && embId !== 'NOT_ENROLLED')
+  );
+}
+
+function notifyBiometricUpdated(detail: { uid?: string; hasFaceEnrolled?: boolean; hasPalmEnrolled?: boolean }) {
+  try {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(BIOMETRIC_UPDATED_EVENT, { detail }));
+    }
+  } catch {}
+}
 
 function notifyInTabListeners(list: RegisteredFaceCustomer[]) {
   inTabListeners.forEach((cb) => {
@@ -633,6 +666,11 @@ export async function saveEnrolledFaceCustomer(
     )
   ];
   notifyInTabListeners(cachedCustomersPool);
+  notifyBiometricUpdated({
+    uid: finalRecord.uid || finalRecord.id,
+    hasFaceEnrolled: Boolean(finalRecord.hasFaceEnrolled ?? finalRecord.isRegistered ?? true),
+    hasPalmEnrolled: Boolean(finalRecord.hasPalmEnrolled),
+  });
 
   return finalRecord;
 }
@@ -724,6 +762,11 @@ export async function saveEnrolledPalmCustomer(
     )
   ];
   notifyInTabListeners(cachedCustomersPool);
+  notifyBiometricUpdated({
+    uid: finalRecord.uid || finalRecord.id,
+    hasFaceEnrolled: Boolean(finalRecord.hasFaceEnrolled ?? finalRecord.isRegistered),
+    hasPalmEnrolled: Boolean(finalRecord.hasPalmEnrolled ?? true),
+  });
 
   return finalRecord;
 }

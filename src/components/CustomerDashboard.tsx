@@ -19,6 +19,12 @@ import { useBusinessConfig } from '../BusinessConfigContext';
 import LocationPicker from './LocationPicker';
 import { PapoMapExplorerModal } from './map/PapoMapExplorerModal';
 import { FaceRegistrationModal } from './papopay/FaceRegistrationModal';
+import {
+  BIOMETRIC_UPDATED_EVENT,
+  getMyBiometricStatus,
+  hasProfileFaceEnrolled,
+  normalizeTzPhone,
+} from '../lib/faceRegistry';
 
 import { useLanguage } from '../LanguageContext';
 import { useCart } from '../CartContext';
@@ -94,27 +100,83 @@ export default function CustomerDashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSeeding, setIsSeeding] = useState(false);
 
-  // Biometric Face Registration state
+  // Biometric Face Registration state (checks profile, local cache, and authoritative server status)
   const [isFaceRegisterOpen, setIsFaceRegisterOpen] = useState(false);
   const [hasDismissedFaceBanner, setHasDismissedFaceBanner] = useState(false);
   const [localFaceEnrolled, setLocalFaceEnrolled] = useState<boolean>(false);
+  const [serverFaceEnrolled, setServerFaceEnrolled] = useState<boolean | null>(null);
+  const [faceStatusChecked, setFaceStatusChecked] = useState<boolean>(false);
+  const profileFaceEnrolled = hasProfileFaceEnrolled(profile);
+  const userNormPhone = normalizeTzPhone(profile?.normalizedPhone || profile?.phoneNumber || profile?.phone || '');
+
   useEffect(() => {
     if (!user?.uid) {
       setLocalFaceEnrolled(false);
+      setServerFaceEnrolled(null);
+      setFaceStatusChecked(false);
       return;
     }
-    try {
-      const stored = localStorage.getItem('papopay_registered_face');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        const sameOwner = !parsed.uid || parsed.uid === user.uid;
-        setLocalFaceEnrolled(Boolean(parsed.isEnrolled && sameOwner));
-        return;
+
+    const readLocalFaceStatus = () => {
+      try {
+        const stored = localStorage.getItem('papopay_registered_face');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          const storedNormPhone = normalizeTzPhone(parsed?.normalizedPhone || parsed?.phone || '');
+          const sameOwner =
+            (parsed?.uid && parsed.uid === user.uid) ||
+            (userNormPhone && storedNormPhone && storedNormPhone === userNormPhone) ||
+            (!parsed?.uid && !storedNormPhone);
+          const enrolledFlag = Boolean(
+            (parsed?.isEnrolled || parsed?.hasFaceEnrolled || parsed?.isRegistered) &&
+              !parsed?.biometricDeleted
+          );
+          if (sameOwner && enrolledFlag) {
+            setLocalFaceEnrolled(true);
+            return;
+          }
+        }
+      } catch {}
+      setLocalFaceEnrolled(false);
+    };
+
+    readLocalFaceStatus();
+
+    let cancelled = false;
+    const syncFromServer = async () => {
+      const res = await getMyBiometricStatus();
+      if (cancelled) return;
+      if (res.ok) {
+        setServerFaceEnrolled(Boolean(res.hasFaceEnrolled));
       }
-    } catch {}
-    setLocalFaceEnrolled(false);
-  }, [user?.uid]);
-  const hasFaceEnrolled = Boolean(user?.uid && (profile?.hasFaceEnrolled || localFaceEnrolled));
+      setFaceStatusChecked(true);
+    };
+    void syncFromServer();
+
+    const handleBioUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.hasFaceEnrolled && (!detail?.uid || detail.uid === user.uid)) {
+        setLocalFaceEnrolled(true);
+        setServerFaceEnrolled(true);
+        setFaceStatusChecked(true);
+      } else {
+        readLocalFaceStatus();
+        void syncFromServer();
+      }
+    };
+    const handleStorage = () => readLocalFaceStatus();
+    window.addEventListener(BIOMETRIC_UPDATED_EVENT, handleBioUpdated);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(BIOMETRIC_UPDATED_EVENT, handleBioUpdated);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [user?.uid, userNormPhone]);
+
+  const hasFaceEnrolled = Boolean(
+    user?.uid && (profileFaceEnrolled || localFaceEnrolled || serverFaceEnrolled === true)
+  );
 
   const seedDemoStoresAndProducts = async () => {
     setIsSeeding(true);
@@ -1056,7 +1118,7 @@ export default function CustomerDashboard() {
       )}
 
       {/* Biometric Face ID Notice (Kama hajaweka ambiwe hajaweka aweke) */}
-      {user && !hasFaceEnrolled && !hasDismissedFaceBanner && (
+      {user && faceStatusChecked && !hasFaceEnrolled && !hasDismissedFaceBanner && (
         <motion.div
           initial={{ opacity: 0, y: -6 }}
           animate={{ opacity: 1, y: 0 }}
@@ -2164,6 +2226,8 @@ export default function CustomerDashboard() {
         initialPhone={profile?.phoneNumber || profile?.phone || ''}
         onSuccess={() => {
           setLocalFaceEnrolled(true);
+          setServerFaceEnrolled(true);
+          setFaceStatusChecked(true);
           toast.success("Hongera! Uso wako umesajiliwa kikamilifu.", { icon: '🎉' });
         }}
       />

@@ -67,6 +67,12 @@ import { useTheme } from '../ThemeContext';
 import MyOrders from './MyOrders';
 import Chat from './Chat';
 import { FaceRegistrationModal } from './papopay/FaceRegistrationModal';
+import {
+  BIOMETRIC_UPDATED_EVENT,
+  getMyBiometricStatus,
+  hasProfileFaceEnrolled,
+  normalizeTzPhone,
+} from '../lib/faceRegistry';
 import { storageService } from '../services/storageService';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
@@ -89,20 +95,71 @@ export default function Profile() {
   const [activeModal, setActiveModal] = useState<ActiveModal>({ type: null });
   const [copiedCoupon, setCopiedCoupon] = useState<string | null>(null);
 
-  // Biometric Face ID Status & Enrollment (kama alishaweka au kama hajaweka)
+  // Biometric Face ID Status & Enrollment (checks profile, owner-scoped local cache, and server status)
   const [isFaceModalOpen, setIsFaceModalOpen] = useState(false);
-  const [localFaceEnrolled, setLocalFaceEnrolled] = useState<boolean>(() => {
-    try {
-      const stored = localStorage.getItem('papopay_registered_face');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return Boolean(parsed.isEnrolled);
-      }
-    } catch {}
-    return false;
-  });
+  const [localFaceEnrolled, setLocalFaceEnrolled] = useState<boolean>(false);
+  const [serverFaceEnrolled, setServerFaceEnrolled] = useState<boolean | null>(null);
+  const profileFaceEnrolled = hasProfileFaceEnrolled(profile);
+  const userNormPhone = normalizeTzPhone(profile?.normalizedPhone || profile?.phoneNumber || profile?.phone || '');
 
-  const hasFaceEnrolled = Boolean(profile?.hasFaceEnrolled) || localFaceEnrolled;
+  useEffect(() => {
+    if (!user?.uid) {
+      setLocalFaceEnrolled(false);
+      setServerFaceEnrolled(null);
+      return;
+    }
+
+    const readLocal = () => {
+      try {
+        const stored = localStorage.getItem('papopay_registered_face');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          const storedNormPhone = normalizeTzPhone(parsed?.normalizedPhone || parsed?.phone || '');
+          const sameOwner =
+            (parsed?.uid && parsed.uid === user.uid) ||
+            (userNormPhone && storedNormPhone && storedNormPhone === userNormPhone) ||
+            (!parsed?.uid && !storedNormPhone);
+          const enrolledFlag = Boolean(
+            (parsed?.isEnrolled || parsed?.hasFaceEnrolled || parsed?.isRegistered) &&
+              !parsed?.biometricDeleted
+          );
+          if (sameOwner && enrolledFlag) {
+            setLocalFaceEnrolled(true);
+            return;
+          }
+        }
+      } catch {}
+      setLocalFaceEnrolled(false);
+    };
+    readLocal();
+
+    let cancelled = false;
+    const syncFromServer = async () => {
+      const res = await getMyBiometricStatus();
+      if (!cancelled && res.ok) {
+        setServerFaceEnrolled(Boolean(res.hasFaceEnrolled));
+      }
+    };
+    void syncFromServer();
+
+    const handleBioUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.hasFaceEnrolled && (!detail?.uid || detail.uid === user.uid)) {
+        setLocalFaceEnrolled(true);
+        setServerFaceEnrolled(true);
+      } else {
+        readLocal();
+        void syncFromServer();
+      }
+    };
+    window.addEventListener(BIOMETRIC_UPDATED_EVENT, handleBioUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(BIOMETRIC_UPDATED_EVENT, handleBioUpdated);
+    };
+  }, [user?.uid, userNormPhone]);
+
+  const hasFaceEnrolled = Boolean(profileFaceEnrolled || localFaceEnrolled || serverFaceEnrolled === true);
 
   // Status breakdown for orders
   const [orderStats, setOrderStats] = useState({
@@ -2125,6 +2182,7 @@ export default function Profile() {
         initialPhone={profile?.phoneNumber || profile?.phone || ''}
         onSuccess={() => {
           setLocalFaceEnrolled(true);
+          setServerFaceEnrolled(true);
           toast.success("Hongera! Uso wako umesajiliwa kikamilifu kwenye akaunti yako.", { icon: '🎉' });
         }}
       />

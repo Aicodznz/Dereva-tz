@@ -890,26 +890,40 @@ export async function getMyBiometricStatus(
     }
   }
 
-  // Merge with local encrypted server vault if present
+  const isDeleted = data.biometricDeleted === true;
+  const docNormPhone = normalizeTzPhoneServer(data.normalizedPhone || data.phone || data.phoneNumber || '');
+
+  // Merge with local encrypted server vault if present (match by uid OR normalized phone for Wakala-enrolled users)
   let vaultMatch: InternalBiometricRecord | undefined;
-  for (const rec of serverInternalRecords.values()) {
-    if (rec.dto.id === uid || rec.dto.uid === uid) {
-      vaultMatch = rec;
-      break;
+  if (!isDeleted) {
+    for (const rec of serverInternalRecords.values()) {
+      if (rec.dto.id === uid || rec.dto.uid === uid) {
+        vaultMatch = rec;
+        break;
+      }
+      if (docNormPhone && rec.dto.normalizedPhone && rec.dto.normalizedPhone === docNormPhone) {
+        vaultMatch = rec;
+      }
     }
   }
 
-  const hasFaceFromDoc = Boolean(
+  const docFaceEmbId = data.faceEmbeddingId ? String(data.faceEmbeddingId) : '';
+  const docPalmEmbId = data.palmEmbeddingId ? String(data.palmEmbeddingId) : '';
+  const hasFaceFromDoc = !isDeleted && Boolean(
     data.hasFaceEnrolled ||
       sanitizeDescriptorServer(data.faceDescriptor) ||
       sanitizeTemplatesServer(data.faceTemplates) ||
-      data.encryptedFaceBundle
+      data.encryptedFaceBundle ||
+      data.faceRegisteredAt ||
+      (docFaceEmbId && docFaceEmbId !== 'NOT_ENROLLED')
   );
-  const hasPalmFromDoc = Boolean(
+  const hasPalmFromDoc = !isDeleted && Boolean(
     data.hasPalmEnrolled ||
       sanitizePalmDescriptorServer(data.palmDescriptor) ||
       sanitizePalmTemplatesServer(data.palmTemplates) ||
-      data.encryptedPalmBundle
+      data.encryptedPalmBundle ||
+      data.palmRegisteredAt ||
+      (docPalmEmbId && docPalmEmbId !== 'NOT_ENROLLED')
   );
   const serverHasFaceVectors = Boolean(
     vaultMatch?.faceDescriptor || (vaultMatch?.faceTemplates && vaultMatch.faceTemplates.length > 0)
@@ -921,8 +935,8 @@ export async function getMyBiometricStatus(
 
   return {
     ok: true,
-    hasFaceEnrolled: Boolean(hasFaceFromDoc || vaultMatch?.dto?.hasFaceEnrolled),
-    hasPalmEnrolled: Boolean(hasPalmFromDoc || vaultMatch?.dto?.hasPalmEnrolled),
+    hasFaceEnrolled: !isDeleted && Boolean(hasFaceFromDoc || vaultMatch?.dto?.hasFaceEnrolled),
+    hasPalmEnrolled: !isDeleted && Boolean(hasPalmFromDoc || vaultMatch?.dto?.hasPalmEnrolled),
     faceEmbeddingId: data.faceEmbeddingId
       ? String(data.faceEmbeddingId)
       : vaultMatch?.dto?.faceEmbeddingId !== 'NOT_ENROLLED'
