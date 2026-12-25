@@ -94,10 +94,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     const path = `users/${user.uid}`;
     
-    // 1. Subscribe to staff updates for this user UID
+    // 1. Subscribe to staff updates for this user UID (never override dedicated Wakala accounts)
+    const isWakalaEmail = String(user.email || '').toLowerCase().endsWith('@wakala.papo.tz');
     const staffQ = query(collection(db, 'staff'), where('uid', '==', user.uid), limit(1));
     const unsubStaff = onSnapshot(staffQ, (staffSnap) => {
-      if (!staffSnap.empty) {
+      if (!staffSnap.empty && !isWakalaEmail) {
         const staffDoc = staffSnap.docs[0];
         const staffData = staffDoc.data();
         setStaffProfile({ id: staffDoc.id, ...staffData });
@@ -172,23 +173,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubProfile = onSnapshot(doc(db, 'users', user.uid), async (docSnap) => {
       try {
         try {
-          const activeStaffQ = query(collection(db, 'staff'), where('uid', '==', user.uid), limit(1));
-          const activeStaffSnap = await getDocs(activeStaffQ);
+          if (!isWakalaEmail) {
+            const activeStaffQ = query(collection(db, 'staff'), where('uid', '==', user.uid), limit(1));
+            const activeStaffSnap = await getDocs(activeStaffQ);
 
-          if (!activeStaffSnap.empty) {
-            // Keep staff profile active
-            const staffDoc = activeStaffSnap.docs[0];
-            const staffData = staffDoc.data();
-            setStaffProfile({ id: staffDoc.id, ...staffData });
-            setProfile({
-              uid: user.uid,
-              role: 'vendor',
-              email: '',
-              fullName: staffData.name,
-              displayName: staffData.name
-            } as any);
-            setLoading(false);
-            return;
+            if (!activeStaffSnap.empty) {
+              // Keep staff profile active
+              const staffDoc = activeStaffSnap.docs[0];
+              const staffData = staffDoc.data();
+              setStaffProfile({ id: staffDoc.id, ...staffData });
+              setProfile({
+                uid: user.uid,
+                role: 'vendor',
+                email: '',
+                fullName: staffData.name,
+                displayName: staffData.name
+              } as any);
+              setLoading(false);
+              return;
+            }
           }
         } catch (staffErr) {
           console.warn('Staff lookup skipped:', staffErr);
@@ -203,12 +206,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             initialForceLogoutAt = rawForceLogoutAt;
           }
 
-          const isRecentExplicitLogin =
-            explicitLoginAtRef.current > 0 && Date.now() - explicitLoginAtRef.current < 60_000;
           const forceLogoutChangedLive =
             rawForceLogoutAt !== null && rawForceLogoutAt !== initialForceLogoutAt;
           const lastLoginMs = typeof rawData.lastLoginAtMs === 'number' ? rawData.lastLoginAtMs : 0;
-          const isNewerThanLastLogin = rawForceLogoutAt !== null && rawForceLogoutAt > lastLoginMs;
+          const loginFloorMs = Math.max(sessionStartedAtRef.current, explicitLoginAtRef.current, lastLoginMs);
+          const isStrictlyAfterLogin = rawForceLogoutAt !== null && rawForceLogoutAt > loginFloorMs + 2000;
 
           const isBlocked =
             rawData.status === 'blocked' &&
@@ -216,9 +218,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const isForceLoggedOut =
             rawForceLogoutAt !== null &&
             (rawData.email || user.email) !== 'aicodtznation@gmail.com' &&
-            !isRecentExplicitLogin &&
-            isNewerThanLastLogin &&
-            (forceLogoutChangedLive || rawForceLogoutAt > sessionStartedAtRef.current);
+            isStrictlyAfterLogin &&
+            forceLogoutChangedLive;
 
           if (isBlocked || isForceLoggedOut) {
             toast.error(
@@ -728,11 +729,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cred = await signInWithEmailAndPassword(auth, cleanEmail, pass);
       if (cred?.user) {
         const nowMs = Date.now();
+        sessionStartedAtRef.current = nowMs;
+        explicitLoginAtRef.current = nowMs;
         await updateDoc(doc(db, 'users', cred.user.uid), {
           lastLoginAt: serverTimestamp(),
           lastLoginAtMs: nowMs,
           forceLogoutAt: null,
-        }).catch(() => {});
+        }).catch(() =>
+          setDoc(
+            doc(db, 'users', cred.user.uid),
+            {
+              uid: cred.user.uid,
+              email: cleanEmail,
+              lastLoginAt: serverTimestamp(),
+              lastLoginAtMs: nowMs,
+              forceLogoutAt: null,
+            },
+            { merge: true }
+          ).catch(() => {})
+        );
         await setDoc(
           doc(db, 'user_presence', cred.user.uid),
           {

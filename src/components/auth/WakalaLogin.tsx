@@ -96,19 +96,28 @@ export default function WakalaLogin() {
 
       const currentUser = auth.currentUser;
       if (currentUser) {
-        const idToken = await currentUser.getIdToken();
+        const idToken = await currentUser.getIdToken(true).catch(() => currentUser.getIdToken());
         const verifyRes = await fetch('/api/wakala/profile', {
           headers: { Authorization: `Bearer ${idToken}` },
           cache: 'no-store',
         }).catch(() => null);
         const verifyJson = await verifyRes?.json().catch(() => null);
-        if (verifyRes && verifyRes.status === 403 && !String(currentUser.email || '').toLowerCase().endsWith('@wakala.papo.tz')) {
+        const emailLower = String(currentUser.email || '').toLowerCase();
+        let hasLocalWakalaForUid = false;
+        try {
+          const rawLocal = localStorage.getItem('papopay_current_wakala');
+          if (rawLocal) {
+            const parsed = JSON.parse(rawLocal);
+            hasLocalWakalaForUid = Boolean(parsed && parsed.ownerUid === currentUser.uid);
+          }
+        } catch {}
+        if (verifyRes && verifyRes.status === 403 && !emailLower.endsWith('@wakala.papo.tz') && !hasLocalWakalaForUid) {
           await logout();
-          toast.error('Akaunti hii haijasajiliwa kama kituo cha Wakala.');
+          toast.error('Akaunti hii haijasajiliwa kama kituo cha Wakala. Sajili kwanza kupitia "Sajili Kituo cha Wakala".');
           return;
         }
-        if (verifyRes?.ok && verifyJson?.profile) {
-          try {
+        try {
+          if (verifyRes?.ok && verifyJson?.profile) {
             localStorage.setItem(
               'papopay_current_wakala',
               JSON.stringify({
@@ -122,9 +131,9 @@ export default function WakalaLogin() {
                 role: 'wakala',
               })
             );
-            localStorage.setItem('papopay_active_role', 'wakala');
-          } catch {}
-        }
+          }
+          localStorage.setItem('papopay_active_role', 'wakala');
+        } catch {}
       }
 
       toast.success('Karibu kwenye Portal ya Wakala!');

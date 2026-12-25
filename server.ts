@@ -2762,13 +2762,27 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
       }
       const body = req.body || {};
+      const allowedFloatMethods = [
+        "mpesa",
+        "tigo",
+        "tigopesa",
+        "airtel",
+        "halotel",
+        "bank",
+        "lipanamba",
+        "cash",
+        "admin_request",
+      ];
       const result = await submitWakalaFloatTopUp(
         dbAdmin,
         roleCheck.user.uid,
         {
           amount: Number(body.amount || 0),
-          method: ["mpesa", "tigo", "bank", "admin_request"].includes(body.method) ? body.method : "mpesa",
+          method: allowedFloatMethods.includes(body.method) ? body.method : "mpesa",
           reference: typeof body.reference === "string" ? body.reference : undefined,
+          senderPhone: typeof body.senderPhone === "string" ? body.senderPhone : undefined,
+          payerName: typeof body.payerName === "string" ? body.payerName : undefined,
+          officeBranch: typeof body.officeBranch === "string" ? body.officeBranch : undefined,
           note: typeof body.note === "string" ? body.note : undefined,
         },
         roleCheck.userData

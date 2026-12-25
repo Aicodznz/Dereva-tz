@@ -515,9 +515,13 @@ export default function WakalaDashboard() {
 
   // Float modal, Commission modal & Receipt modal
   const [isFloatModalOpen, setIsFloatModalOpen] = useState(false);
-  const [floatTopUpAmount, setFloatTopUpAmount] = useState('1000000');
-  const [floatTopUpMethod, setFloatTopUpMethod] = useState<'mpesa' | 'tigo' | 'bank'>('mpesa');
+  const [floatTopUpAmount, setFloatTopUpAmount] = useState('500000');
+  const [floatTopUpMethod, setFloatTopUpMethod] = useState<'mpesa' | 'tigopesa' | 'airtel' | 'halotel' | 'bank' | 'lipanamba' | 'cash'>('mpesa');
   const [floatTopUpRef, setFloatTopUpRef] = useState('');
+  const [floatTopUpSenderPhone, setFloatTopUpSenderPhone] = useState('');
+  const [floatTopUpPayerName, setFloatTopUpPayerName] = useState('');
+  const [floatTopUpOfficeBranch, setFloatTopUpOfficeBranch] = useState('');
+  const [floatTopUpNote, setFloatTopUpNote] = useState('');
   const [isSubmittingFloatTopUp, setIsSubmittingFloatTopUp] = useState(false);
   const [isCommModalOpen, setIsCommModalOpen] = useState(false);
   const [commDest, setCommDest] = useState<'float' | 'wallet' | 'mpesa'>('float');
@@ -2580,6 +2584,20 @@ export default function WakalaDashboard() {
       toast.error('Kiwango cha chini cha kuongeza Float ni TZS 5,000.');
       return;
     }
+    const isCash = floatTopUpMethod === 'cash';
+    const isBank = floatTopUpMethod === 'bank';
+    if (!isCash && !floatTopUpRef.trim() && !floatTopUpSenderPhone.trim()) {
+      toast.error(
+        isBank
+          ? 'Weka namba ya risiti/muamala wa benki au jina la mlipaji.'
+          : 'Weka namba ya uthibitisho (SMS Ref) au namba ya simu uliyotumia kulipa.'
+      );
+      return;
+    }
+    if (isCash && !floatTopUpOfficeBranch.trim()) {
+      toast.error('Taja ofisi au tawi la PapoPay utakapolipia / ulipolipia keshi.');
+      return;
+    }
     setIsSubmittingFloatTopUp(true);
     try {
       const headers = await getBiometricRequestHeaders();
@@ -2590,6 +2608,10 @@ export default function WakalaDashboard() {
           amount: amt,
           method: floatTopUpMethod,
           reference: floatTopUpRef.trim() || undefined,
+          senderPhone: floatTopUpSenderPhone.trim() || undefined,
+          payerName: floatTopUpPayerName.trim() || undefined,
+          officeBranch: floatTopUpOfficeBranch.trim() || undefined,
+          note: floatTopUpNote.trim() || undefined,
         }),
       });
       const json = await resp.json().catch(() => ({}));
@@ -2598,10 +2620,14 @@ export default function WakalaDashboard() {
         return;
       }
       setFloatTopUpRef('');
+      setFloatTopUpSenderPhone('');
+      setFloatTopUpPayerName('');
+      setFloatTopUpOfficeBranch('');
+      setFloatTopUpNote('');
       setIsFloatModalOpen(false);
       await loadWakalaServerProfile();
       toast.success(json.message || `Ombi la Float ya TZS ${amt.toLocaleString()} limetumwa kwa Admin!`);
-      speak(`Ombi la Float ya shilingi ${amt >= 1000000 ? (amt / 1000000).toFixed(1) + ' milioni' : amt.toLocaleString()} limehifadhiwa kwenye mfumo.`);
+      speak(`Ombi la Float ya shilingi ${amt >= 1000000 ? (amt / 1000000).toFixed(1) + ' milioni' : amt.toLocaleString()} limehifadhiwa. Subiri uthibitisho wa Admin.`);
     } catch (err: any) {
       toast.error(err?.message || 'Hitilafu ya mtandao wakati wa kuongeza Float.');
     } finally {
@@ -2790,6 +2816,25 @@ export default function WakalaDashboard() {
           <div className="mb-3 p-3 rounded-2xl bg-red-950/70 border border-red-500/50 text-red-200 text-xs font-semibold flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
             <span>Kituo chako kimesimamishwa kwa muda na Msimamizi (Admin). Miamala mipya imezuiwa hadi kitakapoidhinishwa.</span>
+          </div>
+        )}
+        {!stationBlocked && (floatBalance <= 0 || floatRequests.some((fr: any) => fr.status === 'pending')) && (
+          <div className="mb-3 p-3 rounded-2xl bg-cyan-950/50 border border-cyan-500/35 text-cyan-100 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start sm:items-center gap-2">
+              <Wallet className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                {floatRequests.some((fr: any) => fr.status === 'pending')
+                  ? `Una maombi ${floatRequests.filter((fr: any) => fr.status === 'pending').length} ya Float yanayosubiri uthibitisho wa Admin.`
+                  : 'Float yako ni TZS 0. Omba kuongeza Float kwa M-Pesa, Tigo Pesa, Airtel Money, HaloPesa, Benki, Lipa Namba au Keshi ofisini ili uanze kufanya kazi.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsFloatModalOpen(true)}
+              className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-neutral-950 font-black text-[11px] uppercase whitespace-nowrap cursor-pointer shrink-0"
+            >
+              Ongeza Float
+            </button>
           </div>
         )}
         {/* Mobile Mini Financial Strip */}
@@ -5289,21 +5334,27 @@ export default function WakalaDashboard() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-neutral-400">Njia ya Kuweka Fedha:</label>
-                <div className="grid grid-cols-3 gap-1.5">
+                <label className="text-xs font-bold text-neutral-400">Chagua Njia ya Kuweka Float:</label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                   {[
-                    { id: 'mpesa' as const, label: 'M-Pesa Till' },
-                    { id: 'tigo' as const, label: 'Mixx / Tigo' },
-                    { id: 'bank' as const, label: 'Benki (CRDB/NMB)' },
+                    { id: 'mpesa' as const, label: 'M-Pesa' },
+                    { id: 'tigopesa' as const, label: 'Tigo Pesa' },
+                    { id: 'airtel' as const, label: 'Airtel Money' },
+                    { id: 'halotel' as const, label: 'HaloPesa' },
+                    { id: 'bank' as const, label: 'Benki' },
+                    { id: 'lipanamba' as const, label: 'Lipa Namba' },
+                    { id: 'cash' as const, label: 'Keshi Ofisini' },
                   ].map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => setFloatTopUpMethod(m.id)}
                       className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                        m.id === 'cash' ? 'col-span-2 sm:col-span-3' : ''
+                      } ${
                         floatTopUpMethod === m.id
                           ? 'bg-cyan-500 text-neutral-950 border-cyan-400'
-                          : 'bg-white/5 border-white/10 text-neutral-300'
+                          : 'bg-white/5 border-white/10 text-neutral-300 hover:bg-white/10'
                       }`}
                     >
                       {m.label}
@@ -5312,37 +5363,119 @@ export default function WakalaDashboard() {
                 </div>
               </div>
 
+              <div className="p-3 rounded-2xl bg-cyan-500/10 border border-cyan-500/25 text-[11px] text-cyan-100 leading-relaxed">
+                {floatTopUpMethod === 'cash'
+                  ? 'Fika kwenye ofisi zetu na fedha taslimu (keshi), taja tawi na jina lako hapa chini. Admin atahakiki risiti na kuidhinisha Float yako mara moja.'
+                  : floatTopUpMethod === 'bank'
+                  ? 'Hamisha fedha kwenda akaunti ya Hazina ya PapoPay (CRDB / NMB / NBC), kisha jaza namba ya risiti/muamala na jina la mlipaji ili Admin athibitishe.'
+                  : floatTopUpMethod === 'lipanamba'
+                  ? 'Lipa kupitia Lipa Namba ya PapoPay, kisha weka namba ya uthibitisho (SMS Ref) na namba uliyotumia kulipa ili Admin athibitishe.'
+                  : `Tuma fedha kupitia ${
+                      floatTopUpMethod === 'mpesa'
+                        ? 'M-Pesa'
+                        : floatTopUpMethod === 'tigopesa'
+                        ? 'Tigo Pesa / Mixx by Yas'
+                        : floatTopUpMethod === 'airtel'
+                        ? 'Airtel Money'
+                        : 'HaloPesa (Halotel)'
+                    }, kisha jaza namba ya muamala (SMS Ref) na namba ya simu uliyotumia ili Admin athibitishe na kukuongezea Float.`}
+              </div>
+
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-neutral-400">Kiasi cha Kuongeza (TZS):</label>
                 <input
                   type="number"
+                  min={5000}
                   value={floatTopUpAmount}
                   onChange={(e) => setFloatTopUpAmount(e.target.value)}
                   className="w-full bg-black/60 border border-cyan-500/30 px-4 py-3 rounded-2xl font-mono text-xl font-bold text-cyan-300"
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                {[500000, 1000000, 2000000].map(amt => (
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                {[50000, 100000, 250000, 500000, 1000000, 2000000].map(amt => (
                   <button
                     key={amt}
                     type="button"
                     onClick={() => setFloatTopUpAmount(amt.toString())}
-                    className="py-2 px-1 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-mono font-bold cursor-pointer"
+                    className="py-1.5 px-1 rounded-xl bg-white/5 hover:bg-white/10 text-[11px] font-mono font-bold cursor-pointer"
                   >
-                    {amt / 1000000}M
+                    {amt >= 1000000 ? `${amt / 1000000}M` : `${amt / 1000}k`}
                   </button>
                 ))}
               </div>
 
+              {floatTopUpMethod === 'cash' ? (
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-neutral-400">Ofisi / Tawi la PapoPay (Lazima):</label>
+                    <input
+                      type="text"
+                      value={floatTopUpOfficeBranch}
+                      onChange={(e) => setFloatTopUpOfficeBranch(e.target.value)}
+                      placeholder="Mfano: Ofisi Kuu - Kariakoo / Kinondoni, Dar"
+                      className="w-full bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl text-xs text-white"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-neutral-400">Jina la Anayelipa / Namba ya Risiti (Hiari):</label>
+                    <input
+                      type="text"
+                      value={floatTopUpPayerName}
+                      onChange={(e) => setFloatTopUpPayerName(e.target.value)}
+                      placeholder="Jina kamili au risiti ya kaunta"
+                      className="w-full bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl text-xs text-white"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-neutral-400">
+                      {floatTopUpMethod === 'bank' ? 'Namba ya Risiti / Muamala wa Benki:' : 'Namba ya Muamala (SMS Ref):'}
+                    </label>
+                    <input
+                      type="text"
+                      value={floatTopUpRef}
+                      onChange={(e) => setFloatTopUpRef(e.target.value)}
+                      placeholder={floatTopUpMethod === 'bank' ? 'Mfano: CRDB-20251225-001' : 'Mfano: MP240912.8812'}
+                      className="w-full bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl font-mono text-xs text-white"
+                    />
+                  </div>
+                  {floatTopUpMethod === 'bank' ? (
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-neutral-400">Jina la Akaunti / Mlipaji:</label>
+                      <input
+                        type="text"
+                        value={floatTopUpPayerName}
+                        onChange={(e) => setFloatTopUpPayerName(e.target.value)}
+                        placeholder="Mfano: Juma Hassan (CRDB)"
+                        className="w-full bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl text-xs text-white"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-neutral-400">Namba ya Simu Uliyotumia Kulipa:</label>
+                      <input
+                        type="tel"
+                        value={floatTopUpSenderPhone}
+                        onChange={(e) => setFloatTopUpSenderPhone(e.target.value)}
+                        placeholder="Mfano: 0754 123 456"
+                        className="w-full bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl font-mono text-xs text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-1">
-                <label className="text-xs font-bold text-neutral-400">Namba ya Rejea / Muamala (Hiari):</label>
+                <label className="text-xs font-bold text-neutral-400">Maelezo ya Ziada kwa Admin (Hiari):</label>
                 <input
                   type="text"
-                  value={floatTopUpRef}
-                  onChange={(e) => setFloatTopUpRef(e.target.value)}
-                  placeholder="Mfano: MP240912.8812"
-                  className="w-full bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl font-mono text-xs text-white"
+                  value={floatTopUpNote}
+                  onChange={(e) => setFloatTopUpNote(e.target.value)}
+                  placeholder="Mfano: Nimetuma muda huu, tafadhali thibitisha"
+                  className="w-full bg-black/60 border border-white/15 px-3.5 py-2.5 rounded-xl text-xs text-white"
                 />
               </div>
 
@@ -5352,19 +5485,22 @@ export default function WakalaDashboard() {
                 onClick={handleTopUpFloat}
                 className="w-full py-3.5 rounded-2xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-neutral-950 font-black text-xs uppercase cursor-pointer"
               >
-                {isSubmittingFloatTopUp ? 'Inatuma Ombi...' : 'Tuma Ombi la Float kwa Hazina'}
+                {isSubmittingFloatTopUp ? 'Inatuma Ombi...' : 'Tuma Ombi la Float kwa Admin'}
               </button>
 
               {floatRequests.length > 0 && (
-                <div className="pt-2 border-t border-white/10 space-y-1.5 max-h-36 overflow-y-auto">
+                <div className="pt-2 border-t border-white/10 space-y-1.5 max-h-40 overflow-y-auto">
                   <p className="text-[10px] font-bold uppercase text-neutral-400">Maombi ya Hivi Karibuni:</p>
-                  {floatRequests.slice(0, 4).map((fr: any) => (
-                    <div key={fr.id} className="flex items-center justify-between text-[11px] bg-white/5 px-3 py-1.5 rounded-xl">
-                      <div>
+                  {floatRequests.slice(0, 5).map((fr: any) => (
+                    <div key={fr.id} className="flex items-center justify-between gap-2 text-[11px] bg-white/5 px-3 py-1.5 rounded-xl">
+                      <div className="min-w-0">
                         <span className="font-mono font-bold text-cyan-300">TZS {Number(fr.amount || 0).toLocaleString()}</span>
                         <span className="text-neutral-400 ml-1.5">· {fr.methodLabel || fr.method}</span>
+                        {fr.reference && (
+                          <span className="block text-[10px] font-mono text-neutral-500 truncate">Ref: {fr.reference}</span>
+                        )}
                       </div>
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
                         fr.status === 'approved' ? 'bg-emerald-500/20 text-emerald-300'
                           : fr.status === 'rejected' ? 'bg-red-500/20 text-red-300'
                           : 'bg-amber-500/20 text-amber-300'

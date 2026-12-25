@@ -2021,8 +2021,17 @@ export function PapoPayAdminCenter({
                       </span>
                     </div>
                     <p className="text-neutral-500 font-mono mt-0.5">
-                      Kiasi: <strong className="text-neutral-900 dark:text-white">TZS {Number(fr.amount || 0).toLocaleString()}</strong> · {fr.methodLabel || fr.method} · Ref: {fr.reference || '-'}
+                      Kiasi: <strong className="text-neutral-900 dark:text-white">TZS {Number(fr.amount || 0).toLocaleString()}</strong> · <span className="font-sans font-semibold text-neutral-700 dark:text-neutral-200">{fr.methodLabel || fr.method}</span> · Ref: {fr.reference || '-'}
                     </p>
+                    {(fr.wakalaPhone || fr.senderPhone || fr.payerName || fr.officeBranch || fr.note) && (
+                      <p className="text-[11px] text-neutral-500 mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5">
+                        {fr.wakalaPhone && <span>Simu ya Wakala: <strong className="font-mono text-neutral-700 dark:text-neutral-300">{fr.wakalaPhone}</strong></span>}
+                        {fr.senderPhone && <span>Kutoka Namba: <strong className="font-mono text-neutral-700 dark:text-neutral-300">{fr.senderPhone}</strong></span>}
+                        {fr.payerName && <span>Mlipaji: <strong className="text-neutral-700 dark:text-neutral-300">{fr.payerName}</strong></span>}
+                        {fr.officeBranch && <span>Ofisi/Tawi: <strong className="text-neutral-700 dark:text-neutral-300">{fr.officeBranch}</strong></span>}
+                        {fr.note && <span>Maelezo: <strong className="text-neutral-700 dark:text-neutral-300">{fr.note}</strong></span>}
+                      </p>
+                    )}
                   </div>
                   {fr.status === 'pending' && (
                     <div className="flex flex-wrap items-center gap-2">

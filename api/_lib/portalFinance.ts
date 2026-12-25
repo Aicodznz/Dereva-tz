@@ -489,8 +489,11 @@ export async function submitWakalaFloatTopUp(
   uid: string,
   params: {
     amount: number;
-    method: 'mpesa' | 'tigo' | 'bank' | 'admin_request';
+    method: 'mpesa' | 'tigo' | 'tigopesa' | 'airtel' | 'halotel' | 'bank' | 'lipanamba' | 'cash' | 'admin_request';
     reference?: string;
+    senderPhone?: string;
+    payerName?: string;
+    officeBranch?: string;
     note?: string;
   },
   seedUserData?: Record<string, any>
@@ -521,11 +524,19 @@ export async function submitWakalaFloatTopUp(
   const ref = String(params.reference || '').trim().slice(0, 80);
   const methodLabel =
     params.method === 'mpesa'
-      ? 'M-Pesa Wakala Till'
-      : params.method === 'tigo'
-      ? 'Mixx by Yas / Tigo Pesa'
+      ? 'M-Pesa (Vodacom)'
+      : params.method === 'tigo' || params.method === 'tigopesa'
+      ? 'Tigo Pesa / Mixx by Yas'
+      : params.method === 'airtel'
+      ? 'Airtel Money'
+      : params.method === 'halotel'
+      ? 'HaloPesa (Halotel)'
       : params.method === 'bank'
-      ? 'CRDB / NMB Bank Transfer'
+      ? 'Benki (CRDB / NMB / NBC)'
+      : params.method === 'lipanamba'
+      ? 'Lipa Namba (Till / Paybill)'
+      : params.method === 'cash'
+      ? 'Keshi Ofisini (PapoPay Office)'
       : 'Ombi la Float kwa Admin';
 
   // Ensure server user & wakalas records always preserve 'wakala' role before Admin approves float
@@ -558,6 +569,9 @@ export async function submitWakalaFloatTopUp(
   ]);
 
   // Store persistent request for Admin audit & confirmation (status pending until Admin approves, OR instant if wallet transfer)
+  const cleanSenderPhone = String(params.senderPhone || '').trim().slice(0, 40);
+  const cleanPayerName = String(params.payerName || '').trim().slice(0, 80);
+  const cleanOfficeBranch = String(params.officeBranch || '').trim().slice(0, 100);
   const record = {
     id: reqId,
     wakalaUid: uid,
@@ -567,7 +581,10 @@ export async function submitWakalaFloatTopUp(
     method: params.method,
     methodLabel,
     reference: ref || reqId,
-    note: String(params.note || '').trim().slice(0, 140) || undefined,
+    senderPhone: cleanSenderPhone || undefined,
+    payerName: cleanPayerName || undefined,
+    officeBranch: cleanOfficeBranch || undefined,
+    note: String(params.note || '').trim().slice(0, 200) || undefined,
     status: 'pending',
     createdAt: nowIso,
     createdAtMs: nowMs,

@@ -154,7 +154,7 @@ export const PresenceAndActivityMonitor: React.FC = () => {
         }
         if (
           cmd.type === 'force_logout' &&
-          (wasInitial || (typeof cmd.issuedAtMs === 'number' && cmd.issuedAtMs < sessionStartRef.current - 5000))
+          (wasInitial || (typeof cmd.issuedAtMs === 'number' && cmd.issuedAtMs <= sessionStartRef.current + 2000))
         ) {
           // Do not execute stale pre-login force_logout commands upon fresh authentication; acknowledge silently.
           handledCommandIdRef.current = cmd.id;

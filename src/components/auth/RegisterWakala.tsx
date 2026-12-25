@@ -96,7 +96,7 @@ export default function RegisterWakala() {
           JSON.stringify({
             ...wakalaProfile,
             ownerUid: registeredUid,
-            wakalaFloatBalance: floatAmount,
+            wakalaFloatBalance: 0,
             commissionEarned: 0,
           })
         );
@@ -106,7 +106,7 @@ export default function RegisterWakala() {
       if (cred?.user) {
         try {
           const idToken = await cred.user.getIdToken();
-          await fetch('/api/wakala/register-sync', {
+          const syncRes = await fetch('/api/wakala/register-sync', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -117,10 +117,15 @@ export default function RegisterWakala() {
               email: emailToUse,
             }),
           });
-        } catch {}
+          if (!syncRes.ok) {
+            toast.warning('Usajili umehifadhiwa kwenye kifaa; mtandao ukirudi taarifa zitasawazishwa na seva.');
+          }
+        } catch {
+          toast.warning('Usajili umehifadhiwa kwenye kifaa; mtandao ukirudi taarifa zitasawazishwa na seva.');
+        }
       }
 
-      toast.success(`Hongera! Kituo cha Wakala ${formData.businessName} kimesajiliwa kikamilifu.`);
+      toast.success(`Hongera! Kituo cha Wakala ${formData.businessName} kimesajiliwa. Omba Float ili uanze kutoa huduma.`);
       navigate('/wakala/dashboard', { replace: true });
     } catch (err: any) {
       console.error('Wakala signup failed:', err);
