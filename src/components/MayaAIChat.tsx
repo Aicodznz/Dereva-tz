@@ -1923,10 +1923,9 @@ export default function MayaAIChat() {
                 />
               </div>
 
-              {!isDockedNavActive && (
-                <span className="-mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#151B30] text-white text-[10px] font-bold tracking-wide border border-cyan-400/50 shadow-md whitespace-nowrap">
-                  <span>AI</span>
-                  {currentlySpeakingId && <Volume2 className="w-2.5 h-2.5 text-amber-300" />}
+              {!isDockedNavActive && currentlySpeakingId && (
+                <span className="-mt-1.5 inline-flex items-center justify-center p-1 rounded-full bg-[#151B30] text-amber-300 border border-cyan-400/50 shadow-md">
+                  <Volume2 className="w-3 h-3" />
                 </span>
               )}
             </button>
@@ -1946,10 +1945,9 @@ export default function MayaAIChat() {
           onClick={() => toggleFabHidden(false)}
           aria-label="Onyesha Papo Hero AI"
           title="Onyesha Papo Hero AI"
-          className="fixed bottom-20 left-0 z-[160] flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-r-2xl bg-[#151B30]/95 hover:bg-[#151B30] text-white border-y border-r border-cyan-400/40 shadow-xl backdrop-blur-md cursor-pointer min-h-[44px]"
+          className="fixed bottom-20 left-0 z-[160] flex items-center justify-center pl-1 pr-2 py-1 rounded-r-2xl bg-[#151B30]/95 hover:bg-[#151B30] text-white border-y border-r border-cyan-400/40 shadow-xl backdrop-blur-md cursor-pointer min-h-[44px]"
         >
           <PapoHeroMascot role={activeRole} variant="peek" size={34} animate={false} />
-          <span className="text-[11px] font-bold tracking-wide text-amber-300 whitespace-nowrap">AI</span>
         </motion.button>
       )}
       </AnimatePresence>
