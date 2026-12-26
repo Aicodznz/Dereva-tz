@@ -4512,7 +4512,9 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!uid && !vendorId && !orderId && !phone) {
         return res.status(400).json({ ok: false, error: "Tafadhali taja uid, vendorId, orderId au phone." });
       }
-      const dossier = await getAdminParticipantDossier(dbAdmin, { uid, vendorId, orderId, phone });
+      const rawAuth = String(req.headers.authorization || '');
+      const callerIdToken = rawAuth.toLowerCase().startsWith('bearer ') ? rawAuth.slice(7).trim() : '';
+      const dossier = await getAdminParticipantDossier(dbAdmin, { uid, vendorId, orderId, phone, callerIdToken });
       if (!dossier.ok) {
         return res.status(404).json(dossier);
       }
