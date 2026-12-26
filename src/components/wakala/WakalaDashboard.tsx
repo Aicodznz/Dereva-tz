@@ -246,10 +246,12 @@ export default function WakalaDashboard() {
   }, [profile, user?.uid]);
 
   const serverBalanceLoadedRef = useRef<boolean>(false);
+  const lastTxMutationRef = useRef<{ ts: number; floatBalance?: number; commissionEarned?: number } | null>(null);
   const [floatBalance, setFloatBalance] = useState<number>(Number(wakalaProfile.wakalaFloatBalance || 0));
   const [commissionEarned, setCommissionEarned] = useState<number>(
     Number((wakalaProfile as any).wakalaCommissionBalance ?? wakalaProfile.commissionEarned ?? 0)
   );
+  const [serverTodayCommission, setServerTodayCommission] = useState<number | null>(null);
   const [stationCommissionRate, setStationCommissionRate] = useState<number>(1.2);
   const [treasuryFeeConfig, setTreasuryFeeConfig] = useState<PapoPayFeeConfigLike>({
     wakalaDepositFeePercent: 0.5,
@@ -592,17 +594,23 @@ export default function WakalaDashboard() {
   });
   const [isLoadingTxs, setIsLoadingTxs] = useState<boolean>(false);
 
+  const toEatDayKey = (val: Date | string | number): string => {
+    const ms = val instanceof Date ? val.getTime() : typeof val === 'number' ? val : Date.parse(String(val || ''));
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    return new Date(ms + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  };
+
   const mapPortalTxToLedgerRow = (tx: PortalTransactionDTO) => {
     const dt = tx.createdAt ? new Date(tx.createdAt) : new Date();
-    const isToday = dt.toDateString() === new Date().toDateString();
+    const isToday = toEatDayKey(dt) === toEatDayKey(Date.now());
     return {
       id: tx.txId || tx.id,
       customer: tx.customerPhone ? `${tx.customerName} (${tx.customerPhone})` : tx.customerName,
       type: tx.typeLabel || tx.type,
       amount: Number(tx.amount || 0),
       commission: Number(tx.commission || 0),
-      time: dt.toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit' }),
-      date: isToday ? 'Leo' : dt.toLocaleDateString('sw-TZ'),
+      time: dt.toLocaleTimeString('sw-TZ', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Dar_es_Salaam' }),
+      date: isToday ? 'Leo' : dt.toLocaleDateString('sw-TZ', { timeZone: 'Africa/Dar_es_Salaam' }),
       status: tx.status || 'completed',
       securityMethod: tx.securityMethod,
       extraNote: tx.extraNote
@@ -625,8 +633,20 @@ export default function WakalaDashboard() {
       if (resp.ok && json?.profile) {
         const p = json.profile;
         serverBalanceLoadedRef.current = true;
-        setFloatBalance(Number(p.floatBalance ?? p.wakalaFloatBalance ?? 0));
-        setCommissionEarned(Number(p.commissionBalance ?? p.wakalaCommissionBalance ?? p.commissionEarned ?? 0));
+        const serverUpdatedMs = Number(p.updatedAtMs || 0);
+        const recentMut = lastTxMutationRef.current;
+        const isStaleComparedToLocalTx = Boolean(
+          recentMut &&
+            Date.now() - recentMut.ts < 8000 &&
+            (serverUpdatedMs === 0 || serverUpdatedMs < recentMut.ts - 500)
+        );
+        if (!isStaleComparedToLocalTx) {
+          setFloatBalance(Number(p.floatBalance ?? p.wakalaFloatBalance ?? 0));
+          setCommissionEarned(Number(p.commissionBalance ?? p.wakalaCommissionBalance ?? p.commissionEarned ?? 0));
+        }
+        if (typeof p.todayCommission === 'number' && Number.isFinite(p.todayCommission)) {
+          setServerTodayCommission(Math.max(0, Math.round(p.todayCommission)));
+        }
         setStationCommissionRate(Number(p.commissionRate ?? 1.2));
         setStationBlocked(Boolean(p.blocked));
         setFloatRequests(Array.isArray(p.floatRequests) ? p.floatRequests : []);
@@ -2034,16 +2054,22 @@ export default function WakalaDashboard() {
         playPaymentChime();
         triggerHapticTap();
 
-        if (typeof txRes?.wakalaNewCommission === 'number') {
-          setCommissionEarned(txRes.wakalaNewCommission);
-        } else {
-          setCommissionEarned(prev => prev + finalCommission);
-        }
-        if (typeof txRes?.wakalaNewFloat === 'number') {
-          setFloatBalance(txRes.wakalaNewFloat);
-        } else {
-          setFloatBalance(prev => Math.max(0, prev - cashInCalc.wakalaFloatDebit));
-        }
+        const nextCommVal =
+          typeof txRes?.wakalaNewCommission === 'number'
+            ? txRes.wakalaNewCommission
+            : commissionEarned + finalCommission;
+        const nextFloatVal =
+          typeof txRes?.wakalaNewFloat === 'number'
+            ? txRes.wakalaNewFloat
+            : Math.max(0, floatBalance - cashInCalc.wakalaFloatDebit);
+        lastTxMutationRef.current = {
+          ts: Date.now(),
+          floatBalance: nextFloatVal,
+          commissionEarned: nextCommVal,
+        };
+        setCommissionEarned(nextCommVal);
+        setFloatBalance(nextFloatVal);
+        setServerTodayCommission((prev) => (prev ?? 0) + finalCommission);
         void loadWakalaServerProfile();
         setCashInIdentityConfirmed(false);
         setEnteredPin('');
@@ -2263,16 +2289,22 @@ export default function WakalaDashboard() {
       playPaymentChime();
       triggerHapticTap();
 
-      if (typeof txRes?.wakalaNewCommission === 'number') {
-        setCommissionEarned(txRes.wakalaNewCommission);
-      } else {
-        setCommissionEarned(prev => prev + finalCommission);
-      }
-      if (typeof txRes?.wakalaNewFloat === 'number') {
-        setFloatBalance(txRes.wakalaNewFloat);
-      } else {
-        setFloatBalance(prev => prev + cashOutCalc.wakalaFloatCredit);
-      }
+      const nextCommVal =
+        typeof txRes?.wakalaNewCommission === 'number'
+          ? txRes.wakalaNewCommission
+          : commissionEarned + finalCommission;
+      const nextFloatVal =
+        typeof txRes?.wakalaNewFloat === 'number'
+          ? txRes.wakalaNewFloat
+          : floatBalance + cashOutCalc.wakalaFloatCredit;
+      lastTxMutationRef.current = {
+        ts: Date.now(),
+        floatBalance: nextFloatVal,
+        commissionEarned: nextCommVal,
+      };
+      setCommissionEarned(nextCommVal);
+      setFloatBalance(nextFloatVal);
+      setServerTodayCommission((prev) => (prev ?? 0) + finalCommission);
       void loadWakalaServerProfile();
 
       const newTx = {
@@ -2510,16 +2542,22 @@ export default function WakalaDashboard() {
           securityMethod: 'AI Face Enrollment 128-D + PIN'
         });
         const finalComm = typeof depRes?.commission === 'number' ? depRes.commission : comm;
-        if (typeof depRes?.wakalaNewFloat === 'number') {
-          setFloatBalance(depRes.wakalaNewFloat);
-        } else {
-          setFloatBalance(prev => Math.max(0, prev - cashInCalc.wakalaFloatDebit));
-        }
-        if (typeof depRes?.wakalaNewCommission === 'number') {
-          setCommissionEarned(depRes.wakalaNewCommission);
-        } else {
-          setCommissionEarned(prev => prev + finalComm);
-        }
+        const nextFloatVal =
+          typeof depRes?.wakalaNewFloat === 'number'
+            ? depRes.wakalaNewFloat
+            : Math.max(0, floatBalance - cashInCalc.wakalaFloatDebit);
+        const nextCommVal =
+          typeof depRes?.wakalaNewCommission === 'number'
+            ? depRes.wakalaNewCommission
+            : commissionEarned + finalComm;
+        lastTxMutationRef.current = {
+          ts: Date.now(),
+          floatBalance: nextFloatVal,
+          commissionEarned: nextCommVal,
+        };
+        setFloatBalance(nextFloatVal);
+        setCommissionEarned(nextCommVal);
+        setServerTodayCommission((prev) => (prev ?? 0) + finalComm);
         void loadWakalaServerProfile();
         setTransactions(prev => [{
           id: txId,
@@ -2695,16 +2733,22 @@ export default function WakalaDashboard() {
 
       playPaymentChime();
       triggerHapticTap();
-      if (typeof txRes?.wakalaNewCommission === 'number') {
-        setCommissionEarned(txRes.wakalaNewCommission);
-      } else {
-        setCommissionEarned(prev => prev + commission);
-      }
-      if (typeof txRes?.wakalaNewFloat === 'number') {
-        setFloatBalance(txRes.wakalaNewFloat);
-      } else {
-        setFloatBalance(prev => Math.max(0, prev - cashInCalc.wakalaFloatDebit));
-      }
+      const nextCommVal =
+        typeof txRes?.wakalaNewCommission === 'number'
+          ? txRes.wakalaNewCommission
+          : commissionEarned + commission;
+      const nextFloatVal =
+        typeof txRes?.wakalaNewFloat === 'number'
+          ? txRes.wakalaNewFloat
+          : Math.max(0, floatBalance - cashInCalc.wakalaFloatDebit);
+      lastTxMutationRef.current = {
+        ts: Date.now(),
+        floatBalance: nextFloatVal,
+        commissionEarned: nextCommVal,
+      };
+      setCommissionEarned(nextCommVal);
+      setFloatBalance(nextFloatVal);
+      setServerTodayCommission((prev) => (prev ?? 0) + commission);
       void loadWakalaServerProfile();
 
       const newTx = {
@@ -2932,6 +2976,13 @@ export default function WakalaDashboard() {
         toast.error(json?.error || 'Imeshindikana kuhamisha kamisheni.');
         return;
       }
+      const nextCommVal = typeof json.newCommissionBalance === 'number' ? json.newCommissionBalance : commissionEarned;
+      const nextFloatVal = typeof json.newFloatBalance === 'number' ? json.newFloatBalance : floatBalance;
+      lastTxMutationRef.current = {
+        ts: Date.now(),
+        floatBalance: nextFloatVal,
+        commissionEarned: nextCommVal,
+      };
       if (typeof json.newCommissionBalance === 'number') setCommissionEarned(json.newCommissionBalance);
       if (typeof json.newFloatBalance === 'number') setFloatBalance(json.newFloatBalance);
       setIsCommModalOpen(false);
@@ -3127,7 +3178,14 @@ export default function WakalaDashboard() {
             </div>
             <div>
               <p className="text-[8px] uppercase font-bold text-neutral-400">Kamisheni Leo</p>
-              <p className="text-xs font-mono font-bold text-emerald-400">+TZS {commissionEarned.toLocaleString()}</p>
+              <p className="text-xs font-mono font-bold text-emerald-400">
+                +TZS {Math.max(
+                  serverTodayCommission ?? 0,
+                  transactions
+                    .filter((t) => t.date === 'Leo' && t.status !== 'failed' && t.status !== 'cancelled')
+                    .reduce((sum, t) => sum + Number(t.commission || 0), 0)
+                ).toLocaleString()}
+              </p>
             </div>
           </div>
 
@@ -3179,7 +3237,14 @@ export default function WakalaDashboard() {
               <div className="text-sm sm:text-2xl lg:text-3xl font-bold font-mono tabular-nums text-emerald-400 truncate">
                 +TZS {commissionEarned.toLocaleString()}
               </div>
-              <p className="text-[10px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">Faida ya leo</p>
+              <p className="text-[10px] sm:text-[11px] text-neutral-400 mt-0.5 truncate">
+                Faida ya leo: +TZS {Math.max(
+                  serverTodayCommission ?? 0,
+                  transactions
+                    .filter((t) => t.date === 'Leo' && t.status !== 'failed' && t.status !== 'cancelled')
+                    .reduce((sum, t) => sum + Number(t.commission || 0), 0)
+                ).toLocaleString()}
+              </p>
             </div>
             <button
               type="button"

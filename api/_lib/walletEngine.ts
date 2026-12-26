@@ -3,8 +3,10 @@ import {
   cleanUndefined,
   firestoreRestRunQuery,
   firestoreRestSetDoc,
+  flushPersistentLedgerStoreNow,
   isFirebaseAdminSdkReady,
 } from './getFirestoreDb.js';
+import { lookupPinInVault, savePinToVault } from './pinVault.js';
 import {
   hashTransactionPin,
   maskWalletId,
@@ -601,6 +603,7 @@ export async function updateWalletSecurityProfile(
   }
 
   let nextPinData: { hash: string; salt: string } | null = null;
+  let linkedForPinSave: Awaited<ReturnType<typeof findAllLinkedWalletUsers>> = null;
   if (typeof params.newPin === 'string' && params.newPin.trim().length > 0) {
     const pinFmt = validatePinFormat(params.newPin);
     if (!pinFmt.valid) {
@@ -610,6 +613,7 @@ export async function updateWalletSecurityProfile(
       uid: userRec.uid,
       phone: safeLookupPhone || userRec.data?.normalizedPhone || userRec.data?.phoneNumber || userRec.data?.phone,
     }).catch(() => null);
+    linkedForPinSave = linkedForPin;
     let pinHolderData = userRec.data;
     let alreadyHasPin = Boolean(
       userRec.data?.walletPinHash || userRec.data?.walletPin || userRec.data?.pin
@@ -621,6 +625,22 @@ export async function updateWalletSecurityProfile(
           alreadyHasPin = true;
           break;
         }
+      }
+    }
+    if (!alreadyHasPin) {
+      const vaultPin = lookupPinInVault({
+        uid: userRec.uid,
+        linkedUids: Array.from(new Set([params.uid || '', ...(linkedForPin?.linkedUids || [])].filter(Boolean))),
+        phone: safeLookupPhone || userRec.data?.normalizedPhone || userRec.data?.phoneNumber || userRec.data?.phone,
+      });
+      if (vaultPin) {
+        pinHolderData = {
+          ...pinHolderData,
+          walletPinHash: vaultPin.walletPinHash,
+          walletPinSalt: vaultPin.walletPinSalt,
+          pinUpdatedAt: vaultPin.pinUpdatedAt,
+        };
+        alreadyHasPin = true;
       }
     }
     if (alreadyHasPin) {
@@ -699,6 +719,32 @@ export async function updateWalletSecurityProfile(
         tx.set(authUserRef, cleanUndefined(updates), { merge: true });
       }
 
+      if (nextPinData) {
+        const pinSyncPatch = cleanUndefined({
+          walletPinHash: nextPinData.hash,
+          walletPinSalt: nextPinData.salt,
+          pinFailedAttempts: 0,
+          pinLockedUntilMs: 0,
+          walletPin: null,
+          pin: null,
+          pinUpdatedAt: nowIso,
+          updatedAt: nowIso,
+        });
+        const allIdsToSync = Array.from(
+          new Set(
+            [
+              userRec.uid,
+              params.uid || '',
+              ...(linkedForPinSave?.linkedUids || []),
+            ].filter(Boolean)
+          )
+        );
+        for (const lid of allIdsToSync) {
+          if (lid === userRec.uid || lid === params.uid) continue;
+          tx.set(dbAdmin.collection('users').doc(lid), pinSyncPatch, { merge: true });
+        }
+      }
+
       const finalUsername = nextUsernameObj
         ? nextUsernameObj.handle
         : currentData.username
@@ -713,6 +759,27 @@ export async function updateWalletSecurityProfile(
         phone: normalizedPhoneFields.phone || currentData.phoneNumber || currentData.phone || undefined,
       };
     });
+
+    if (nextPinData) {
+      const linkedIds = Array.from(
+        new Set(
+          [
+            userRec.uid,
+            params.uid || '',
+            ...(linkedForPinSave?.linkedUids || []),
+          ].filter(Boolean)
+        )
+      );
+      savePinToVault({
+        uid: userRec.uid,
+        linkedUids: linkedIds,
+        phone: outcome.phone || safeLookupPhone || userRec.data?.normalizedPhone || userRec.data?.phoneNumber || userRec.data?.phone,
+        hash: nextPinData.hash,
+        salt: nextPinData.salt,
+        pinUpdatedAt: nowIso,
+      });
+    }
+    flushPersistentLedgerStoreNow();
 
     if (params.callerIdToken && params.uid && !isFirebaseAdminSdkReady()) {
       const ownerSafeRestPatch = cleanUndefined({
@@ -743,16 +810,66 @@ export async function verifyAndConsumePinAttempt(
   userUid: string,
   suppliedPin: string
 ): Promise<{ ok: boolean; code?: string; error?: string }> {
-  const userSnap = await dbAdmin.collection('users').doc(userUid).get();
-  if (!userSnap?.exists) {
-    return { ok: false, code: 'USER_NOT_FOUND', error: 'Akaunti ya mtumiaji haikupatikana.' };
+  const userSnap = await dbAdmin.collection('users').doc(userUid).get().catch(() => null);
+  let userData: Record<string, any> = userSnap?.exists ? userSnap.data() || {} : {};
+  let pinSourceUid = userUid;
+  let pinDataForVerify: Record<string, any> = userData;
+
+  const hasDirectPin = Boolean(userData.walletPinHash || userData.walletPin || userData.pin);
+  let linked: Awaited<ReturnType<typeof findAllLinkedWalletUsers>> = null;
+  let vaultEntry: ReturnType<typeof lookupPinInVault> = null;
+
+  if (!hasDirectPin) {
+    linked = await findAllLinkedWalletUsers(dbAdmin, {
+      uid: userUid,
+      phone: userData.normalizedPhone || userData.phoneNumber || userData.phone || undefined,
+    }).catch(() => null);
+    const linkedUids = Array.from(
+      new Set([userUid, ...(linked?.linkedUids || [])].filter(Boolean))
+    );
+    const discoveredPhone =
+      userData.normalizedPhone ||
+      userData.phoneNumber ||
+      userData.phone ||
+      linked?.discoveredPhone ||
+      undefined;
+
+    const pinCandidates: Array<{ uid: string; data: Record<string, any>; pinMs: number }> = [];
+    if (linked) {
+      for (const [cid, cdata] of linked.candidates.entries()) {
+        if (cdata?.walletPinHash || cdata?.walletPin || cdata?.pin) {
+          const pinMs = Date.parse(String(cdata.pinUpdatedAt || cdata.updatedAt || '')) || 0;
+          pinCandidates.push({ uid: cid, data: cdata, pinMs });
+        }
+      }
+    }
+    vaultEntry = lookupPinInVault({ uid: userUid, linkedUids, phone: discoveredPhone });
+    if (vaultEntry) {
+      pinCandidates.push({
+        uid: userUid,
+        data: {
+          ...userData,
+          walletPinHash: vaultEntry.walletPinHash,
+          walletPinSalt: vaultEntry.walletPinSalt,
+          pinUpdatedAt: vaultEntry.pinUpdatedAt,
+        },
+        pinMs: vaultEntry.pinUpdatedAtMs || 0,
+      });
+    }
+    if (pinCandidates.length > 0) {
+      pinCandidates.sort((a, b) => b.pinMs - a.pinMs);
+      pinSourceUid = pinCandidates[0].uid;
+      pinDataForVerify = pinCandidates[0].data;
+    } else if (!userSnap?.exists && !linked) {
+      return { ok: false, code: 'USER_NOT_FOUND', error: 'Akaunti ya mtumiaji haikupatikana.' };
+    }
   }
-  const userData = userSnap.data() || {};
-  const check = verifyTransactionPinRecord(userData, suppliedPin);
+
+  const check = verifyTransactionPinRecord(pinDataForVerify, suppliedPin);
 
   if (!check.ok) {
     if (check.code === 'INVALID_PIN') {
-      const nextFails = Number(userData.pinFailedAttempts || 0) + 1;
+      const nextFails = Number(userData.pinFailedAttempts || pinDataForVerify.pinFailedAttempts || 0) + 1;
       const shouldLock = nextFails >= 5;
       await dbAdmin
         .collection('users')
@@ -766,6 +883,7 @@ export async function verifyAndConsumePinAttempt(
           { merge: true }
         )
         .catch(() => {});
+      flushPersistentLedgerStoreNow();
       if (shouldLock) {
         return {
           ok: false,
@@ -777,21 +895,52 @@ export async function verifyAndConsumePinAttempt(
     return { ok: false, code: check.code, error: check.reason };
   }
 
-  // Reset failure counters and upgrade legacy plaintext PIN cleanly
+  // Reset failure counters, upgrade legacy plaintext PIN, and self-heal PIN hash onto canonical user doc & vault
   const patch: Record<string, any> = {};
   if (Number(userData.pinFailedAttempts || 0) > 0 || Number(userData.pinLockedUntilMs || 0) > 0) {
     patch.pinFailedAttempts = 0;
     patch.pinLockedUntilMs = 0;
   }
+  let healedHash = String(pinDataForVerify.walletPinHash || '').trim();
+  let healedSalt = String(pinDataForVerify.walletPinSalt || '').trim();
+  let healedUpdatedAt = String(pinDataForVerify.pinUpdatedAt || new Date().toISOString());
   if (check.needsHashUpgrade) {
     const upgraded = hashTransactionPin(suppliedPin);
+    healedHash = upgraded.hash;
+    healedSalt = upgraded.salt;
+    healedUpdatedAt = new Date().toISOString();
     patch.walletPinHash = upgraded.hash;
     patch.walletPinSalt = upgraded.salt;
+    patch.pinUpdatedAt = healedUpdatedAt;
+    patch.walletPin = null;
+    patch.pin = null;
+  } else if (!hasDirectPin && healedHash && healedSalt) {
+    patch.walletPinHash = healedHash;
+    patch.walletPinSalt = healedSalt;
+    patch.pinUpdatedAt = healedUpdatedAt;
     patch.walletPin = null;
     patch.pin = null;
   }
   if (Object.keys(patch).length > 0) {
-    await dbAdmin.collection('users').doc(userUid).set(patch, { merge: true }).catch(() => {});
+    await dbAdmin.collection('users').doc(userUid).set(cleanUndefined(patch), { merge: true }).catch(() => {});
+    flushPersistentLedgerStoreNow();
+  }
+  if (healedHash && healedSalt) {
+    savePinToVault({
+      uid: userUid,
+      linkedUids: Array.from(new Set([userUid, pinSourceUid, ...(linked?.linkedUids || [])].filter(Boolean))),
+      phone:
+        userData.normalizedPhone ||
+        userData.phoneNumber ||
+        userData.phone ||
+        pinDataForVerify.normalizedPhone ||
+        pinDataForVerify.phoneNumber ||
+        pinDataForVerify.phone ||
+        undefined,
+      hash: healedHash,
+      salt: healedSalt,
+      pinUpdatedAt: healedUpdatedAt,
+    });
   }
 
   return { ok: true };

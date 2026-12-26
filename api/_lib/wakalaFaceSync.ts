@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   cleanUndefined,
+  firestoreRestSetDoc,
+  flushPersistentLedgerStoreNow,
   isFirebaseAdminSdkReady,
   syncInMemoryFirestoreDoc,
 } from './getFirestoreDb.js';
+import { lookupPinInVault, savePinToVault } from './pinVault.js';
 import {
   hashTransactionPin,
   validatePinFormat,
@@ -1783,15 +1786,20 @@ export async function upsertWakalaFaceCustomer(
   const preservedBalance = typeof existingData?.walletBalance === 'number' ? existingData.walletBalance : 0;
 
   // Store PIN safely as scrypt hash ONLY when an explicit valid PIN is provided (never default to '1234')
-  let pinFields: { walletPinHash?: string; walletPinSalt?: string; walletPin?: null; pin?: null } = {};
+  let pinFields: { walletPinHash?: string; walletPinSalt?: string; pinUpdatedAt?: string; walletPin?: null; pin?: null } = {};
+  const existingVaultPin = lookupPinInVault({
+    uid: docId,
+    phone: normPhone || cleanPhone || undefined,
+  });
   const hasExistingPin = Boolean(
-    existingData?.walletPinHash || existingData?.walletPin || existingData?.pin
+    existingData?.walletPinHash || existingData?.walletPin || existingData?.pin || existingVaultPin
   );
   if (!hasExistingPin && input.pin && validatePinFormat(String(input.pin || '')).valid) {
     const hashed = hashTransactionPin(String(input.pin).trim());
     pinFields = {
       walletPinHash: hashed.hash,
       walletPinSalt: hashed.salt,
+      pinUpdatedAt: new Date().toISOString(),
       walletPin: null,
       pin: null,
     };
@@ -2016,12 +2024,30 @@ export async function upsertWakalaFaceCustomer(
     }
   }
 
+  if (pinFields.walletPinHash && pinFields.walletPinSalt) {
+    savePinToVault({
+      uid: docId,
+      phone: normPhone || cleanPhone || existingData?.normalizedPhone || existingData?.phoneNumber || existingData?.phone,
+      hash: pinFields.walletPinHash,
+      salt: pinFields.walletPinSalt,
+      pinUpdatedAt: pinFields.pinUpdatedAt,
+    });
+    flushPersistentLedgerStoreNow();
+  }
+
   const internalRec = extractInternalBiometricRecord(docId, {
     ...existingData,
     ...firestorePayload,
-    hasPinSet: Boolean(existingData?.walletPinHash || existingData?.walletPin || existingData?.pin || pinFields.walletPinHash || prevVaultEntry?.dto?.hasPinSet),
+    hasPinSet: Boolean(
+      existingData?.walletPinHash ||
+        existingData?.walletPin ||
+        existingData?.pin ||
+        pinFields.walletPinHash ||
+        existingVaultPin ||
+        prevVaultEntry?.dto?.hasPinSet
+    ),
   });
-  if (pinFields.walletPinHash || prevVaultEntry?.dto?.hasPinSet) {
+  if (pinFields.walletPinHash || existingVaultPin || prevVaultEntry?.dto?.hasPinSet) {
     internalRec.dto.hasPinSet = true;
   }
   const mirrorKey = internalRec.dto.normalizedPhone || internalRec.dto.id;
@@ -2105,6 +2131,7 @@ export async function recordWakalaFaceTxServer(
     requirePin?: boolean;
     biometricAssertionToken?: string;
     authenticatedCallerUid?: string;
+    callerIdToken?: string;
     isPrivilegedWakalaCaller?: boolean;
     wakalaId: string;
     wakalaUid?: string;
@@ -2158,6 +2185,7 @@ export async function recordWakalaFaceTxServer(
     requirePin,
     biometricAssertionToken,
     authenticatedCallerUid,
+    callerIdToken,
     isPrivilegedWakalaCaller,
     wakalaId,
     wakalaUid,
@@ -2280,7 +2308,7 @@ export async function recordWakalaFaceTxServer(
     };
   }
 
-  // Find whichever linked doc actually stores the customer's Transaction PIN
+  // Find whichever linked doc (or server PIN vault) actually stores the customer's Transaction PIN
   let pinHolderUid = resolvedDocId;
   let customerHasPin = Boolean(preUserData.walletPinHash || preUserData.walletPin || preUserData.pin);
   if (!customerHasPin && linkedCustomer) {
@@ -2290,6 +2318,16 @@ export async function recordWakalaFaceTxServer(
         customerHasPin = true;
         break;
       }
+    }
+  }
+  if (!customerHasPin) {
+    const vaultPin = lookupPinInVault({
+      uid: resolvedDocId,
+      linkedUids: Array.from(new Set([resolvedDocId, customerId, ...(linkedCustomer?.linkedUids || [])].filter(Boolean))),
+      phone: cleanNorm || customerPhone || preUserData.normalizedPhone || preUserData.phoneNumber || preUserData.phone,
+    });
+    if (vaultPin) {
+      customerHasPin = true;
     }
   }
 
@@ -2374,9 +2412,15 @@ export async function recordWakalaFaceTxServer(
 
       let terminalRef: any = null;
       let terminalSnap: any = null;
+      let wakalaColRef: any = null;
+      let wakalaColSnap: any = null;
       if (resolvedWakalaUid && resolvedWakalaUid !== resolvedDocId) {
         terminalRef = dbAdmin.collection('users').doc(resolvedWakalaUid);
-        terminalSnap = await tx.get(terminalRef);
+        wakalaColRef = dbAdmin.collection('wakalas').doc(resolvedWakalaUid);
+        [terminalSnap, wakalaColSnap] = await Promise.all([
+          tx.get(terminalRef),
+          tx.get(wakalaColRef),
+        ]);
       }
 
       // Read merchant_products for stock validation & decrement
@@ -2422,10 +2466,31 @@ export async function recordWakalaFaceTxServer(
         }
       }
 
+      const terminalUserRaw = terminalSnap?.exists ? terminalSnap.data() || {} : {};
+      const wakalaColRaw = wakalaColSnap?.exists ? wakalaColSnap.data() || {} : {};
+      const parseTsMs = (v: any): number => {
+        if (typeof v === 'number' && Number.isFinite(v)) return v;
+        if (typeof v?.toMillis === 'function') return Number(v.toMillis()) || 0;
+        const p = Date.parse(String(v || ''));
+        return Number.isFinite(p) ? p : 0;
+      };
+      const termUserMs = Math.max(parseTsMs(terminalUserRaw.updatedAtMs), parseTsMs(terminalUserRaw.updatedAt));
+      const wkColMs = Math.max(parseTsMs(wakalaColRaw.updatedAtMs), parseTsMs(wakalaColRaw.updatedAt));
+      const preferWkCol = wkColMs > termUserMs;
       const terminalData = terminalRef
-        ? terminalSnap?.exists
-          ? terminalSnap.data() || {}
-          : {}
+        ? {
+            ...wakalaColRaw,
+            ...terminalUserRaw,
+            ...(preferWkCol && typeof wakalaColRaw.wakalaFloatBalance === 'number'
+              ? { wakalaFloatBalance: wakalaColRaw.wakalaFloatBalance }
+              : {}),
+            ...(preferWkCol && typeof wakalaColRaw.wakalaCommissionBalance === 'number'
+              ? { wakalaCommissionBalance: wakalaColRaw.wakalaCommissionBalance }
+              : {}),
+            ...(preferWkCol && typeof wakalaColRaw.commissionEarned === 'number'
+              ? { commissionEarned: wakalaColRaw.commissionEarned }
+              : {}),
+          }
         : null;
       if (terminalData && (terminalData.status === 'blocked' || terminalData.approvalStatus === 'suspended' || terminalData.biometricTerminalBlocked)) {
         return {
@@ -2664,6 +2729,9 @@ export async function recordWakalaFaceTxServer(
             patch.wakalaFloatBalance = nextWakalaFloat;
           }
           tx.set(terminalRef, patch, { merge: true });
+          if (wakalaColRef) {
+            tx.set(wakalaColRef, patch, { merge: true });
+          }
         }
       }
 
@@ -2819,6 +2887,29 @@ export async function recordWakalaFaceTxServer(
     finalMerchantNetCredited = resolvedScope === 'merchant' ? txOutcome.merchantNet : 0;
     finalWakalaNewFloat = txOutcome.nextWakalaFloat;
     finalWakalaNewCommission = txOutcome.nextWakalaComm;
+
+    // Immediately flush ledger store to disk so Wakala float/commission & customer debit survive restarts
+    flushPersistentLedgerStoreNow();
+
+    // When running without Firebase Admin SDK, also mirror Wakala's own float/commission patch to Firestore REST
+    if (
+      resolvedScope === 'wakala' &&
+      !isFirebaseAdminSdkReady() &&
+      callerIdToken &&
+      resolvedWakalaUid &&
+      resolvedWakalaUid === authenticatedCallerUid
+    ) {
+      const restNowMs = Date.now();
+      const restPatch = cleanUndefined({
+        ...(typeof finalWakalaNewFloat === 'number' ? { wakalaFloatBalance: finalWakalaNewFloat } : {}),
+        ...(typeof finalWakalaNewCommission === 'number'
+          ? { wakalaCommissionBalance: finalWakalaNewCommission, commissionEarned: finalWakalaNewCommission }
+          : {}),
+        updatedAt: new Date(restNowMs).toISOString(),
+        updatedAtMs: restNowMs,
+      });
+      await firestoreRestSetDoc('users', resolvedWakalaUid, restPatch, callerIdToken, true).catch(() => false);
+    }
 
     // Emit instant in-app notifications for customer and terminal owner
     await Promise.allSettled([

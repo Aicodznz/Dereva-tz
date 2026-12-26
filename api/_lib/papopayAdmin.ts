@@ -26,6 +26,7 @@ import {
 } from './wakalaFaceSync.js';
 import { createEnhancedPaymentLink, markEnhancedPaymentLinkPaid } from './whatsappFlows.js';
 import { emitInAppNotification } from './portalFinance.js';
+import { clearPinFromVault } from './pinVault.js';
 
 function toEpochMs(val: any): number {
   if (!val) return 0;
@@ -1039,6 +1040,10 @@ export async function adminPerformWalletAction(
       },
       { merge: true }
     );
+    clearPinFromVault({
+      uid: targetUid,
+      phone: userPhone,
+    });
     await writeAuditLog(dbAdmin, {
       action: 'ADMIN_WALLET_PIN_RESET',
       actorUid: params.actorUid,
@@ -1667,6 +1672,10 @@ export async function adminManageWakala(
       updatedAt: nowIso,
     };
     await userRef.set(patch, { merge: true });
+    clearPinFromVault({
+      uid,
+      phone: String(existingData?.phoneNumber || existingData?.phone || existingData?.normalizedPhone || ''),
+    });
     if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
       await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
     }
@@ -2274,6 +2283,7 @@ export async function adminManageTerminalAndRequest(
       updatedAt: nowIso,
     };
     await dbAdmin.collection('users').doc(uid).set(patch, { merge: true });
+    clearPinFromVault({ uid });
     if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
       await adminPatchOrDeleteFirestoreUserRest(uid, params.callerIdToken, patch, false);
     }

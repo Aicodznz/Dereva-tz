@@ -2445,11 +2445,13 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       if (!body.txId || !body.customerId) {
         return res.status(400).json({ ok: false, error: "txId and customerId are required" });
       }
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const result = await recordWakalaFaceTxServer(dbAdmin, {
         ...body,
         wakalaUid: body.wakalaUid || roleCheck.user.uid,
         terminalScope: body.terminalScope || (body.type === "merchant_pos" ? "merchant" : "wakala"),
         authenticatedCallerUid: roleCheck.user.uid,
+        callerIdToken: callerIdToken || undefined,
         isPrivilegedWakalaCaller: true,
       });
       if (!result.ok) {
@@ -2805,10 +2807,12 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         return res.status(roleCheck.status || 401).json({ ok: false, error: roleCheck.error || "Unauthorized" });
       }
       const body = req.body || {};
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const result = await withdrawWakalaCommission(dbAdmin, roleCheck.user.uid, {
         amount: body.amount !== undefined ? Number(body.amount) : undefined,
         destination: ["float", "wallet", "mpesa"].includes(body.destination) ? body.destination : "float",
         phone: typeof body.phone === "string" ? body.phone : undefined,
+        callerIdToken: callerIdToken || undefined,
       });
       if (!result.ok) return res.status(400).json(result);
       return res.json(result);

@@ -3,9 +3,11 @@ import {
   firestoreRestGetDoc,
   firestoreRestRunQuery,
   firestoreRestSetDoc,
+  flushPersistentLedgerStoreNow,
   isFirebaseAdminSdkReady,
   syncInMemoryFirestoreDoc,
 } from './getFirestoreDb.js';
+import { lookupPinInVault } from './pinVault.js';
 
 export function buildSettlementPhoneVariants(rawPhone?: string): {
   digits: string;
@@ -132,6 +134,15 @@ function mergeUserDocRecords(
       merged[field] = primary[field];
     } else if (hasSecondary) {
       merged[field] = secondary[field];
+    }
+  }
+
+  // Never let a REST/client snapshot without PIN fields wipe an existing server-side PIN hash
+  for (const pinField of ['walletPinHash', 'walletPinSalt', 'pinUpdatedAt', 'pinFailedAttempts', 'pinLockedUntilMs'] as const) {
+    const hasPrimary = primary[pinField] !== undefined && primary[pinField] !== null && primary[pinField] !== '';
+    const hasSecondary = secondary[pinField] !== undefined && secondary[pinField] !== null && secondary[pinField] !== '';
+    if (!hasPrimary && hasSecondary) {
+      merged[pinField] = secondary[pinField];
     }
   }
 
@@ -1627,9 +1638,32 @@ export async function getPapoWalletSummaryAndStatement(
     primaryData?.username || allProfiles.find((p) => p?.username)?.username || null;
   const mergedUsernameLower =
     primaryData?.usernameLower || allProfiles.find((p) => p?.usernameLower)?.usernameLower || null;
-  const mergedHasPin = allProfiles.some((p) =>
+  const hasDocPin = allProfiles.some((p) =>
     Boolean(p?.walletPinHash || p?.walletPin || p?.pin)
   );
+  const vaultPin = !hasDocPin
+    ? lookupPinInVault({
+        uid: primaryUid,
+        linkedUids: linked.linkedUids,
+        phone: resolvedPhone || linked.discoveredPhone || undefined,
+      })
+    : null;
+  if (vaultPin) {
+    dbAdmin
+      .collection('users')
+      .doc(primaryUid)
+      .set(
+        {
+          walletPinHash: vaultPin.walletPinHash,
+          walletPinSalt: vaultPin.walletPinSalt,
+          pinUpdatedAt: vaultPin.pinUpdatedAt,
+        },
+        { merge: true }
+      )
+      .catch(() => {});
+    flushPersistentLedgerStoreNow();
+  }
+  const mergedHasPin = Boolean(hasDocPin || vaultPin);
   const mergedVerified = allProfiles.some((p) =>
     Boolean(p?.kycVerified || p?.nidaNumber || p?.hasFaceEnrolled || p?.hasPalmEnrolled)
   );

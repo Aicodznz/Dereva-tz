@@ -87,7 +87,7 @@ function hydratePersistentLedgerStore() {
   }
 }
 
-function flushPersistentLedgerStoreNow() {
+export function flushPersistentLedgerStoreNow() {
   if (process.env.TEST_FORCE_MEMORY_DB === '1') return;
   try {
     const out: Record<string, Record<string, any>> = {};

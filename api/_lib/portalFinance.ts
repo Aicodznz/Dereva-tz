@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import { cleanUndefined } from './getFirestoreDb.js';
+import {
+  cleanUndefined,
+  firestoreRestSetDoc,
+  flushPersistentLedgerStoreNow,
+  isFirebaseAdminSdkReady,
+} from './getFirestoreDb.js';
 import { findOrEnsureWalletUser } from './papoWalletSettlement.js';
 import {
   assertWalletOnboardingUnlocked,
@@ -301,6 +306,25 @@ export async function deleteMerchantProduct(
 // -----------------------------------------------------------------------------
 // WAKALA & MERCHANT PORTAL FINANCE (FLOAT, COMMISSION, SETTLEMENT)
 // -----------------------------------------------------------------------------
+function toTimestampMs(v: any): number {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (v instanceof Date) return v.getTime() || 0;
+  if (typeof v?.toMillis === 'function') return Number(v.toMillis()) || 0;
+  if (typeof v === 'object' && v !== null) {
+    const sec = Number(v.seconds ?? v._seconds);
+    if (Number.isFinite(sec)) return Math.round(sec * 1000);
+  }
+  const parsed = Date.parse(String(v || ''));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function getEatDayKey(val: any): string {
+  const ms = toTimestampMs(val);
+  if (!ms) return '';
+  // Tanzania is Africa/Dar_es_Salaam (UTC+3, no DST)
+  return new Date(ms + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 export async function getWakalaPortalProfile(
   dbAdmin: any,
   uid: string,
@@ -315,22 +339,36 @@ export async function getWakalaPortalProfile(
   ]);
   const dbData = snap?.exists ? snap.data() || {} : {};
   const wkData = wakalaSnap?.exists ? wakalaSnap.data() || {} : {};
-  const data = { ...wkData, ...(seedUserData || {}), ...dbData };
+  const seedData = seedUserData || {};
+
+  // Pick the newest authoritative financial snapshot instead of letting a stale doc overwrite a newer transaction
+  const dbMs = Math.max(toTimestampMs(dbData.updatedAtMs), toTimestampMs(dbData.updatedAt));
+  const wkMs = Math.max(toTimestampMs(wkData.updatedAtMs), toTimestampMs(wkData.updatedAt));
+  const seedMs = Math.max(toTimestampMs(seedData.updatedAtMs), toTimestampMs(seedData.updatedAt));
+  const latestUpdatedAtMs = Math.max(dbMs, wkMs, seedMs);
+
+  const orderedSources = [
+    { data: wkData, ms: wkMs },
+    { data: seedData, ms: seedMs },
+    { data: dbData, ms: dbMs },
+  ].sort((a, b) => a.ms - b.ms);
+  const data = Object.assign({}, ...orderedSources.map((s) => s.data));
+
+  const pickNewestNumber = (keys: string[]): number => {
+    for (let i = orderedSources.length - 1; i >= 0; i--) {
+      const src = orderedSources[i].data;
+      for (const k of keys) {
+        if (typeof src?.[k] === 'number' && Number.isFinite(src[k])) {
+          return Number(src[k]);
+        }
+      }
+    }
+    return 0;
+  };
 
   // Ensure canonical station defaults exist once on server without wiping real values
-  const floatBal = typeof data.wakalaFloatBalance === 'number' ? Number(data.wakalaFloatBalance) : 0;
-  const commEarned = typeof data.wakalaCommissionBalance === 'number'
-    ? Number(data.wakalaCommissionBalance)
-    : typeof data.commissionEarned === 'number'
-    ? Number(data.commissionEarned)
-    : 0;
-
-  const [reqSnap] = await Promise.all([
-    dbAdmin.collection('float_requests').where('wakalaUid', '==', uid).limit(40).get().catch(() => null),
-  ]);
-  const floatRequests = (reqSnap?.docs || [])
-    .map((d: any) => ({ id: d.id, ...(d.data() || {}) }))
-    .sort((a: any, b: any) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
+  const floatBal = Math.max(0, pickNewestNumber(['wakalaFloatBalance', 'floatBalance']));
+  const commEarned = Math.max(0, pickNewestNumber(['wakalaCommissionBalance', 'commissionEarned']));
 
   const canonicalWakalaId = String(
     data.wakalaStationId ||
@@ -348,10 +386,50 @@ export async function getWakalaPortalProfile(
   const location = typeof data.location === 'string' && data.location.trim() ? data.location : 'Tanzania';
   const phone = String(data.phone || data.phoneNumber || data.normalizedPhone || '');
 
-  // Self-heal server users/{uid} & wakalas/{uid} docs so role is never lost
+  const [reqSnap, payByUidSnap, payByStationSnap] = await Promise.all([
+    dbAdmin.collection('float_requests').where('wakalaUid', '==', uid).limit(40).get().catch(() => null),
+    dbAdmin.collection('payments').where('wakalaUid', '==', uid).limit(120).get().catch(() => null),
+    canonicalWakalaId
+      ? dbAdmin.collection('payments').where('wakalaId', '==', canonicalWakalaId).limit(120).get().catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const floatRequests = (reqSnap?.docs || [])
+    .map((d: any) => ({ id: d.id, ...(d.data() || {}) }))
+    .sort((a: any, b: any) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
+
+  // Compute today's real commission & transaction count from server ledger in EAT (UTC+3)
+  const todayEatKey = getEatDayKey(Date.now());
+  const seenPayIds = new Set<string>();
+  let todayCommission = 0;
+  let todayTxCount = 0;
+  for (const snapObj of [payByUidSnap, payByStationSnap]) {
+    for (const d of snapObj?.docs || []) {
+      const pd = d.data() || {};
+      const dedupeKey = String(pd.transactionId || pd.refCode || pd.id || d.id);
+      if (seenPayIds.has(dedupeKey)) continue;
+      seenPayIds.add(dedupeKey);
+      const st = String(pd.status || 'completed').toLowerCase();
+      if (st === 'failed' || st === 'cancelled' || st === 'reversed') continue;
+      const scope = String(pd.terminalScope || 'wakala').toLowerCase();
+      if (scope === 'merchant') continue;
+      const txDay = getEatDayKey(pd.createdAtMs || pd.createdAt);
+      if (txDay === todayEatKey) {
+        todayTxCount += 1;
+        todayCommission += Math.max(0, Math.round(Number(pd.commission || pd.wakalaCommission || 0)));
+      }
+    }
+  }
+
+  // Self-heal server users/{uid} & wakalas/{uid} docs so role and balances are never lost
   const preservedRole = String(data.role || '').toLowerCase() === 'admin' ? 'admin' : 'wakala';
-  if (!snap?.exists || String(dbData.role || '').toLowerCase() !== preservedRole || !wakalaSnap?.exists) {
+  const needsHeal =
+    !snap?.exists ||
+    String(dbData.role || '').toLowerCase() !== preservedRole ||
+    !wakalaSnap?.exists ||
+    typeof wakalaSnap?.data?.()?.wakalaFloatBalance !== 'number';
+  if (needsHeal) {
     const nowIso = new Date().toISOString();
+    const healMs = latestUpdatedAtMs || Date.now();
     await Promise.allSettled([
       userRef.set(
         cleanUndefined({
@@ -366,7 +444,9 @@ export async function getWakalaPortalProfile(
           email: data.email || undefined,
           wakalaFloatBalance: floatBal,
           wakalaCommissionBalance: commEarned,
+          commissionEarned: commEarned,
           updatedAt: nowIso,
+          updatedAtMs: healMs,
         }),
         { merge: true }
       ),
@@ -381,11 +461,16 @@ export async function getWakalaPortalProfile(
           location,
           phone: phone || undefined,
           email: data.email || undefined,
+          wakalaFloatBalance: floatBal,
+          wakalaCommissionBalance: commEarned,
+          commissionEarned: commEarned,
           updatedAt: nowIso,
+          updatedAtMs: healMs,
         }),
         { merge: true }
       ),
     ]);
+    flushPersistentLedgerStoreNow();
   }
 
   return {
@@ -396,7 +481,10 @@ export async function getWakalaPortalProfile(
     phone,
     floatBalance: floatBal,
     commissionBalance: commEarned,
-    totalCommissionEarned: Number(data.wakalaTotalCommissionEarned ?? commEarned),
+    todayCommission,
+    todayTxCount,
+    updatedAtMs: latestUpdatedAtMs,
+    totalCommissionEarned: Math.max(Number(data.wakalaTotalCommissionEarned ?? 0), commEarned, todayCommission),
     commissionRate: Number(data.commissionRate ?? 1.2),
     approvalStatus: String(data.approvalStatus || 'approved'),
     status: String(data.status || 'active'),
@@ -616,6 +704,7 @@ export async function withdrawWakalaCommission(
     amount?: number;
     destination: 'float' | 'wallet' | 'mpesa';
     phone?: string;
+    callerIdToken?: string;
   }
 ): Promise<{
   ok: boolean;
@@ -659,6 +748,7 @@ export async function withdrawWakalaCommission(
       wakalaCommissionBalance: nextComm,
       commissionEarned: nextComm,
       updatedAt: nowIso,
+      updatedAtMs: nowMs,
     };
 
     let nextFloat = curFloat;
@@ -675,11 +765,34 @@ export async function withdrawWakalaCommission(
     }
 
     tx.set(userRef, patch, { merge: true });
+    tx.set(
+      dbAdmin.collection('wakalas').doc(uid),
+      {
+        wakalaCommissionBalance: nextComm,
+        commissionEarned: nextComm,
+        ...(params.destination === 'float' ? { wakalaFloatBalance: nextFloat } : {}),
+        updatedAt: nowIso,
+        updatedAtMs: nowMs,
+      },
+      { merge: true }
+    );
     return { reqAmt, nextComm, nextFloat, nextWallet, d };
   }).catch((e: any) => ({ error: e?.message || 'Imeshindikana kutoa kamisheni.' }));
 
   if ('error' in outcome) {
     return { ok: false, error: outcome.error };
+  }
+
+  flushPersistentLedgerStoreNow();
+  if (!isFirebaseAdminSdkReady() && params.callerIdToken) {
+    const restPatch = cleanUndefined({
+      wakalaCommissionBalance: outcome.nextComm,
+      commissionEarned: outcome.nextComm,
+      ...(params.destination === 'float' ? { wakalaFloatBalance: outcome.nextFloat } : {}),
+      updatedAt: nowIso,
+      updatedAtMs: nowMs,
+    });
+    await firestoreRestSetDoc('users', uid, restPatch, params.callerIdToken, true).catch(() => false);
   }
 
   const destLabel =
