@@ -4027,6 +4027,39 @@ const getEndPin = (etaText: string) => {
     return `${hours}:${minStr} ${amampm}`;
   }
 
+  // Prefill ride details when launched via Papo Hero voice confirmation
+  const voicePrefillAppliedRef = useRef(false);
+  useEffect(() => {
+    if (voicePrefillAppliedRef.current) return;
+    const vPickup = searchParams.get("voicePickup");
+    const vDest = searchParams.get("voiceDest");
+    const vVehicle = searchParams.get("voiceVehicle");
+    if (!vPickup && !vDest && !vVehicle) return;
+
+    voicePrefillAppliedRef.current = true;
+    if (vPickup) {
+      setPickup(vPickup);
+      setIsAutoLocated(false);
+    }
+    if (vDest) {
+      setDestination(vDest);
+      setSettingMode("destination");
+      setIsDestinationConfirmed(false);
+    }
+    if (vVehicle && rideOptions.length > 0) {
+      const targetId = vVehicle === "bike" || vVehicle === "boda" ? "bike" : vVehicle === "bajaj" ? "bajaj" : "mini";
+      const match = rideOptions.find((opt) => opt.id === targetId);
+      if (match) setSelectedRide(match);
+    }
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("voicePickup");
+    nextParams.delete("voiceDest");
+    nextParams.delete("voiceVehicle");
+    setSearchParams(nextParams, { replace: true });
+    toast.success("Nimejaza maelezo ya safari yako kutoka kwa Papo Hero! 🚖");
+  }, [searchParams, rideOptions, setSearchParams]);
+
   // Determine pickup ETA text ("dereva atakuja baada ya dakika X min" au kashafika)
   let etaPickupText = "";
   if (!activeRide) {

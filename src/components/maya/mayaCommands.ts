@@ -84,7 +84,10 @@ export function matchDirectNavCommand(rawText: string): DirectNavTarget | null {
   if (clean.includes('papopay') || (hasNavVerb && (clean.includes('malipo') || clean.includes('wallet')))) {
     return resolveServiceRoute('papopay');
   }
-  if (clean.includes('kikapu') || clean.includes('checkout') || clean.includes('cart')) {
+  if (
+    !/\b(weka|ongeza|tia|add)\b/.test(clean) &&
+    (clean.includes('kikapu') || clean.includes('checkout') || clean.includes('cart'))
+  ) {
     return resolveServiceRoute('checkout');
   }
   if (

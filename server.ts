@@ -6211,9 +6211,50 @@ Jibu kwa Kiswahili (au Kiingereza ukiulizwa) kwa SENTENSI 1 FUPI SANA inayofaa k
 Eneo la sasa: ${userContext?.location || "Dar es Salaam"}. Jina: ${userContext?.userName || "Mpendwa"}.${
           userContext?.savedPlaces?.home ? ` Nyumbani: ${userContext.savedPlaces.home}.` : ""
         }${userContext?.savedPlaces?.work ? ` Kazini: ${userContext.savedPlaces.work}.` : ""}
-Ukiombwa kufungua huduma, kuita usafiri, kuagiza chakula, kuangalia salio, kufuatilia oda, au kutuma kifurushi, ita function sahihi mara moja. Usitekeleze malipo au dharura bila uthibitisho.`;
+KANUNI MUHIMU:
+- Kama mtumiaji anataja "nyumbani" au "kazini", tumia anwani zilizohifadhiwa hapo juu.
+- Kama taarifa muhimu inakosekana (mfano: anataka usafiri bila kusema wapi, au chakula bila kusema gani), ULIZA swali 1 fupi badala ya kubashiri.
+- Kutafuta bidhaa/chakula -> ita searchProducts. Kuweka kikapuni / kununua / kuagiza bidhaa mahususi -> ita addToCart. Kurudia oda ya mwisho -> ita reorderLastOrder.
+- Kuita usafiri wenye eneo la kwenda -> ita bookTaxi. Kufuatilia oda/dereva -> ita trackOrder. Kukagua salio -> ita checkBalance.
+- Malipo -> ita confirmPayment (kamwe usiulize wala kupokea PIN kwa sauti; malipo yanathibitishwa kwenye skrini salama ya PIN/Uso ya PapoPay).`;
 
         const voiceTools = [
+          {
+            type: "function" as const,
+            name: "searchProducts",
+            description: "Search real products or food items in Papo Hapo stores and restaurants and read their prices.",
+            parameters: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "Product or food name to search (e.g. chips kuku, sukari, maji)" },
+              },
+              required: ["query"],
+            },
+          },
+          {
+            type: "function" as const,
+            name: "addToCart",
+            description: "Find a real product or food item and add it directly to the user's shopping cart.",
+            parameters: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "Product or food name to add to cart" },
+                quantity: { type: "number", description: "Quantity (defaults to 1)" },
+              },
+              required: ["query"],
+            },
+          },
+          {
+            type: "function" as const,
+            name: "reorderLastOrder",
+            description: "Add the items from the user's most recent order back into their shopping cart.",
+            parameters: {
+              type: "object",
+              properties: {
+                confirm: { type: "boolean", description: "Set true to trigger reorder" },
+              },
+            },
+          },
           {
             type: "function" as const,
             name: "openService",
@@ -6237,7 +6278,7 @@ Ukiombwa kufungua huduma, kuita usafiri, kuagiza chakula, kuangalia salio, kufua
           {
             type: "function" as const,
             name: "bookTaxi",
-            description: "Book a ride (car, boda, bajaji, ambulance, or fire).",
+            description: "Prepare a ride request (car, boda, bajaji, ambulance, or fire) with fare estimate for confirmation.",
             parameters: {
               type: "object",
               properties: {
@@ -6257,6 +6298,7 @@ Ukiombwa kufungua huduma, kuita usafiri, kuagiza chakula, kuangalia salio, kufua
               properties: {
                 restaurant_name: { type: "string" },
                 delivery_location: { type: "string" },
+                item_query: { type: "string", description: "Specific food item if mentioned" },
               },
             },
           },
@@ -6274,7 +6316,7 @@ Ukiombwa kufungua huduma, kuita usafiri, kuagiza chakula, kuangalia salio, kufua
           {
             type: "function" as const,
             name: "trackOrder",
-            description: "Track user's active orders or rides.",
+            description: "Check real live status of the user's latest orders or rides.",
             parameters: {
               type: "object",
               properties: { order_id: { type: "string" } },
@@ -6292,12 +6334,13 @@ Ukiombwa kufungua huduma, kuita usafiri, kuagiza chakula, kuangalia salio, kufua
           {
             type: "function" as const,
             name: "confirmPayment",
-            description: "Request user confirmation before making a payment.",
+            description: "Prepare a payment summary and open secure PIN or Face ID confirmation (never ask for PIN by voice).",
             parameters: {
               type: "object",
               properties: {
                 amount: { type: "number" },
                 method: { type: "string", enum: ["mpesa", "mixx", "airtel_money", "papo_wallet"] },
+                recipient: { type: "string" },
                 user_confirmed: { type: "boolean" },
               },
               required: ["amount", "method", "user_confirmed"],
