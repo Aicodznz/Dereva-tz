@@ -5863,8 +5863,9 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         reply: "Tafadhali ingia kwenye akaunti yako kwanza kutumia Papo Hero AI.",
       });
     }
-    const { message, history, userContext, userRole, imageBase64, imageMimeType } = req.body || {};
+    const { message, history, userContext, userRole, imageBase64, imageMimeType, voiceMode } = req.body || {};
     const apiKey = process.env.GEMINI_API_KEY;
+    const isVoiceMode = Boolean(voiceMode);
 
     const cleanMessage = typeof message === "string" ? message.trim().slice(0, 4000) : "";
     const hasImage = typeof imageBase64 === "string" && imageBase64.trim().length > 0;
@@ -5998,7 +5999,16 @@ KANUNI ZA UTENDAJI (fuata kwa mpangilio kila ombi)
 5. Baada ya function kurudisha matokeo, eleza kwa lugha ya kawaida ya kibinadamu.
 
 HISIA NA MTINDO
-Wewe ni wa kirafiki, mwepesi, na wa kitaalamu — kama rafiki anayejua mambo. Tumia sentensi fupi na lugha nyepesi.
+Wewe ni wa kirafiki, mwepesi, na wa kitaalamu — kama rafiki anayejua mambo. Tumia sentensi fupi na lugha nyepesi.${
+  isVoiceMode
+    ? `
+
+HALI YA MAONGEZI YA SAUTI (VOICE MODE ACTIVE):
+- Mtumiaji anaongea nawe LIVE kwa sauti. Jibu kwa ufupi sana (sentensi 1 hadi 2 fupi zinazosikika vizuri kwa sauti).
+- USITUMIE markdown (**bold**, orodha ndefu, namba za mistari, au emoji nyingi) kwenye jibu.
+- Mtumiaji akiomba kufungua huduma, kuita usafiri, kuagiza chakula, kuangalia salio, kufuatilia oda, au kutuma kifurushi, ITA function husika (openService, bookTaxi, orderFood, checkBalance, trackOrder, sendParcel) moja kwa moja huku ukisema kwa ufupi unachofanya.`
+    : ""
+}
 `;
 
       const mayaTools = [
@@ -6100,6 +6110,44 @@ Wewe ni wa kirafiki, mwepesi, na wa kitaalamu — kama rafiki anayejua mambo. Tu
                 },
                 required: ["pickup", "destination"]
               }
+            },
+            {
+              name: "openService",
+              description: "Open a specific page or service inside Papo Hapo Super App for the user.",
+              parameters: {
+                type: "OBJECT",
+                properties: {
+                  service: {
+                    type: "STRING",
+                    enum: [
+                      "home",
+                      "taxi",
+                      "daladala",
+                      "food",
+                      "mart",
+                      "parcel",
+                      "med",
+                      "stay",
+                      "fix",
+                      "mall",
+                      "print",
+                      "events",
+                      "car_rental",
+                      "papopay",
+                      "orders",
+                      "checkout",
+                      "chat",
+                      "notifications",
+                      "profile",
+                      "wakala",
+                      "papo3d",
+                      "papomap"
+                    ],
+                    description: "Huduma au ukurasa wa kufungua ndani ya Papo Hapo"
+                  }
+                },
+                required: ["service"]
+              }
             }
           ]
         }
@@ -6189,7 +6237,7 @@ Wewe ni wa kirafiki, mwepesi, na wa kitaalamu — kama rafiki anayejua mambo. Tu
     const cleanSpeechText = rawText
       .replace(/[*_#`~]/g, "")
       .replace(/\s+/g, " ")
-      .slice(0, 420)
+      .slice(0, 600)
       .trim();
 
     if (!cleanSpeechText) {
@@ -6251,6 +6299,81 @@ Wewe ni wa kirafiki, mwepesi, na wa kitaalamu — kama rafiki anayejua mambo. Tu
     } catch (err: any) {
       console.warn("[MAYA TTS Fallback]", err?.message || err);
       return res.status(502).json({ ok: false, error: "TTS synthesis failed" });
+    }
+  });
+
+  // Papo Hero AI Kiswahili & English Speech-to-Text Endpoint (gemini-3.5-transcribe)
+  app.post("/api/maya/transcribe", async (req, res) => {
+    const authRes = await verifyUserBearerToken(req.headers.authorization);
+    if (!authRes.ok || !authRes.user) {
+      return res.status(authRes.status || 401).json({
+        ok: false,
+        error: authRes.error || "Unauthorized",
+      });
+    }
+    if (!process.env.GEMINI_API_KEY || !audioAi) {
+      return res.status(503).json({
+        ok: false,
+        error: "Transcription service not configured",
+      });
+    }
+
+    const rawAudio = typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
+    const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase() : "audio/webm";
+    const baseMime = rawMime.split(";")[0].trim() || "audio/webm";
+    const allowedAudioMimes = new Set([
+      "audio/webm",
+      "audio/mp4",
+      "audio/m4a",
+      "audio/ogg",
+      "audio/wav",
+      "audio/mp3",
+      "audio/mpeg",
+      "audio/aac",
+    ]);
+    const safeMime = allowedAudioMimes.has(baseMime)
+      ? baseMime === "audio/m4a"
+        ? "audio/mp4"
+        : baseMime
+      : "audio/webm";
+
+    const stripped = rawAudio.replace(/^data:audio\/[a-zA-Z0-9.+;= -]+;base64,/, "").trim();
+    const byteLen = Buffer.byteLength(stripped, "base64");
+    if (!stripped || byteLen < 120) {
+      return res.status(400).json({ ok: false, error: "Hakuna sauti iliyorekodiwa." });
+    }
+    if (byteLen > 4 * 1024 * 1024) {
+      return res.status(400).json({ ok: false, error: "Rekodi ya sauti ni kubwa sana (kiwango cha juu 4MB)." });
+    }
+
+    try {
+      const interaction = await audioAi.interactions.create({
+        model: "gemini-3.5-transcribe",
+        input: [
+          {
+            type: "audio",
+            data: stripped,
+            mime_type: safeMime,
+          },
+          {
+            type: "text",
+            text: "Transcribe exactly what the speaker says in Swahili or English. Output only the spoken words without quotes, labels, or explanations. If there is only silence or noise, output an empty string.",
+          },
+        ],
+        store: false,
+      });
+
+      const transcript = (interaction?.output_text || "")
+        .replace(/^["'\s]+|["'\s]+$/g, "")
+        .trim();
+
+      return res.json({ ok: true, transcript });
+    } catch (err: any) {
+      console.warn("[MAYA Transcribe Error]", err?.message || err);
+      return res.status(502).json({
+        ok: false,
+        error: "Imeshindikana kutambua sauti. Tafadhali jaribu tena.",
+      });
     }
   });
 

@@ -22,7 +22,8 @@ import { emitHeroMood, getServiceMoodFromPath, type HeroMood, type HeroMoodEvent
 import { playHeroSound } from '../utils/heroSoundEffects';
 import TypewriterBubbleText from './maya/TypewriterBubbleText';
 import { useMayaVoice } from './maya/useMayaVoice';
-import { compressImageForMaya, matchDirectNavCommand } from './maya/mayaCommands';
+import { PapoVoiceOverlay, type VoicePendingConfirmation } from './maya/PapoVoiceOverlay';
+import { compressImageForMaya, matchDirectNavCommand, resolveServiceRoute } from './maya/mayaCommands';
 import {
   DOUBLE_TAP_OFFERS,
   HERO_CALLOUTS,
@@ -50,7 +51,16 @@ import {
 
 export type { AIRole };
 
-const SHOWCASE_POSES: HeroPoseMode[] = ['peace_sit', 'wave', 'crossed', 'sprint'];
+const SHOWCASE_POSES: HeroPoseMode[] = [
+  'sit_ledge',
+  'hug_heart',
+  'thumbs_up',
+  'tablet',
+  'think',
+  'wave',
+  'peace_sit',
+  'crossed',
+];
 
 export default function MayaAIChat() {
   const { user, profile } = useAuth();
@@ -93,19 +103,93 @@ export default function MayaAIChat() {
   const handleSendMessageRef = useRef<(textToSend?: string) => void>(() => {});
   const imageInputRef = useRef<HTMLInputElement>(null);
   const liveStatusMapRef = useRef<Record<string, string>>({});
+  const [isVoiceModeOpen, setIsVoiceModeOpen] = useState(false);
+  const voiceModeOpenRef = useRef(false);
+  voiceModeOpenRef.current = isVoiceModeOpen;
+  const [autoListen, setAutoListen] = useState(true);
+  const autoListenRef = useRef(true);
+  autoListenRef.current = autoListen;
+  const [voiceReplyText, setVoiceReplyText] = useState('');
+  const [voiceActionLabel, setVoiceActionLabel] = useState<string | null>(null);
+  const [voiceErrorMessage, setVoiceErrorMessage] = useState<string | null>(null);
+  const [voicePendingConfirm, setVoicePendingConfirm] = useState<VoicePendingConfirmation | null>(null);
+  const voiceNavTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const {
     currentlySpeakingId,
     isListening,
+    isTranscribing,
+    micLevel,
+    liveTranscript,
+    setLiveTranscript,
     stopAllSpeech,
+    startListening,
+    stopListening,
     speakText,
     toggleListening,
   } = useMayaVoice({
     activeRole,
     userId: user?.uid,
     autoVoiceEnabledRef,
-    onTranscriptChange: setInputMessage,
-    onFinalTranscript: (transcript) => handleSendMessageRef.current(transcript),
+    onTranscriptChange: (text) => {
+      setInputMessage(text);
+      setVoiceErrorMessage(null);
+    },
+    onFinalTranscript: (transcript) => {
+      setVoiceErrorMessage(null);
+      handleSendMessageRef.current(transcript);
+    },
+    onVoiceError: (msg) => setVoiceErrorMessage(msg),
   });
+
+  const scheduleAutoListen = () => {
+    if (voiceModeOpenRef.current && autoListenRef.current && !voiceNavTimerRef.current) {
+      setTimeout(() => {
+        if (voiceModeOpenRef.current && autoListenRef.current && !voiceNavTimerRef.current) {
+          startListening(true);
+        }
+      }, 280);
+    }
+  };
+
+  const openVoiceMode = () => {
+    setIsHeroQuickMenuOpen(false);
+    setIsOpen(false);
+    setVoiceErrorMessage(null);
+    setVoiceActionLabel(null);
+    setVoiceReplyText('');
+    setVoicePendingConfirm(null);
+    setLiveTranscript('');
+    setAutoVoiceEnabled(true);
+    autoVoiceEnabledRef.current = true;
+    voiceModeOpenRef.current = true;
+    setIsVoiceModeOpen(true);
+    // Start mic synchronously inside the user click gesture so mobile browsers allow capture immediately.
+    startListening(true);
+  };
+
+  const closeVoiceMode = () => {
+    if (voiceNavTimerRef.current) {
+      clearTimeout(voiceNavTimerRef.current);
+      voiceNavTimerRef.current = null;
+    }
+    voiceModeOpenRef.current = false;
+    setIsVoiceModeOpen(false);
+    setVoicePendingConfirm(null);
+    setVoiceActionLabel(null);
+    setVoiceErrorMessage(null);
+    stopListening(true);
+    stopAllSpeech(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (voiceNavTimerRef.current) {
+        clearTimeout(voiceNavTimerRef.current);
+        voiceNavTimerRef.current = null;
+      }
+    };
+  }, []);
   const [isFabDragging, setIsFabDragging] = useState(false);
   const [isFabHeld, setIsFabHeld] = useState(false);
   const [isHeroQuickMenuOpen, setIsHeroQuickMenuOpen] = useState(false);
@@ -443,7 +527,7 @@ export default function MayaAIChat() {
     // Seat robot squarely ON TOP of the bottom menu bar (centered by default unless user dragged it).
     setFabPos((prev) => {
       const nextX =
-        !hasUserMovedDockedRef.current && heroPosture === 'sit' && navBounds.width > mascotW + 12
+        !hasUserMovedDockedRef.current && navBounds.width > mascotW + 12
           ? centerNavX
           : Math.min(Math.max(minX, prev.x), maxX);
       if (Math.abs(prev.y - ledgeY) <= 1 && Math.abs(prev.x - nextX) <= 1) return prev;
@@ -451,56 +535,10 @@ export default function MayaAIChat() {
       return { x: nextX, y: ledgeY };
     });
 
-    if (isWalkingPaused || isAsleep || maxX <= minX + 12) {
-      setIsActivelyWalking(false);
-      return;
-    }
-
-    let pauseTimer: ReturnType<typeof setTimeout> | null = null;
-    let tabTipTimer: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
-
-    const scheduleStep = () => {
-      if (cancelled) return;
-      const goingRight = dockDirRef.current === 'right';
-      const targetX = goingRight ? maxX : minX;
-      setWalkFacing(goingRight ? 'right' : 'left');
-      setIsActivelyWalking(true);
-      setFabPos({ x: targetX, y: ledgeY });
-      updateFabPlacementAt(targetX, ledgeY);
-
-      // Brief midpoint cart/orders tab reaction as Papo Hero crosses the middle of the bar
-      tabTipTimer = setTimeout(() => {
-        if (cancelled) return;
-        const midTip = getTabTipForX(navBounds.left + navBounds.width / 2, navBounds);
-        if (midTip) setActiveNavTabTip(midTip);
-      }, 1500);
-
-      // Pause briefly at the end of the bar to look at that tab icon
-      pauseTimer = setTimeout(() => {
-        if (cancelled) return;
-        setIsActivelyWalking(false);
-        const endTip = getTabTipForX(targetX + 26, navBounds);
-        if (endTip) setActiveNavTabTip(endTip);
-        pauseTimer = setTimeout(() => {
-          if (cancelled) return;
-          dockDirRef.current = goingRight ? 'left' : 'right';
-          scheduleStep();
-        }, 1700);
-      }, 3100);
-    };
-
-    const startTimer = setTimeout(() => {
-      if (!cancelled) scheduleStep();
-    }, 850);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(startTimer);
-      if (pauseTimer) clearTimeout(pauseTimer);
-      if (tabTipTimer) clearTimeout(tabTipTimer);
-      setIsActivelyWalking(false);
-    };
+    // Keep Papo Hero calmly seated/perched on top of the menu bar without running back and forth.
+    setIsActivelyWalking(false);
+    setWalkFacing('right');
+    return;
   }, [
     isDockedNavActive,
     navBounds?.left,
@@ -1002,8 +1040,12 @@ export default function MayaAIChat() {
         { id: replyId, sender: 'maya', text: replyText, timestamp: new Date() },
       ]);
       setInputMessage('');
-      if (autoVoiceEnabledRef.current) {
-        setTimeout(() => speakText(replyText, replyId), 150);
+      if (voiceModeOpenRef.current) {
+        setVoiceReplyText(replyText);
+        setVoiceActionLabel(targetKey === 'home' ? 'Nyumbani Imehifadhiwa 🏠' : 'Kazini Imehifadhiwa 💼');
+      }
+      if (autoVoiceEnabledRef.current || voiceModeOpenRef.current) {
+        speakText(replyText, replyId, scheduleAutoListen);
       }
       return true;
     }
@@ -1012,7 +1054,7 @@ export default function MayaAIChat() {
     if (!target) return false;
 
     const replyId = `nav-${Date.now()}`;
-    const replyText = `Sawa kabisa! Ninafungua **${target.label}** sasa hivi. 🚀`;
+    const replyText = `Sawa kabisa! Ninafungua ${target.label} sasa hivi.`;
     setMessages((prev) => [
       ...prev,
       { id: `msg-${Date.now()}`, sender: 'user', text: rawText, timestamp: new Date() },
@@ -1021,12 +1063,21 @@ export default function MayaAIChat() {
     setInputMessage('');
     playHeroSound('tap', !autoVoiceEnabledRef.current);
     triggerHeroMood(target.mood, `Tunafungua ${target.label}! 🚀`, 4000);
-    if (autoVoiceEnabledRef.current) {
-      setTimeout(() => speakText(replyText, replyId), 150);
+    if (voiceModeOpenRef.current) {
+      setVoiceReplyText(replyText);
+      setVoiceActionLabel(`Inafungua ${target.label}...`);
+    }
+    if (autoVoiceEnabledRef.current || voiceModeOpenRef.current) {
+      speakText(replyText, replyId);
     }
 
-    setTimeout(() => {
+    if (voiceNavTimerRef.current) clearTimeout(voiceNavTimerRef.current);
+    voiceNavTimerRef.current = setTimeout(() => {
+      voiceNavTimerRef.current = null;
       setIsOpen(false);
+      setIsVoiceModeOpen(false);
+      voiceModeOpenRef.current = false;
+      stopListening(true);
       if (target.route && location.pathname !== target.route) {
         navigate(target.route);
       }
@@ -1035,7 +1086,7 @@ export default function MayaAIChat() {
           window.dispatchEvent(new CustomEvent(target.event!));
         }, target.route ? 180 : 40);
       }
-    }, 350);
+    }, voiceModeOpenRef.current ? 1100 : 350);
     return true;
   };
 
@@ -1063,7 +1114,10 @@ export default function MayaAIChat() {
       return;
     }
 
-    stopAllSpeech();
+    stopAllSpeech(false);
+    setVoiceActionLabel(null);
+    setVoicePendingConfirm(null);
+    setVoiceErrorMessage(null);
 
     const userMsg: Message = {
       id: `msg-${Date.now()}`,
@@ -1077,6 +1131,47 @@ export default function MayaAIChat() {
     setInputMessage('');
     setPendingImage(null);
     setIsLoading(true);
+    if (voiceModeOpenRef.current) {
+      setLiveTranscript(text);
+    }
+
+    const navigateForAction = (route: string | undefined, eventName: string | undefined, mood: HeroMood, label: string) => {
+      triggerHeroMood(mood, `Tunafungua ${label}! 🚀`, 4000);
+      setVoiceActionLabel(`Inafungua ${label}...`);
+      if (voiceNavTimerRef.current) clearTimeout(voiceNavTimerRef.current);
+      voiceNavTimerRef.current = setTimeout(() => {
+        voiceNavTimerRef.current = null;
+        setIsOpen(false);
+        setIsVoiceModeOpen(false);
+        voiceModeOpenRef.current = false;
+        stopListening(true);
+        if (route && location.pathname !== route) {
+          navigate(route);
+        }
+        if (eventName) {
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent(eventName));
+          }, route ? 180 : 40);
+        }
+      }, voiceModeOpenRef.current ? 1800 : 850);
+    };
+
+    const fetchLiveWalletBalanceSummary = async (): Promise<string | null> => {
+      try {
+        const phone = encodeURIComponent(profile?.phoneNumber || user?.phoneNumber || '');
+        const uid = encodeURIComponent(user?.uid || '');
+        const balRes = await fetch(`/api/payments/papopay-wallet-balance?phone=${phone}&uid=${uid}`, {
+          headers: await getAuthHeaders(),
+        });
+        if (!balRes.ok) return null;
+        const balData = await balRes.json();
+        const bal = Number(balData?.walletBalance ?? 0);
+        const pts = Number(balData?.points ?? 0);
+        return `Salio lako la PapoPay ni TSH ${bal.toLocaleString('en-US')} na una pointi ${pts}.`;
+      } catch {
+        return null;
+      }
+    };
 
     try {
       if (!navigator.onLine) {
@@ -1093,8 +1188,9 @@ export default function MayaAIChat() {
         };
 
         setMessages(prev => [...prev, offlineMsg]);
-        if (autoVoiceEnabled) {
-          setTimeout(() => speakText(offlineRes.reply, newOfflineId), 300);
+        if (voiceModeOpenRef.current) setVoiceReplyText(offlineRes.reply);
+        if (autoVoiceEnabledRef.current || voiceModeOpenRef.current) {
+          speakText(offlineRes.reply, newOfflineId, scheduleAutoListen);
         }
         return;
       }
@@ -1109,6 +1205,7 @@ export default function MayaAIChat() {
         headers: await getAuthHeaders(),
         body: JSON.stringify({
           message: text,
+          voiceMode: voiceModeOpenRef.current,
           imageBase64: activeImage?.base64,
           imageMimeType: activeImage?.mimeType,
           history: historyPayload,
@@ -1133,25 +1230,57 @@ export default function MayaAIChat() {
       }
 
       let pendingConf: any = null;
+      let mayaResponseText = data.reply || 'Tumepata ombi lako kikamilifu.';
+      let didScheduleNav = false;
+
       if (Array.isArray(data.functionCalls) && data.functionCalls.length > 0) {
         for (const fc of data.functionCalls) {
           if (fc.name === 'confirmPayment') {
             pendingConf = {
               type: 'payment',
-              title: 'Thibitisha Muamala wa Malipo',
+              title: `Thibitisha Malipo: TSH ${Number(fc.args?.amount || 0).toLocaleString('en-US')}`,
               details: fc.args
             };
-          } else if (fc.name === 'bookTaxi' && (fc.args.vehicle_type === 'ambulance' || fc.args.vehicle_type === 'fire')) {
-            pendingConf = {
-              type: 'booking',
-              title: fc.args.vehicle_type === 'ambulance' ? 'Thibitisha Wito wa Ambulansi (Emergency)' : 'Thibitisha Wito wa Zimamoto (Fire)',
-              details: fc.args
-            };
+          } else if (fc.name === 'bookTaxi') {
+            if (fc.args?.vehicle_type === 'ambulance' || fc.args?.vehicle_type === 'fire') {
+              pendingConf = {
+                type: 'booking',
+                title: fc.args.vehicle_type === 'ambulance' ? 'Thibitisha Wito wa Ambulansi (Emergency)' : 'Thibitisha Wito wa Zimamoto (Fire)',
+                details: fc.args
+              };
+            } else {
+              navigateForAction('/taxi', undefined, 'papo_ride', 'PapoRide');
+              didScheduleNav = true;
+            }
+          } else if (fc.name === 'openService' && fc.args?.service) {
+            const target = resolveServiceRoute(String(fc.args.service));
+            if (target) {
+              navigateForAction(target.route, target.event, target.mood, target.label);
+              didScheduleNav = true;
+            }
+          } else if (fc.name === 'orderFood') {
+            navigateForAction('/service/chakula', undefined, 'papo_food', 'PapoFood');
+            didScheduleNav = true;
+          } else if (fc.name === 'sendParcel') {
+            navigateForAction('/service/vifurushi', undefined, 'papo_send', 'PapoSend');
+            didScheduleNav = true;
+          } else if (fc.name === 'trackOrder') {
+            navigateForAction('/my-orders', undefined, 'papo_food', 'Oda Zangu');
+            didScheduleNav = true;
+          } else if (fc.name === 'checkBalance') {
+            const liveBalText = await fetchLiveWalletBalanceSummary();
+            if (liveBalText) {
+              mayaResponseText = liveBalText;
+              setVoiceActionLabel(liveBalText);
+              triggerHeroMood('papo_pay', liveBalText, 5000);
+            } else {
+              navigateForAction('/papopay', undefined, 'papo_pay', 'PapoPay');
+              didScheduleNav = true;
+            }
           }
         }
       }
 
-      const mayaResponseText = data.reply || 'Tumepata ombi lako kikamilifu.';
       const newMayaId = `maya-${Date.now()}`;
 
       const mayaMsg: Message = {
@@ -1164,9 +1293,20 @@ export default function MayaAIChat() {
       };
 
       setMessages(prev => [...prev, mayaMsg]);
+      if (voiceModeOpenRef.current) {
+        setVoiceReplyText(mayaResponseText);
+        if (pendingConf) {
+          setVoicePendingConfirm({
+            msgId: newMayaId,
+            type: pendingConf.type,
+            title: pendingConf.title,
+            details: pendingConf.details || {},
+          });
+        }
+      }
 
-      if (autoVoiceEnabled) {
-        setTimeout(() => speakText(mayaResponseText, newMayaId), 300);
+      if (autoVoiceEnabledRef.current || voiceModeOpenRef.current) {
+        speakText(mayaResponseText, newMayaId, !didScheduleNav && !pendingConf ? scheduleAutoListen : undefined);
       }
 
     } catch (err: any) {
@@ -1183,8 +1323,9 @@ export default function MayaAIChat() {
       };
 
       setMessages(prev => [...prev, fallbackMsg]);
-      if (autoVoiceEnabled) {
-        setTimeout(() => speakText(offlineRes.reply, newOfflineId), 300);
+      if (voiceModeOpenRef.current) setVoiceReplyText(offlineRes.reply);
+      if (autoVoiceEnabledRef.current || voiceModeOpenRef.current) {
+        speakText(offlineRes.reply, newOfflineId, scheduleAutoListen);
       }
     }
   };
@@ -1307,8 +1448,6 @@ export default function MayaAIChat() {
       ? null
       : isFabHeld
       ? 'wave'
-      : isActivelyWalking
-      ? 'sprint'
       : SHOWCASE_POSES[showcasePoseIndex];
 
   const fabZClass =
@@ -1320,7 +1459,7 @@ export default function MayaAIChat() {
     <>
       {/* FLOATING / NAV-DOCKED PAPO HERO AI MASCOT WITH PLAYFUL DEPARTURE & RETURN ANIMATIONS */}
       <AnimatePresence mode="wait">
-      {!isFabHidden ? (
+      {!isFabHidden && !isVoiceModeOpen ? (
         <motion.div
           key="papo-hero-fab"
           ref={fabContainerRef}
@@ -1575,11 +1714,7 @@ export default function MayaAIChat() {
                     <>
                       <button
                         type="button"
-                        onClick={() => {
-                          setIsHeroQuickMenuOpen(false);
-                          setIsOpen(true);
-                          setTimeout(() => toggleListening(), 220);
-                        }}
+                        onClick={openVoiceMode}
                         className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
                       >
                         <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0" />
@@ -1956,14 +2091,18 @@ export default function MayaAIChat() {
                 isDragging={isFabDragging}
                 isHeld={isFabHeld}
                 isWaving={isFabHeld || activeShowcasePose === 'wave'}
-                isWalking={isDockedNavActive && isActivelyWalking}
-                isSitting={activeShowcasePose === 'peace_sit' || isSittingActive}
+                isWalking={false}
+                isSitting={
+                  activeShowcasePose === 'peace_sit' ||
+                  activeShowcasePose === 'sit_ledge' ||
+                  isSittingActive
+                }
                 heroPose={activeShowcasePose}
                 isNightMode={isNightMode}
                 justLanded={justLanded}
                 isJumping={isJumping}
                 eyeOffset={eyeOffset}
-                facing={isDockedNavActive ? walkFacing : 'right'}
+                facing="right"
               />
 
               {!isDockedNavActive && currentlySpeakingId && (
@@ -2126,6 +2265,21 @@ export default function MayaAIChat() {
                       title={themeMode === 'dark' ? 'Light Mode 💡' : 'Night Mode 🌙'}
                     >
                       {themeMode === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                    </button>
+
+                    {/* LIVE VOICE CONVERSATION MODE */}
+                    <button
+                      type="button"
+                      onClick={openVoiceMode}
+                      className={`p-1.5 rounded-full transition-all cursor-pointer ${
+                        themeMode === 'dark'
+                          ? 'text-emerald-300 hover:bg-emerald-500/15'
+                          : 'text-emerald-600 hover:bg-emerald-100'
+                      }`}
+                      title="Ongea kwa Sauti (Live)"
+                      aria-label="Ongea kwa sauti"
+                    >
+                      <Mic className="w-3.5 h-3.5" />
                     </button>
 
                     {/* AUTO VOICE TOGGLE */}
@@ -2564,6 +2718,56 @@ export default function MayaAIChat() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* DEDICATED HANDS-FREE VOICE CONVERSATION OVERLAY */}
+      <PapoVoiceOverlay
+        isOpen={isVoiceModeOpen}
+        role={mascotRole}
+        mood={effectiveMood}
+        isListening={isListening}
+        isTranscribing={isTranscribing}
+        isThinking={isLoading}
+        isSpeaking={Boolean(currentlySpeakingId)}
+        micLevel={micLevel}
+        autoListen={autoListen}
+        onToggleAutoListen={() => setAutoListen((prev) => !prev)}
+        userTranscript={liveTranscript}
+        assistantReply={voiceReplyText}
+        actionLabel={voiceActionLabel}
+        errorMessage={voiceErrorMessage}
+        pendingConfirmation={voicePendingConfirm}
+        onConfirmPending={(confirmed) => {
+          if (!voicePendingConfirm) return;
+          const pending = voicePendingConfirm;
+          setVoicePendingConfirm(null);
+          void handleConfirmAction(pending.msgId, pending.details, confirmed);
+          if (confirmed) {
+            setVoiceActionLabel('Imethibitishwa! ✅');
+            setTimeout(() => closeVoiceMode(), 950);
+          } else {
+            setVoiceReplyText('Sawa, nimeghairi ombi hilo.');
+            scheduleAutoListen();
+          }
+        }}
+        onMicPress={() => {
+          if (isListening) {
+            stopListening(false);
+          } else {
+            setVoiceErrorMessage(null);
+            startListening(true);
+          }
+        }}
+        onQuickPrompt={(prompt) => {
+          setLiveTranscript(prompt);
+          void handleSendMessage(prompt);
+        }}
+        onSwitchToChat={() => {
+          closeVoiceMode();
+          setIsOpen(true);
+        }}
+        onClose={closeVoiceMode}
+        isNightMode={isNightMode}
+      />
     </>
   );
 }

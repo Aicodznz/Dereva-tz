@@ -4,7 +4,15 @@ import { createPapoRobotTextures, type PapoRobotTextureSet } from './robotTextur
 import { buildRobotServiceProps, hasServiceProp, type RobotPropsRig } from './robotProps';
 
 export type RobotRole = 'mteja' | 'dereva' | 'vendor' | 'wakala';
-export type HeroPoseMode = 'wave' | 'sprint' | 'peace_sit' | 'crossed';
+export type HeroPoseMode =
+  | 'wave'
+  | 'peace_sit'
+  | 'crossed'
+  | 'think'
+  | 'sit_ledge'
+  | 'tablet'
+  | 'thumbs_up'
+  | 'hug_heart';
 
 export interface RobotAnimState {
   role: RobotRole;
@@ -70,17 +78,20 @@ export interface PapoRobotRig {
   sparkleBase: Float32Array;
   speedLinesGroup: THREE.Group;
   speedLineMat: THREE.MeshBasicMaterial;
+  tabletGroup: THREE.Group;
+  heartGroup: THREE.Group;
   serviceProps: RobotPropsRig;
   textures: PapoRobotTextureSet;
   dispose: () => void;
 }
 
-type HandGesture = 'open' | 'fist' | 'peace';
+type HandGesture = 'open' | 'fist' | 'peace' | 'like';
 
 interface HandRig {
   openGroup: THREE.Group;
   fistGroup: THREE.Group;
   peaceGroup: THREE.Group;
+  likeGroup: THREE.Group;
 }
 
 const ROLE_COLORS: Record<RobotRole, { neon: number; trim: number }> = {
@@ -367,13 +378,83 @@ function createArticulatedHand(
   peaceGroup.visible = false;
   root.add(peaceGroup);
 
-  return { root, rig: { openGroup, fistGroup, peaceGroup } };
+  // 4. THUMBS-UP / LIKE (👍)
+  const likeGroup = new THREE.Group();
+  const likeFist = new THREE.Mesh(track(new THREE.SphereGeometry(0.094, 14, 10)), whiteMat);
+  likeFist.scale.set(1.02, 0.92, 0.92);
+  likeFist.position.set(0, -0.028, 0.014);
+  likeGroup.add(likeFist);
+  for (let i = 0; i < 4; i++) {
+    const k = new THREE.Mesh(track(new THREE.CapsuleGeometry(0.02, 0.036, 5, 8)), whiteMat);
+    k.rotation.x = Math.PI / 2;
+    k.position.set((i - 1.5) * 0.034, -0.068, 0.058);
+    likeGroup.add(k);
+  }
+  const likeThumb = new THREE.Mesh(thumbGeo, whiteMat);
+  likeThumb.scale.set(1.18, 1.48, 1.18);
+  // Point upward relative to the raised forearm orientation
+  likeThumb.position.set(-side * 0.065, -0.145, 0.018);
+  likeThumb.rotation.z = -side * 0.14;
+  likeGroup.add(likeThumb);
+  likeGroup.visible = false;
+  root.add(likeGroup);
+
+  return { root, rig: { openGroup, fistGroup, peaceGroup, likeGroup } };
 }
 
 function setHandGesture(rig: HandRig, gesture: HandGesture): void {
   rig.openGroup.visible = gesture === 'open';
   rig.fistGroup.visible = gesture === 'fist';
   rig.peaceGroup.visible = gesture === 'peace';
+  rig.likeGroup.visible = gesture === 'like';
+}
+
+function createTabletScreenTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 176;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#091124';
+  ctx.fillRect(0, 0, c.width, c.height);
+
+  // Subtle glow header
+  const grad = ctx.createLinearGradient(0, 0, c.width, 0);
+  grad.addColorStop(0, '#0ea5e9');
+  grad.addColorStop(1, '#f97316');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, c.width, 28);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 14px system-ui, sans-serif';
+  ctx.fillText('PAPO HAPO', 16, 19);
+
+  // Mini dashboard cards
+  ctx.fillStyle = '#13203d';
+  ctx.fillRect(14, 42, 108, 56);
+  ctx.fillRect(134, 42, 108, 56);
+  ctx.fillStyle = '#22d3ee';
+  ctx.fillRect(24, 54, 62, 10);
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(24, 72, 86, 12);
+
+  ctx.fillStyle = '#fb923c';
+  ctx.fillRect(144, 54, 54, 10);
+  ctx.fillStyle = '#34d399';
+  ctx.fillRect(144, 72, 74, 12);
+
+  // Bar chart row
+  ctx.fillStyle = '#13203d';
+  ctx.fillRect(14, 110, 228, 52);
+  const bars = [20, 32, 24, 38, 28, 42, 34];
+  bars.forEach((h, i) => {
+    ctx.fillStyle = i % 2 === 0 ? '#06b6d4' : '#f97316';
+    ctx.fillRect(28 + i * 30, 152 - h, 18, h);
+  });
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
@@ -1363,6 +1444,98 @@ export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
   createEarPod(-1);
   createEarPod(1);
 
+  // --- Chest Prop 1: Sleek 3D Illuminated Papo Tablet ('tablet' pose) ---
+  const tabletGroup = new THREE.Group();
+  tabletGroup.position.set(0, 1.12, 0.5);
+  tabletGroup.rotation.x = -0.22;
+  const tabletScreenTex = track(createTabletScreenTexture());
+  const tabletFrameMat = track(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x0f172a,
+      roughness: 0.25,
+      metalness: 0.72,
+      clearcoat: 0.9,
+    })
+  );
+  const tabletBody = new THREE.Mesh(
+    track(new THREE.BoxGeometry(0.56, 0.39, 0.036)),
+    tabletFrameMat
+  );
+  tabletGroup.add(tabletBody);
+  const tabletScreen = new THREE.Mesh(
+    track(new THREE.PlaneGeometry(0.49, 0.33)),
+    track(
+      new THREE.MeshBasicMaterial({
+        map: tabletScreenTex,
+      })
+    )
+  );
+  tabletScreen.position.z = 0.02;
+  tabletGroup.add(tabletScreen);
+  // Rear glowing edge for 360° polish
+  const tabletBackGlow = new THREE.Mesh(
+    track(new THREE.CircleGeometry(0.06, 18)),
+    accentTrimMat
+  );
+  tabletBackGlow.rotation.y = Math.PI;
+  tabletBackGlow.position.z = -0.02;
+  tabletGroup.add(tabletBackGlow);
+  tabletGroup.visible = false;
+  tabletGroup.scale.setScalar(0.001);
+  bodyPivot.add(tabletGroup);
+
+  // --- Chest Prop 2: Glossy Beveled Coral-Red Heart ('hug_heart' pose) ---
+  const heartGroup = new THREE.Group();
+  heartGroup.position.set(0, 1.12, 0.44);
+  const hShape = new THREE.Shape();
+  hShape.moveTo(0, -0.17);
+  hShape.bezierCurveTo(-0.08, -0.1, -0.26, 0.02, -0.24, 0.14);
+  hShape.bezierCurveTo(-0.22, 0.25, -0.07, 0.27, 0, 0.16);
+  hShape.bezierCurveTo(0.07, 0.27, 0.22, 0.25, 0.24, 0.14);
+  hShape.bezierCurveTo(0.26, 0.02, 0.08, -0.1, 0, -0.17);
+  const heartGeo = track(
+    new THREE.ExtrudeGeometry(hShape, {
+      depth: 0.11,
+      bevelEnabled: true,
+      bevelThickness: 0.048,
+      bevelSize: 0.036,
+      bevelSegments: 5,
+      curveSegments: 22,
+    })
+  );
+  heartGeo.center();
+  const heartMat = track(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xf43f5e,
+      emissive: 0xbe123c,
+      emissiveIntensity: 0.48,
+      roughness: 0.14,
+      metalness: 0.08,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+    })
+  );
+  const heartMesh = new THREE.Mesh(heartGeo, heartMat);
+  heartGroup.add(heartMesh);
+  const heartHalo = new THREE.Sprite(
+    track(
+      new THREE.SpriteMaterial({
+        map: textures.softGlow,
+        color: 0xfb7185,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    )
+  );
+  heartHalo.scale.set(0.82, 0.82, 1);
+  heartHalo.position.z = 0.05;
+  heartGroup.add(heartHalo);
+  heartGroup.visible = false;
+  heartGroup.scale.setScalar(0.001);
+  bodyPivot.add(heartGroup);
+
   return {
     root,
     bodyPivot,
@@ -1407,6 +1580,8 @@ export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
     sparkleBase,
     speedLinesGroup,
     speedLineMat,
+    tabletGroup,
+    heartGroup,
     serviceProps,
     textures,
     dispose() {
@@ -1434,12 +1609,14 @@ export function updatePapoRobot(
 
   // Mood-aware neon glow color (green=success, red=failed, amber=thinking, indigo=sleep, else role)
   let moodHex = colors.neon;
-  if (activeMood === 'payment_success' || activeMood === 'celebration') {
+  if (activeMood === 'payment_success' || activeMood === 'celebration' || state.heroPose === 'thumbs_up') {
     moodHex = 0x10b981;
   } else if (activeMood === 'payment_failed') {
     moodHex = 0xef4444;
-  } else if (activeMood === 'thinking') {
+  } else if (activeMood === 'thinking' || state.heroPose === 'think') {
     moodHex = 0xf59e0b;
+  } else if (state.heroPose === 'hug_heart') {
+    moodHex = 0xf43f5e;
   } else if (activeMood === 'sleeping') {
     moodHex = 0x6366f1;
   }
@@ -1456,28 +1633,51 @@ export function updatePapoRobot(
     rig.haloSprites[0].material.color.lerp(_targetColor, safeDt * 6);
   }
 
-  const isTransit =
-    activeMood === 'papo_ride' ||
-    activeMood === 'papo_send' ||
-    activeMood === 'papo_daladala' ||
-    activeMood === 'papo_bus';
-
-  const isWalking =
-    !rm && state.isWalking && !state.isSitting && !state.isDragging && !state.isHeld && !state.isJumping;
-
   const hasRightProp = hasServiceProp(activeMood);
 
-  const isSprintMode =
-    !rm &&
+  // Calm poses (no running/sprint!)
+  const isThinkMode =
+    !state.isDragging &&
+    !state.isHeld &&
+    activeMood !== 'sleeping' &&
+    activeMood !== 'payment_failed' &&
+    (state.heroPose === 'think' || activeMood === 'thinking');
+
+  const isTabletMode =
+    !state.isDragging &&
+    !state.isHeld &&
+    activeMood !== 'sleeping' &&
+    activeMood !== 'payment_failed' &&
+    state.heroPose === 'tablet';
+
+  const isThumbsUpMode =
+    !state.isDragging &&
+    !state.isHeld &&
+    activeMood !== 'sleeping' &&
+    activeMood !== 'payment_failed' &&
+    state.heroPose === 'thumbs_up';
+
+  const isHugHeartMode =
+    !state.isDragging &&
+    !state.isHeld &&
+    activeMood !== 'sleeping' &&
+    activeMood !== 'payment_failed' &&
+    state.heroPose === 'hug_heart';
+
+  const isSitLedgeMode =
     !state.isDragging &&
     !state.isHeld &&
     !state.isJumping &&
     activeMood !== 'sleeping' &&
     activeMood !== 'payment_failed' &&
-    (state.isWalking || isTransit || state.heroPose === 'sprint');
+    state.heroPose === 'sit_ledge';
 
   const isPeaceSitMode =
-    !isSprintMode &&
+    !isThinkMode &&
+    !isTabletMode &&
+    !isThumbsUpMode &&
+    !isHugHeartMode &&
+    !isSitLedgeMode &&
     !state.isDragging &&
     !state.isHeld &&
     !state.isJumping &&
@@ -1486,19 +1686,28 @@ export function updatePapoRobot(
     (state.heroPose === 'peace_sit' || (state.isSitting && !state.heroPose));
 
   const isWaveMode =
-    !isSprintMode &&
+    !isThinkMode &&
+    !isTabletMode &&
+    !isThumbsUpMode &&
+    !isHugHeartMode &&
     !state.isDragging &&
     activeMood !== 'sleeping' &&
     activeMood !== 'payment_failed' &&
     (state.isWaving || state.heroPose === 'wave' || activeMood === 'welcome');
 
   const isArmsCrossedMode =
-    !isSprintMode &&
+    !isThinkMode &&
+    !isTabletMode &&
+    !isThumbsUpMode &&
+    !isHugHeartMode &&
+    !isSitLedgeMode &&
     !isPeaceSitMode &&
     !isWaveMode &&
     !state.isDragging &&
     !hasRightProp &&
     (state.heroPose === 'crossed' || (activeMood === 'idle' && !state.isSitting));
+
+  const isAnySeated = isPeaceSitMode || isSitLedgeMode || (state.isSitting && activeMood === 'sleeping');
 
   // --- Root / Body position, bounce, squash & turn ---
   let targetY = 0;
@@ -1529,16 +1738,9 @@ export function updatePapoRobot(
     targetY = -0.02;
     targetScaleX = 1.1;
     targetScaleY = 0.9;
-  } else if (isSprintMode) {
-    // Pose 2: Heroic sprint dash leaning forward!
-    const spd = activeMood === 'papo_ride' ? 12.5 : 10;
-    targetY = Math.abs(Math.sin(elapsed * spd)) * 0.13;
-    targetRotY += state.facing === 'left' ? -0.92 : 0.92;
-    targetRotX = 0.22;
-    targetRotZ = Math.sin(elapsed * spd * 0.5) * 0.07;
-  } else if (isPeaceSitMode || (state.isSitting && activeMood === 'sleeping')) {
-    // Pose 3: Cross-legged joyful sit resting cleanly ON the glowing ring!
-    targetY = activeMood === 'sleeping' ? -0.32 : -0.34;
+  } else if (isAnySeated) {
+    // Cozy sit perched right on top of the bottom menu bar
+    targetY = isSitLedgeMode ? -0.32 : activeMood === 'sleeping' ? -0.32 : -0.34;
     targetRotX = activeMood === 'sleeping' ? 0.12 : 0.02;
     targetRotY += Math.sin(elapsed * 1.4) * 0.06;
   } else if (!rm) {
@@ -1601,12 +1803,14 @@ export function updatePapoRobot(
     safeDt
   );
 
-  // --- Sparkle burst particles during energetic states & landing dust ---
+  // --- Sparkle burst particles during energetic states, heart hug, thumbs-up & landing ---
   const showSparkles =
     !rm &&
     (state.isDragging ||
       state.isJumping ||
       state.justLanded ||
+      isHugHeartMode ||
+      isThumbsUpMode ||
       activeMood === 'celebration' ||
       activeMood === 'payment_success');
   rig.sparkleMat.opacity = damp(rig.sparkleMat.opacity, showSparkles ? 0.92 : 0, 8, safeDt);
@@ -1624,13 +1828,13 @@ export function updatePapoRobot(
   }
 
   // --- Floating thinking idea orb ---
-  rig.ideaOrb.visible = activeMood === 'thinking';
+  rig.ideaOrb.visible = isThinkMode;
   if (rig.ideaOrb.visible) {
     rig.ideaOrb.position.y = 1.32 + (rm ? 0 : Math.sin(elapsed * 4.5) * 0.08);
     rig.ideaOrb.rotation.y = elapsed * 2.4;
   }
 
-  // --- Head 3D pointer-tracking, tilt & failed-shake ---
+  // --- Head 3D pointer-tracking, tilt & pose expression ---
   const headTargetY =
     activeMood === 'payment_failed' && !rm
       ? Math.sin(elapsed * 12) * 0.14
@@ -1638,14 +1842,18 @@ export function updatePapoRobot(
   const headTargetX =
     activeMood === 'sleeping'
       ? 0.24
-      : activeMood === 'thinking'
+      : isTabletMode
+      ? 0.18
+      : isThinkMode
       ? -0.1
       : activeMood === 'payment_failed'
       ? 0.12
       : THREE.MathUtils.clamp(-state.eyeY * 0.26, -0.25, 0.25);
   const headTargetZ =
-    activeMood === 'thinking'
-      ? -0.15
+    isThinkMode
+      ? -0.16
+      : isHugHeartMode && !rm
+      ? Math.sin(elapsed * 2.6) * 0.09
       : activeMood === 'talking' && !rm
       ? Math.sin(elapsed * 4.5) * 0.065
       : !rm
@@ -1655,22 +1863,27 @@ export function updatePapoRobot(
   rig.headPivot.rotation.x = damp(rig.headPivot.rotation.x, headTargetX, 9, safeDt);
   rig.headPivot.rotation.z = damp(rig.headPivot.rotation.z, headTargetZ, 8, safeDt);
 
-  // --- Cyan horizontal speed streaks behind robot when sprinting/transit ---
-  const showSpeedLines = isSprintMode;
-  rig.speedLineMat.opacity = damp(rig.speedLineMat.opacity, showSpeedLines ? 0.85 : 0, 10, safeDt);
-  rig.speedLinesGroup.visible = rig.speedLineMat.opacity > 0.03;
-  if (rig.speedLinesGroup.visible) {
-    rig.speedLinesGroup.rotation.y = state.facing === 'left' ? Math.PI : 0;
-    rig.speedLinesGroup.children.forEach((child, i) => {
-      const travel = ((elapsed * (5.2 + i * 0.45) + i * 0.37) % 1) * 0.9;
-      child.position.x = -0.45 - travel;
-    });
-  }
+  // Speed streaks disabled per user request ("toa asikimbie")
+  rig.speedLineMat.opacity = 0;
+  rig.speedLinesGroup.visible = false;
+
+  // Smoothly scale chest props (tablet & heart) in/out
+  const tabletScale = damp(rig.tabletGroup.scale.x, isTabletMode ? 1 : 0.001, 12, safeDt);
+  rig.tabletGroup.scale.setScalar(tabletScale);
+  rig.tabletGroup.visible = tabletScale > 0.03;
+
+  const heartBeat = rm ? 1 : 1 + Math.abs(Math.sin(elapsed * 4.2)) * 0.1;
+  const heartTarget = isHugHeartMode ? heartBeat : 0.001;
+  const heartScale = damp(rig.heartGroup.scale.x, heartTarget, 12, safeDt);
+  rig.heartGroup.scale.setScalar(heartScale);
+  rig.heartGroup.visible = heartScale > 0.03;
 
   // --- Expression swap: open glowing eyes / happy arcs / sleepy lids / alert warning ---
   const isHappyEyes =
     state.isHeld ||
     isPeaceSitMode ||
+    isHugHeartMode ||
+    isThumbsUpMode ||
     activeMood === 'payment_success' ||
     activeMood === 'celebration' ||
     activeMood === 'papo_ticket';
@@ -1787,29 +2000,64 @@ export function updatePapoRobot(
   let leftGesture: HandGesture = 'fist';
   let rightGesture: HandGesture = 'fist';
 
-  if (isSprintMode) {
-    // Pose 2: Dynamic sprint pumping arms with closed fists
-    const spd = activeMood === 'papo_ride' ? 12.5 : 10;
-    const sw = Math.sin(elapsed * spd) * 0.85;
-    lArmZ = -0.22;
-    lArmX = sw - 0.14;
-    lForeX = -0.82;
-    lForeZ = 0.14;
-    rArmZ = 0.22;
-    rArmX = -sw - 0.14;
-    rForeX = -0.82;
-    rForeZ = -0.14;
-    leftGesture = 'fist';
-    rightGesture = 'fist';
-  } else if (state.isDragging) {
+  if (state.isDragging) {
     lArmZ = -1.25;
     lForeZ = 0.25;
     rArmZ = 1.25;
     rForeZ = -0.25;
     leftGesture = 'open';
     rightGesture = 'open';
+  } else if (isHugHeartMode) {
+    // Loving two-arm hug wrapped around the glowing beveled 3D heart!
+    const squeeze = rm ? 0 : Math.sin(elapsed * 4.2) * 0.06;
+    lArmZ = -0.28;
+    lArmX = -0.82;
+    lForeZ = 1.15 - squeeze;
+    lForeX = -0.22;
+    rArmZ = 0.28;
+    rArmX = -0.82;
+    rForeZ = -1.15 + squeeze;
+    rForeX = -0.22;
+    leftGesture = 'open';
+    rightGesture = 'open';
+  } else if (isTabletMode) {
+    // Holding illuminated 3D Papo Hapo tablet with both hands in front of chest!
+    lArmZ = -0.35;
+    lArmX = -0.68;
+    lForeZ = 0.72;
+    lForeX = -0.28;
+    rArmZ = 0.35;
+    rArmX = -0.68;
+    rForeZ = -0.72;
+    rForeX = -0.28;
+    leftGesture = 'fist';
+    rightGesture = 'fist';
+  } else if (isThumbsUpMode) {
+    // Crisp white-gloved 👍 Thumbs-Up / Like pose!
+    rArmZ = 0.62;
+    rArmX = -0.58;
+    rForeZ = -2.05;
+    rForeX = -0.22;
+    lArmZ = -0.46;
+    lArmX = 0.08;
+    lForeZ = 1.15;
+    lForeX = -0.18;
+    rightGesture = 'like';
+    leftGesture = 'fist';
+  } else if (isThinkMode) {
+    // Thoughtful chin-rest pose with supporting left arm + glowing idea orb!
+    rArmZ = 0.32;
+    rArmX = -0.86;
+    rForeZ = -1.52;
+    rForeX = -0.54;
+    lArmZ = -0.22;
+    lArmX = -0.58;
+    lForeZ = 1.38;
+    lForeX = -0.18;
+    leftGesture = 'fist';
+    rightGesture = 'open';
   } else if (isWaveMode) {
-    // Pose 1: Open-palm high friendly wave + left hand resting casually on hip!
+    // Open-palm high friendly wave + left hand resting casually on hip
     rArmZ = 2.24 + (rm ? 0 : Math.sin(elapsed * 10.5) * 0.26);
     rArmX = -0.24;
     rForeZ = -0.24 + (rm ? 0 : Math.sin(elapsed * 10.5) * 0.24);
@@ -1820,7 +2068,7 @@ export function updatePapoRobot(
     rightGesture = 'open';
     leftGesture = 'fist';
   } else if (isPeaceSitMode) {
-    // Pose 3: Cross-legged happy sit with DOUBLE PEACE SIGNS pointing UP beside cheeks!
+    // Cross-legged happy sit with double peace signs pointing up beside cheeks
     const bob = rm ? 0 : Math.sin(elapsed * 3.4) * 0.08;
     lArmZ = -0.78 + bob;
     lArmX = -0.52;
@@ -1832,6 +2080,16 @@ export function updatePapoRobot(
     rForeX = -0.18;
     leftGesture = 'peace';
     rightGesture = 'peace';
+  } else if (isSitLedgeMode) {
+    // Cozy relaxed sit resting hands calmly beside thighs
+    lArmZ = -0.36;
+    lArmX = 0.08;
+    lForeZ = 0.42;
+    rArmZ = 0.36;
+    rArmX = 0.08;
+    rForeZ = -0.42;
+    leftGesture = 'open';
+    rightGesture = 'open';
   } else if (activeMood === 'celebration' || activeMood === 'payment_success') {
     const cheer = rm ? 0 : Math.sin(elapsed * 7) * 0.18;
     lArmZ = -2.28 - cheer;
@@ -1840,12 +2098,6 @@ export function updatePapoRobot(
     rForeZ = -0.22;
     leftGesture = 'peace';
     rightGesture = 'peace';
-  } else if (activeMood === 'thinking') {
-    rArmZ = 1.35;
-    rArmX = -0.55;
-    rForeZ = -1.15;
-    leftGesture = 'fist';
-    rightGesture = 'open';
   } else if (hasRightProp) {
     // Raise right hand proudly forward to present the 3D service prop
     rArmZ = 0.92;
@@ -1856,7 +2108,7 @@ export function updatePapoRobot(
     leftGesture = 'fist';
     rightGesture = 'open';
   } else if (isArmsCrossedMode) {
-    // Pose 4: Crisp confident arms folded horizontally right across the chest!
+    // Crisp confident arms folded horizontally right across the chest
     lArmZ = -0.18;
     lArmX = -0.78;
     lArmY = -0.18;
@@ -1900,7 +2152,7 @@ export function updatePapoRobot(
   // Update active 3D service prop in right hand
   rig.serviceProps.setActiveMood(activeMood, elapsed, safeDt);
 
-  // --- Articulated Legs & Knees (Sprint Kickback + Cross-Legged Sit!) ---
+  // --- Articulated Legs & Knees (Relaxed Ledge Sit + Cross-Legged Sit!) ---
   let lLegX = 0;
   let rLegX = 0;
   let lLegZ = -0.05;
@@ -1910,17 +2162,17 @@ export function updatePapoRobot(
   let lKneeZ = 0;
   let rKneeZ = 0;
 
-  if (isSprintMode) {
-    const spd = activeMood === 'papo_ride' ? 12.5 : 10;
-    const sw = Math.sin(elapsed * spd);
-    lLegX = -sw * 0.74;
-    rLegX = sw * 0.74;
-    lKneeX = Math.max(0, sw) * 0.94;
-    rKneeX = Math.max(0, -sw) * 0.94;
-    lLegZ = 0;
-    rLegZ = 0;
+  if (isSitLedgeMode) {
+    // True relaxed sitting on the menu bar edge with legs gently swinging forward!
+    const swing = rm ? 0 : Math.sin(elapsed * 2.4) * 0.14;
+    lLegX = -1.48;
+    rLegX = -1.48;
+    lLegZ = -0.14;
+    rLegZ = 0.14;
+    lKneeX = 1.38 + swing;
+    rKneeX = 1.38 - swing;
   } else if (isPeaceSitMode || (state.isSitting && activeMood === 'sleeping')) {
-    // True cross-legged criss-cross pose matching the reference sheet!
+    // Cross-legged criss-cross sit
     lLegX = -1.42;
     rLegX = -1.42;
     lLegZ = -0.52;
@@ -1951,9 +2203,9 @@ export function updatePapoRobot(
     const bPos = rig.capeBackGeo.attributes.position as THREE.BufferAttribute;
     const fPos = rig.capeFrontGeo.attributes.position as THREE.BufferAttribute;
     const base = rig.capeBasePositions;
-    const windSpeed = isSprintMode || state.isDragging ? 9.5 : 3.0;
-    const windAmp = isSprintMode || state.isDragging ? 0.2 : 0.072;
-    const billow = isSprintMode || state.isDragging ? 0.44 : isPeaceSitMode ? -0.06 : 0.0;
+    const windSpeed = state.isDragging ? 8.5 : 2.8;
+    const windAmp = state.isDragging ? 0.18 : 0.068;
+    const billow = state.isDragging ? 0.36 : isAnySeated ? -0.05 : 0.0;
 
     for (let i = 0; i < bPos.count; i++) {
       const ix = i * 3;
