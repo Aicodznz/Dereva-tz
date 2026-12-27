@@ -6214,19 +6214,20 @@ Eneo la sasa: ${userContext?.location || "Dar es Salaam"}. Jina: ${userContext?.
 KANUNI MUHIMU:
 - Kama mtumiaji anataja "nyumbani" au "kazini", tumia anwani zilizohifadhiwa hapo juu.
 - Kama taarifa muhimu inakosekana (mfano: anataka usafiri bila kusema wapi, au chakula bila kusema gani), ULIZA swali 1 fupi badala ya kubashiri.
-- Kutafuta bidhaa/chakula -> ita searchProducts. Kuweka kikapuni / kununua / kuagiza bidhaa mahususi -> ita addToCart. Kurudia oda ya mwisho -> ita reorderLastOrder.
-- Kuita usafiri wenye eneo la kwenda -> ita bookTaxi. Kufuatilia oda/dereva -> ita trackOrder. Kukagua salio -> ita checkBalance.
-- Malipo -> ita confirmPayment (kamwe usiulize wala kupokea PIN kwa sauti; malipo yanathibitishwa kwenye skrini salama ya PIN/Uso ya PapoPay).`;
+- Kutafuta bidhaa/chakula -> searchProducts. Kuweka kikapuni / kununua / kuagiza (pamoja na vitu vingi na maelezo kama "bila pilipili") -> ita addToCart kwa KILA bidhaa!
+- Kusoma kikapu -> viewCart. Kuondoa bidhaa -> removeFromCart. Kubadilisha idadi -> updateCartQuantity. Kufuta kikapu -> clearCart. Kurudia oda ya mwisho -> reorderLastOrder.
+- Kuita usafiri wenye eneo la kwenda -> bookTaxi. Kughairi safari inayoendelea -> cancelRide. Kufuatilia oda/dereva -> trackOrder. Kukagua salio -> checkBalance.
+- Malipo -> confirmPayment (kamwe usiulize wala kupokea PIN kwa sauti; malipo yanathibitishwa kwenye skrini salama ya PIN/Uso ya PapoPay).`;
 
         const voiceTools = [
           {
             type: "function" as const,
             name: "searchProducts",
-            description: "Search real products or food items in Papo Hapo stores and restaurants and read their prices.",
+            description: "Search real products or food items in Papo Hapo stores and restaurants and read their prices (understands Swahili slang like zege, mshikaki, nyama choma, kinywaji).",
             parameters: {
               type: "object",
               properties: {
-                query: { type: "string", description: "Product or food name to search (e.g. chips kuku, sukari, maji)" },
+                query: { type: "string", description: "Product or food name to search" },
               },
               required: ["query"],
             },
@@ -6234,15 +6235,53 @@ KANUNI MUHIMU:
           {
             type: "function" as const,
             name: "addToCart",
-            description: "Find a real product or food item and add it directly to the user's shopping cart.",
+            description: "Find a real product or food item and add it directly to the user's shopping cart. Call multiple times for multi-item orders.",
             parameters: {
               type: "object",
               properties: {
                 query: { type: "string", description: "Product or food name to add to cart" },
                 quantity: { type: "number", description: "Quantity (defaults to 1)" },
+                special_note: { type: "string", description: "Optional preference like 'bila pilipili', 'baridi sana', 'nyama ya ng'ombe'" },
               },
               required: ["query"],
             },
+          },
+          {
+            type: "function" as const,
+            name: "viewCart",
+            description: "Read aloud all items currently inside the user's shopping cart and the total amount.",
+            parameters: { type: "object", properties: {} },
+          },
+          {
+            type: "function" as const,
+            name: "removeFromCart",
+            description: "Remove a specific item from the user's shopping cart.",
+            parameters: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "Name of item to remove from cart" },
+              },
+              required: ["query"],
+            },
+          },
+          {
+            type: "function" as const,
+            name: "updateCartQuantity",
+            description: "Change the quantity of an item already inside the user's shopping cart.",
+            parameters: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "Name of item in cart" },
+                quantity: { type: "number", description: "New target quantity" },
+              },
+              required: ["query", "quantity"],
+            },
+          },
+          {
+            type: "function" as const,
+            name: "clearCart",
+            description: "Request confirmation to empty all items from the user's shopping cart.",
+            parameters: { type: "object", properties: {} },
           },
           {
             type: "function" as const,
@@ -6291,6 +6330,12 @@ KANUNI MUHIMU:
           },
           {
             type: "function" as const,
+            name: "cancelRide",
+            description: "Request confirmation to cancel the user's currently active/pending ride.",
+            parameters: { type: "object", properties: {} },
+          },
+          {
+            type: "function" as const,
             name: "orderFood",
             description: "Order food or open PapoFood for the user.",
             parameters: {
@@ -6334,13 +6379,14 @@ KANUNI MUHIMU:
           {
             type: "function" as const,
             name: "confirmPayment",
-            description: "Prepare a payment summary and open secure PIN or Face ID confirmation (never ask for PIN by voice).",
+            description: "Prepare a payment summary and open prefilled Checkout or PapoPay secure PIN/Face ID screen (never ask for PIN by voice).",
             parameters: {
               type: "object",
               properties: {
                 amount: { type: "number" },
-                method: { type: "string", enum: ["mpesa", "mixx", "airtel_money", "papo_wallet"] },
+                method: { type: "string", enum: ["mpesa", "mixx", "airtel_money", "papo_wallet", "cash"] },
                 recipient: { type: "string" },
+                delivery_note: { type: "string" },
                 user_confirmed: { type: "boolean" },
               },
               required: ["amount", "method", "user_confirmed"],

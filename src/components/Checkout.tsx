@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useCart } from '../CartContext';
 import { useAuth } from '../AuthContext';
 import LocationPicker from './LocationPicker';
@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label';
 import { db } from '../firebase';
 import { collection, addDoc, serverTimestamp, doc, getDoc, onSnapshot, query, where, setDoc, updateDoc } from 'firebase/firestore';
 import { toast } from 'sonner';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { Coupon, VendorProfile } from '../types';
 import { 
   ChevronLeft, 
@@ -54,6 +54,8 @@ export default function Checkout() {
   const vendorModeState = resolveVendorModeState(businessConfig);
   const { t } = useLanguage();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const voicePrefillAppliedRef = useRef(false);
 
   const [address, setAddress] = useState(profile?.address || '');
   const [isLocationPickerOpen, setIsLocationPickerOpen] = useState(false);
@@ -98,6 +100,39 @@ export default function Checkout() {
       console.warn(e);
     }
   }, []);
+
+  // Pre-fill Checkout fields from Papo Hero voice handoff (user still confirms PIN/Face ID)
+  useEffect(() => {
+    if (voicePrefillAppliedRef.current) return;
+    const vAddress = searchParams.get('voiceAddress');
+    const vPhone = searchParams.get('voicePhone');
+    const vNote = searchParams.get('voiceNote');
+    const vMethod = searchParams.get('voiceMethod');
+    if (!vAddress && !vPhone && !vNote && !vMethod) return;
+
+    voicePrefillAppliedRef.current = true;
+    if (vAddress) setAddress(vAddress);
+    if (vPhone) setPhoneNumber(vPhone);
+    if (vNote) setNotes(vNote);
+    if (vMethod) {
+      const m = vMethod.toLowerCase();
+      if (m === 'papo_wallet' || m === 'papo_credit' || m === 'wallet') {
+        setPaymentMethod('papo_credit');
+      } else if (m === 'cash' || m === 'taslimu') {
+        setPaymentMethod('cash');
+      } else if (['mpesa', 'mixx', 'airtel_money', 'mobile_money'].includes(m)) {
+        setPaymentMethod('mobile_money');
+      }
+    }
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('voiceAddress');
+    nextParams.delete('voicePhone');
+    nextParams.delete('voiceNote');
+    nextParams.delete('voiceMethod');
+    setSearchParams(nextParams, { replace: true });
+    toast.success('Nimejaza taarifa za oda kutoka kwa Papo Hero! Thibitisha malipo yako.');
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     const vendorId = cartItems[0]?.vendorId;

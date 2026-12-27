@@ -85,14 +85,15 @@ export function matchDirectNavCommand(rawText: string): DirectNavTarget | null {
     return resolveServiceRoute('papopay');
   }
   if (
-    !/\b(weka|ongeza|tia|add)\b/.test(clean) &&
+    !/\b(weka|ongeza|tia|add|futa|toa|ondoa|nina|soma|angalia|badili|punguza|idadi|clear|remove|empty)\b/.test(clean) &&
     (clean.includes('kikapu') || clean.includes('checkout') || clean.includes('cart'))
   ) {
     return resolveServiceRoute('checkout');
   }
   if (
-    clean.includes('paporide') ||
-    (hasNavVerb && (clean.includes('teksi') || clean.includes('taxi') || clean.includes('usafiri') || clean.includes('boda') || clean.includes('bajaji')))
+    !/\b(ghairi|futa|cancel|sitisha|acha)\b/.test(clean) &&
+    (clean.includes('paporide') ||
+      (hasNavVerb && (clean.includes('teksi') || clean.includes('taxi') || clean.includes('usafiri') || clean.includes('boda') || clean.includes('bajaji'))))
   ) {
     return resolveServiceRoute('taxi');
   }

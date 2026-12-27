@@ -4030,11 +4030,25 @@ const getEndPin = (etaText: string) => {
   // Prefill ride details when launched via Papo Hero voice confirmation
   const voicePrefillAppliedRef = useRef(false);
   useEffect(() => {
+    const vCancel = searchParams.get("voiceCancel");
+    if (vCancel === "1" && activeRide) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("voiceCancel");
+      setSearchParams(nextParams, { replace: true });
+      const cancellable = ["pending", "searching", "accepted", "driver_assigned", "driver_arriving"];
+      if (cancellable.includes(String(activeRide.status || "").toLowerCase())) {
+        void cancelRide();
+        toast.info("Safari yako imeghairiwa kupitia Papo Hero.");
+      }
+      return;
+    }
+
     if (voicePrefillAppliedRef.current) return;
     const vPickup = searchParams.get("voicePickup");
     const vDest = searchParams.get("voiceDest");
     const vVehicle = searchParams.get("voiceVehicle");
-    if (!vPickup && !vDest && !vVehicle) return;
+    const vAutoFind = searchParams.get("voiceAutoFind");
+    if (!vPickup && !vDest && !vVehicle && !vAutoFind) return;
 
     voicePrefillAppliedRef.current = true;
     if (vPickup) {
@@ -4056,9 +4070,14 @@ const getEndPin = (etaText: string) => {
     nextParams.delete("voicePickup");
     nextParams.delete("voiceDest");
     nextParams.delete("voiceVehicle");
+    nextParams.delete("voiceAutoFind");
     setSearchParams(nextParams, { replace: true });
-    toast.success("Nimejaza maelezo ya safari yako kutoka kwa Papo Hero! 🚖");
-  }, [searchParams, rideOptions, setSearchParams]);
+    toast.success(
+      vAutoFind === "1"
+        ? "Maelezo ya safari yamejazwa! Kagua ramani kisha bonyeza Tafuta Dereva. 🚖"
+        : "Nimejaza maelezo ya safari yako kutoka kwa Papo Hero! 🚖"
+    );
+  }, [searchParams, rideOptions, setSearchParams, activeRide, cancelRide]);
 
   // Determine pickup ETA text ("dereva atakuja baada ya dakika X min" au kashafika)
   let etaPickupText = "";

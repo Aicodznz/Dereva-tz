@@ -1,4 +1,4 @@
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, updateDoc, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Product } from '../types';
 
@@ -130,9 +130,13 @@ export function translateRideStatusSw(status: string): string {
     case 'accepted':
     case 'driver_assigned':
       return 'dereva amekubali na anakuja';
+    case 'driver_arriving':
     case 'arriving':
+      return 'dereva yuko njiani anafika';
+    case 'driver_arrived':
     case 'arrived':
       return 'dereva amefika eneo lako';
+    case 'on_trip':
     case 'in_progress':
     case 'started':
       return 'safari inaendelea';
@@ -145,6 +149,44 @@ export function translateRideStatusSw(status: string): string {
   }
 }
 
+const SWAHILI_FOOD_SYNONYMS: Record<string, string[]> = {
+  zege: ['chipsi mayai', 'chips mayai', 'chips', 'mayai'],
+  mayai: ['zege', 'egg', 'chipsi mayai'],
+  mshikaki: ['mishkaki', 'nyama', 'skewers', 'kebab'],
+  mishkaki: ['mshikaki', 'nyama', 'skewers'],
+  nyama: ['beef', 'mishkaki', 'mbuzi', 'choma', 'nyama choma'],
+  choma: ['nyama choma', 'kuku choma', 'samaki choma', 'grill', 'roast'],
+  kuku: ['chicken', 'chips kuku', 'kuku choma', 'kuku fry'],
+  chips: ['chipsi', 'fries', 'potato', 'zege'],
+  chipsi: ['chips', 'fries', 'zege'],
+  kinywaji: ['juice', 'juisi', 'soda', 'maji', 'drink', 'beverage'],
+  juisi: ['juice', 'parachichi', 'pasheni', 'ukwaju', 'embe'],
+  juice: ['juisi', 'parachichi', 'pasheni', 'ukwaju', 'embe'],
+  maji: ['water', 'kilimanjaro', 'uhai', 'dasani'],
+  soda: ['coca', 'fanta', 'sprite', 'pepsi', 'mirinda', 'drink'],
+  wali: ['rice', 'biryani', 'pilau', 'maharage'],
+  pilau: ['biryani', 'rice', 'wali'],
+  biryani: ['pilau', 'wali', 'rice'],
+  samaki: ['fish', 'sato', 'sangara', 'dagaa', 'makange'],
+  sukari: ['sugar'],
+  maziwa: ['milk'],
+  mkate: ['bread'],
+  dawa: ['medicine', 'pharmacy', 'panadol', 'paracetamol', 'vitamin'],
+  mafuta: ['oil', 'cooking oil'],
+};
+
+function expandSearchTokens(tokens: string[]): string[] {
+  const expanded = new Set<string>();
+  for (const t of tokens) {
+    expanded.add(t);
+    const syns = SWAHILI_FOOD_SYNONYMS[t];
+    if (syns) {
+      for (const s of syns) expanded.add(s);
+    }
+  }
+  return Array.from(expanded);
+}
+
 export async function searchLiveProducts(rawQuery: string): Promise<VoiceProductMatch[]> {
   const cleaned = String(rawQuery || '')
     .toLowerCase()
@@ -152,14 +194,23 @@ export async function searchLiveProducts(rawQuery: string): Promise<VoiceProduct
     .trim();
   if (!cleaned) return [];
 
-  const tokens = cleaned
+  const baseTokens = cleaned
     .split(/\s+/)
-    .filter((t) => t.length >= 2 && !['na', 'ya', 'wa', 'za', 'kwa', 'niletee', 'agiza', 'nunua', 'nataka', 'naomba', 'tafuta', 'weka', 'kikapuni'].includes(t));
+    .filter(
+      (t) =>
+        t.length >= 2 &&
+        ![
+          'na', 'ya', 'wa', 'za', 'kwa', 'niletee', 'agiza', 'nunua', 'nataka',
+          'naomba', 'tafuta', 'weka', 'kikapuni', 'bila', 'baridi', 'moto', 'moja',
+          'mbili', 'tatu', 'sana', 'tafadhali', 'please', 'buy', 'order', 'get',
+        ].includes(t)
+    );
 
-  if (tokens.length === 0) return [];
+  if (baseTokens.length === 0) return [];
+  const expandedTokens = expandSearchTokens(baseTokens);
 
   try {
-    const snap = await getDocs(query(collection(db, 'products'), limit(80)));
+    const snap = await getDocs(query(collection(db, 'products'), limit(100)));
     const scored: Array<{ score: number; item: VoiceProductMatch }> = [];
 
     for (const docSnap of snap.docs) {
@@ -169,15 +220,22 @@ export async function searchLiveProducts(rawQuery: string): Promise<VoiceProduct
 
       const name = String(data.name || '').trim();
       if (!name) continue;
+      const lowerName = name.toLowerCase();
       const desc = String(data.description || '');
       const cat = String(data.category || data.vendorCategory || '');
       const haystack = `${name} ${desc} ${cat}`.toLowerCase();
 
       let score = 0;
-      if (name.toLowerCase().includes(cleaned)) score += 10;
-      for (const token of tokens) {
-        if (name.toLowerCase().includes(token)) score += 4;
-        else if (haystack.includes(token)) score += 1;
+      if (lowerName.includes(cleaned)) score += 12;
+      for (const token of baseTokens) {
+        if (lowerName.includes(token)) score += 5;
+        else if (haystack.includes(token)) score += 2;
+      }
+      if (score === 0) {
+        for (const syn of expandedTokens) {
+          if (lowerName.includes(syn)) score += 3;
+          else if (haystack.includes(syn)) score += 1;
+        }
       }
 
       if (score > 0) {
@@ -212,10 +270,19 @@ export async function fetchUserOrdersAndRides(uid: string): Promise<{
 }> {
   if (!uid) return { latestOrder: null, latestRide: null };
 
-  const [ordersSnap, ridesSnap] = await Promise.all([
+  const [ordersSnap, ridesByCustomerSnap, ridesByPassengerSnap] = await Promise.all([
     getDocs(query(collection(db, 'orders'), where('customerId', '==', uid), limit(8))).catch(() => null),
+    getDocs(query(collection(db, 'rides'), where('customerId', '==', uid), limit(8))).catch(() => null),
     getDocs(query(collection(db, 'rides'), where('passengerId', '==', uid), limit(8))).catch(() => null),
   ]);
+
+  const rideDocsMap = new Map<string, Record<string, unknown>>();
+  if (ridesByCustomerSnap && !ridesByCustomerSnap.empty) {
+    for (const d of ridesByCustomerSnap.docs) rideDocsMap.set(d.id, d.data() as Record<string, unknown>);
+  }
+  if (ridesByPassengerSnap && !ridesByPassengerSnap.empty) {
+    for (const d of ridesByPassengerSnap.docs) rideDocsMap.set(d.id, d.data() as Record<string, unknown>);
+  }
 
   let latestOrder: VoiceOrderSummary | null = null;
   if (ordersSnap && !ordersSnap.empty) {
@@ -246,14 +313,13 @@ export async function fetchUserOrdersAndRides(uid: string): Promise<{
   }
 
   let latestRide: VoiceRideSummary | null = null;
-  if (ridesSnap && !ridesSnap.empty) {
-    const parsedRides: VoiceRideSummary[] = ridesSnap.docs.map((d) => {
-      const data = d.data() as Record<string, unknown>;
+  if (rideDocsMap.size > 0) {
+    const parsedRides: VoiceRideSummary[] = Array.from(rideDocsMap.entries()).map(([id, data]) => {
       const status = String(data.status || 'pending');
       const pickupObj = data.pickup as Record<string, unknown> | undefined;
       const destObj = data.destination as Record<string, unknown> | undefined;
       return {
-        id: d.id,
+        id,
         status,
         statusLabelSw: translateRideStatusSw(status),
         pickup: String(pickupObj?.address || data.pickupAddress || 'Eneo lako'),
@@ -297,4 +363,66 @@ export function resolveSavedPlaceAddress(
     return savedPlaces.work || val;
   }
   return val;
+}
+
+export interface VoiceCartItemLike {
+  id?: string;
+  name: string;
+  price: number;
+  quantity: number;
+  variation?: string;
+  addons?: string[];
+  vendorId?: string;
+  imageUrl?: string;
+}
+
+export function findMatchingCartItem(
+  items: VoiceCartItemLike[],
+  rawQuery: string
+): VoiceCartItemLike | null {
+  const cleaned = String(rawQuery || '').toLowerCase().trim();
+  if (!cleaned || items.length === 0) return null;
+  const tokens = expandSearchTokens(cleaned.split(/\s+/).filter((t) => t.length >= 2));
+
+  let best: { score: number; item: VoiceCartItemLike } | null = null;
+  for (const item of items) {
+    const name = String(item.name || '').toLowerCase();
+    let score = 0;
+    if (name.includes(cleaned)) score += 10;
+    for (const token of tokens) {
+      if (name.includes(token)) score += 3;
+    }
+    if (score > 0 && (!best || score > best.score)) {
+      best = { score, item };
+    }
+  }
+  return best?.item || null;
+}
+
+export function summarizeCartSw(items: VoiceCartItemLike[], totalAmount: number): string {
+  if (!items || items.length === 0) {
+    return 'Kikapu chako kiko wazi kwa sasa. Ungependa nikuongezee nini?';
+  }
+  const parts = items.slice(0, 4).map((it) => `${it.quantity} ${it.name}`);
+  const extra = items.length > 4 ? ` na vitu vingine ${items.length - 4}` : '';
+  return `Kwenye kikapu kuna ${parts.join(', ')}${extra}. Jumla ni TSH ${Number(totalAmount || 0).toLocaleString('en-US')}. Unataka kulipa au kubadilisha kitu?`;
+}
+
+export async function cancelLatestActiveRide(uid: string): Promise<{ ok: boolean; destination?: string }> {
+  if (!uid) return { ok: false };
+  try {
+    const { latestRide } = await fetchUserOrdersAndRides(uid);
+    if (!latestRide) return { ok: false };
+    const statusLower = latestRide.status.toLowerCase();
+    if (!['pending', 'searching', 'accepted', 'driver_assigned', 'driver_arriving'].includes(statusLower)) {
+      return { ok: false };
+    }
+    await updateDoc(doc(db, 'rides', latestRide.id), {
+      status: 'cancelled',
+      cancelledBy: 'passenger_voice',
+    });
+    return { ok: true, destination: latestRide.destination };
+  } catch {
+    return { ok: false };
+  }
 }
