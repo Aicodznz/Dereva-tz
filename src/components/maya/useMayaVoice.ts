@@ -300,10 +300,18 @@ export function useMayaVoice({
 
       speakFinishedCbRef.current = onFinished || null;
 
-      if (navigator.onLine && userIdRef.current && cleanText.length <= 800) {
+      if (navigator.onLine && userIdRef.current && cleanText.length <= 420) {
         const abortCtrl = new AbortController();
         ttsAbortRef.current = abortCtrl;
         setCurrentlySpeakingId(msgId);
+        // Fast timeout so slow cloud TTS falls back immediately to crisp browser speech instead of hanging.
+        const ttsTimeout = setTimeout(() => {
+          try {
+            abortCtrl.abort();
+          } catch {
+            // Ignore abort error
+          }
+        }, 3200);
 
         try {
           const res = await fetch('/api/maya/tts', {
@@ -312,8 +320,14 @@ export function useMayaVoice({
             body: JSON.stringify({ text: cleanText, role: activeRoleRef.current }),
             signal: abortCtrl.signal,
           });
+          clearTimeout(ttsTimeout);
 
-          if (abortCtrl.signal.aborted) return;
+          if (abortCtrl.signal.aborted) {
+            if (ttsAbortRef.current === abortCtrl) {
+              speakWithBrowserFallback(cleanText, msgId, speakFinishedCbRef.current || undefined);
+            }
+            return;
+          }
 
           if (res.ok) {
             const data = await res.json();
@@ -346,7 +360,10 @@ export function useMayaVoice({
             }
           }
         } catch (err: unknown) {
-          if (err instanceof Error && err.name === 'AbortError') return;
+          clearTimeout(ttsTimeout);
+          if (err instanceof Error && err.name === 'AbortError' && ttsAbortRef.current !== abortCtrl) {
+            return;
+          }
         }
       }
 
@@ -514,8 +531,8 @@ export function useMayaVoice({
             hasSpoken = true;
             lastSpeechAt = now;
           }
-          // Stop automatically ~1.35s after speech ends, or 6.5s of pure silence
-          if ((hasSpoken && now - lastSpeechAt > 1350) || (!hasSpoken && now - startTime > 6500)) {
+          // Stop quickly ~0.72s after speech ends, or 5s of pure silence for snappy replies
+          if ((hasSpoken && now - lastSpeechAt > 720) || (!hasSpoken && now - startTime > 5000)) {
             if (mediaRecorderRef.current.state === 'recording') {
               mediaRecorderRef.current.stop();
               return;
@@ -526,12 +543,12 @@ export function useMayaVoice({
         vadRafRef.current = requestAnimationFrame(tick);
       }
 
-      // Hard safety cap of 18 seconds per turn
+      // Hard safety cap of 12 seconds per turn
       maxRecordTimerRef.current = setTimeout(() => {
         if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
           mediaRecorderRef.current.stop();
         }
-      }, 18000);
+      }, 12000);
 
       return true;
     } catch (err: unknown) {
@@ -555,10 +572,10 @@ export function useMayaVoice({
       stopAllSpeech(false);
       if (isListeningRef.current) return;
 
-      // In authenticated online mode, MediaRecorder + Gemini 3.5 Transcribe gives far better
-      // Kiswahili accuracy and works consistently across Android, iOS, Firefox, and iframes.
+      // Prefer instant zero-upload streaming SpeechRecognition FIRST when available on mobile Chrome/Safari,
+      // and automatically fall back to MediaRecorder + Gemini 3.5 Transcribe only when forced or unsupported.
       if (
-        (preferCloudTranscribe || (navigator.onLine && Boolean(userIdRef.current))) &&
+        preferCloudTranscribe &&
         typeof navigator !== 'undefined' &&
         Boolean(navigator.mediaDevices?.getUserMedia) &&
         typeof MediaRecorder !== 'undefined'

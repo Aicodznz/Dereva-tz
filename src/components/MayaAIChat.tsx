@@ -22,8 +22,14 @@ import { emitHeroMood, getServiceMoodFromPath, type HeroMood, type HeroMoodEvent
 import { playHeroSound } from '../utils/heroSoundEffects';
 import TypewriterBubbleText from './maya/TypewriterBubbleText';
 import { useMayaVoice } from './maya/useMayaVoice';
-import { PapoVoiceOverlay, type VoicePendingConfirmation } from './maya/PapoVoiceOverlay';
 import { compressImageForMaya, matchDirectNavCommand, resolveServiceRoute } from './maya/mayaCommands';
+
+interface VoicePendingConfirmation {
+  msgId: string;
+  type: 'payment' | 'booking' | 'food';
+  title: string;
+  details: Record<string, unknown>;
+}
 import {
   DOUBLE_TAP_OFFERS,
   HERO_CALLOUTS,
@@ -146,9 +152,9 @@ export default function MayaAIChat() {
     if (voiceModeOpenRef.current && autoListenRef.current && !voiceNavTimerRef.current) {
       setTimeout(() => {
         if (voiceModeOpenRef.current && autoListenRef.current && !voiceNavTimerRef.current) {
-          startListening(true);
+          startListening(false);
         }
-      }, 280);
+      }, 220);
     }
   };
 
@@ -164,8 +170,8 @@ export default function MayaAIChat() {
     autoVoiceEnabledRef.current = true;
     voiceModeOpenRef.current = true;
     setIsVoiceModeOpen(true);
-    // Start mic synchronously inside the user click gesture so mobile browsers allow capture immediately.
-    startListening(true);
+    // Start mic synchronously inside the user click gesture (instant SpeechRecognition first, Gemini Transcribe fallback).
+    startListening(false);
   };
 
   const closeVoiceMode = () => {
@@ -1444,8 +1450,14 @@ export default function MayaAIChat() {
     isAsleep ||
     isFabDragging ||
     Boolean(currentlySpeakingId) ||
-    effectiveMood !== 'idle'
+    (effectiveMood !== 'idle' && !isVoiceModeOpen)
       ? null
+      : isVoiceModeOpen
+      ? isListening
+        ? 'wave'
+        : isTranscribing || isLoading
+        ? 'think'
+        : 'sit_ledge'
       : isFabHeld
       ? 'wave'
       : SHOWCASE_POSES[showcasePoseIndex];
@@ -1453,13 +1465,15 @@ export default function MayaAIChat() {
   const fabZClass =
     effectiveMood === 'papo_3d' || effectiveMood === 'papo_map'
       ? 'z-[1000001]'
+      : isVoiceModeOpen
+      ? 'z-[190]'
       : 'z-[165]';
 
   return (
     <>
       {/* FLOATING / NAV-DOCKED PAPO HERO AI MASCOT WITH PLAYFUL DEPARTURE & RETURN ANIMATIONS */}
       <AnimatePresence mode="wait">
-      {!isFabHidden && !isVoiceModeOpen ? (
+      {!isFabHidden ? (
         <motion.div
           key="papo-hero-fab"
           ref={fabContainerRef}
@@ -1491,11 +1505,171 @@ export default function MayaAIChat() {
             <div className="pointer-events-none absolute -bottom-2 left-1/2 -translate-x-1/2 w-14 h-3 rounded-full bg-orange-500/60 blur-sm animate-pulse" />
           )}
           <div className="relative flex flex-col items-center">
+            {/* INLINE LIVE VOICE BUBBLE (right above the mini 3D robot — no full-screen overlay!) */}
+            <AnimatePresence>
+              {isVoiceModeOpen && !isOpen && !isHeroQuickMenuOpen && (() => {
+                const statusLabel = isListening
+                  ? 'Anasikiliza...'
+                  : isTranscribing
+                  ? 'Anaelewa...'
+                  : isLoading
+                  ? 'Anafikiria...'
+                  : currentlySpeakingId
+                  ? 'Anakujibu...'
+                  : 'Gusa mic';
+                const statusAccent = isListening
+                  ? 'from-emerald-400 via-teal-300 to-cyan-400'
+                  : isTranscribing || isLoading
+                  ? 'from-amber-400 via-orange-300 to-cyan-400'
+                  : currentlySpeakingId
+                  ? 'from-cyan-400 via-sky-300 to-emerald-400'
+                  : 'from-orange-400 via-amber-300 to-cyan-400';
+                const bubbleText = voicePendingConfirm
+                  ? voicePendingConfirm.title
+                  : voiceActionLabel
+                  ? voiceActionLabel
+                  : voiceErrorMessage
+                  ? voiceErrorMessage
+                  : currentlySpeakingId || voiceReplyText
+                  ? (voiceReplyText || '').replace(/[*_#`~]/g, '')
+                  : liveTranscript
+                  ? `“${liveTranscript}”`
+                  : isListening
+                  ? 'Sema sasa hivi...'
+                  : 'Tayari kusikiliza.';
+                const viewportW = typeof window !== 'undefined' ? window.innerWidth : 390;
+                const centerX = fabPos.x + (isDockedNavActive ? 31 : 36);
+                const edge: 'left' | 'right' | 'center' =
+                  centerX < 115 ? 'left' : centerX > viewportW - 115 ? 'right' : 'center';
+                const alignCls =
+                  edge === 'left'
+                    ? 'left-0'
+                    : edge === 'right'
+                    ? 'right-0'
+                    : 'left-1/2 -translate-x-1/2';
+
+                return (
+                  <motion.div
+                    key="inline-voice-bubble"
+                    initial={{ opacity: 0, scale: 0.78, y: 10 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.82, y: 8 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className={`absolute ${
+                      fabPlacement.badgeBelow ? 'top-full mt-2' : 'bottom-full mb-1'
+                    } ${alignCls} z-40 pointer-events-auto w-[238px] max-w-[calc(100vw-24px)]`}
+                  >
+                    <div className={`rounded-2xl p-[1.5px] bg-gradient-to-br ${statusAccent} shadow-[0_12px_28px_rgba(0,0,0,0.55)]`}>
+                      <div className="rounded-[14.5px] bg-[#0B1224]/95 backdrop-blur-xl px-3 py-2.5 text-white space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isListening
+                                  ? 'bg-emerald-400 animate-pulse'
+                                  : isTranscribing || isLoading
+                                  ? 'bg-amber-400 animate-ping'
+                                  : currentlySpeakingId
+                                  ? 'bg-cyan-400 animate-pulse'
+                                  : 'bg-white/50'
+                              }`}
+                            />
+                            <span className="text-[11px] font-bold tracking-wide truncate">
+                              {statusLabel}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setAutoListen((p) => !p)}
+                              title={autoListen ? 'Endelea kusikiliza imewashwa' : 'Gusa kila zamu'}
+                              aria-label="Badili hali ya kusikiliza"
+                              className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                                autoListen
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                                  : 'bg-white/10 text-white/55'
+                              }`}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isListening) {
+                                  stopListening(false);
+                                } else {
+                                  setVoiceErrorMessage(null);
+                                  startListening(false);
+                                }
+                              }}
+                              aria-label={isListening ? 'Acha kusikiliza' : 'Ongea tena'}
+                              className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                                isListening
+                                  ? 'bg-emerald-500 text-[#052418]'
+                                  : 'bg-amber-500 text-[#231400]'
+                              }`}
+                            >
+                              {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={closeVoiceMode}
+                              aria-label="Maliza maongezi ya sauti"
+                              className="w-7 h-7 rounded-full bg-white/10 hover:bg-rose-500 text-white/85 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="text-xs font-medium leading-snug text-white/92 line-clamp-3">
+                          {bubbleText}
+                        </p>
+
+                        {voicePendingConfirm && (
+                          <div className="flex gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const pending = voicePendingConfirm;
+                                setVoicePendingConfirm(null);
+                                void handleConfirmAction(pending.msgId, pending.details, false);
+                                setVoiceReplyText('Sawa, nimeghairi.');
+                                scheduleAutoListen();
+                              }}
+                              className="flex-1 min-h-[34px] rounded-xl bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Ghairi
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const pending = voicePendingConfirm;
+                                setVoicePendingConfirm(null);
+                                void handleConfirmAction(pending.msgId, pending.details, true);
+                                setVoiceActionLabel('Imethibitishwa! ✅');
+                                setTimeout(() => closeVoiceMode(), 950);
+                              }}
+                              className="flex-1 min-h-[34px] rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#052418] text-[11px] font-bold cursor-pointer"
+                            >
+                              Thibitisha
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })()}
+            </AnimatePresence>
+
             {/* Compact, Close-Anchored & Animated Comic Speech Banner */}
             <AnimatePresence mode="wait">
-              {(isFabDragging ||
-                (isFabHeld && !isHeroQuickMenuOpen) ||
-                (!isHeroQuickMenuOpen && !isOpen && (currentlySpeakingId || overrideMood || isLoading || isAsleep || showFloatingCallout))) && (() => {
+              {!isVoiceModeOpen &&
+                (isFabDragging ||
+                  (isFabHeld && !isHeroQuickMenuOpen) ||
+                  (!isHeroQuickMenuOpen && !isOpen && (currentlySpeakingId || overrideMood || isLoading || isAsleep || showFloatingCallout))) && (() => {
                 const bubbleBorderClass =
                   effectiveMood === 'payment_failed'
                     ? 'from-rose-500 via-red-400 to-orange-400'
@@ -2073,6 +2247,15 @@ export default function MayaAIChat() {
                   }
                   triggerHeroJump();
                   setIsHeroQuickMenuOpen(false);
+                  if (voiceModeOpenRef.current) {
+                    if (isListening) {
+                      stopListening(false);
+                    } else {
+                      setVoiceErrorMessage(null);
+                      startListening(false);
+                    }
+                    return;
+                  }
                   setIsOpen((prev) => !prev);
                 }, 220);
               }}
@@ -2082,6 +2265,27 @@ export default function MayaAIChat() {
                 isDockedNavActive ? 'p-0 min-w-[52px] min-h-[60px]' : 'p-1 min-w-[64px] min-h-[78px]'
               }`}
             >
+              {isVoiceModeOpen && !prefersReducedMotion && (
+                <motion.span
+                  aria-hidden="true"
+                  animate={{
+                    scale: isListening ? 1 + micLevel * 0.42 : currentlySpeakingId ? [1, 1.18, 1] : 1.04,
+                    opacity: isListening ? 0.55 : currentlySpeakingId ? [0.25, 0.5, 0.25] : 0.22,
+                  }}
+                  transition={
+                    isListening
+                      ? { duration: 0.1 }
+                      : { duration: 1.1, repeat: Infinity, ease: 'easeInOut' }
+                  }
+                  className={`pointer-events-none absolute inset-1 rounded-full -z-10 blur-md ${
+                    isListening
+                      ? 'bg-emerald-400/55'
+                      : isTranscribing || isLoading
+                      ? 'bg-amber-400/50'
+                      : 'bg-cyan-400/55'
+                  }`}
+                />
+              )}
               <PapoHeroMascot
                 role={mascotRole}
                 mood={effectiveMood}
@@ -2718,56 +2922,6 @@ export default function MayaAIChat() {
           </div>
         )}
       </AnimatePresence>
-
-      {/* DEDICATED HANDS-FREE VOICE CONVERSATION OVERLAY */}
-      <PapoVoiceOverlay
-        isOpen={isVoiceModeOpen}
-        role={mascotRole}
-        mood={effectiveMood}
-        isListening={isListening}
-        isTranscribing={isTranscribing}
-        isThinking={isLoading}
-        isSpeaking={Boolean(currentlySpeakingId)}
-        micLevel={micLevel}
-        autoListen={autoListen}
-        onToggleAutoListen={() => setAutoListen((prev) => !prev)}
-        userTranscript={liveTranscript}
-        assistantReply={voiceReplyText}
-        actionLabel={voiceActionLabel}
-        errorMessage={voiceErrorMessage}
-        pendingConfirmation={voicePendingConfirm}
-        onConfirmPending={(confirmed) => {
-          if (!voicePendingConfirm) return;
-          const pending = voicePendingConfirm;
-          setVoicePendingConfirm(null);
-          void handleConfirmAction(pending.msgId, pending.details, confirmed);
-          if (confirmed) {
-            setVoiceActionLabel('Imethibitishwa! ✅');
-            setTimeout(() => closeVoiceMode(), 950);
-          } else {
-            setVoiceReplyText('Sawa, nimeghairi ombi hilo.');
-            scheduleAutoListen();
-          }
-        }}
-        onMicPress={() => {
-          if (isListening) {
-            stopListening(false);
-          } else {
-            setVoiceErrorMessage(null);
-            startListening(true);
-          }
-        }}
-        onQuickPrompt={(prompt) => {
-          setLiveTranscript(prompt);
-          void handleSendMessage(prompt);
-        }}
-        onSwitchToChat={() => {
-          closeVoiceMode();
-          setIsOpen(true);
-        }}
-        onClose={closeVoiceMode}
-        isNightMode={isNightMode}
-      />
     </>
   );
 }

@@ -163,6 +163,18 @@ const audioAi = process.env.GEMINI_API_KEY
     })
   : null;
 
+// Shared fast Gemini client for Interactions API (voiceMode minimal thinking).
+const fastAi = process.env.GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    })
+  : null;
+
 process.on("unhandledRejection", (reason) => {
   console.error("[Server] Unhandled Promise Rejection:", reason);
 });
@@ -6192,8 +6204,154 @@ HALI YA MAONGEZI YA SAUTI (VOICE MODE ACTIVE):
           ? [...safeHistory, { role: "user", parts: currentTurnParts }]
           : [{ role: "user", parts: currentTurnParts }];
 
+      // ULTRA-FAST VOICE MODE PATH: gemini-helium + thinking_level: "minimal" + compact prompt
+      if (isVoiceMode && !validatedImage && fastAi) {
+        const fastSystemPrompt = `Wewe ni Papo Hero AI wa Papo Hapo Super App Tanzania (role: ${roleMode}).
+Jibu kwa Kiswahili (au Kiingereza ukiulizwa) kwa SENTENSI 1 FUPI SANA inayofaa kusikika kwa sauti. Usitumie markdown, orodha, au emoji nyingi.
+Eneo la sasa: ${userContext?.location || "Dar es Salaam"}. Jina: ${userContext?.userName || "Mpendwa"}.${
+          userContext?.savedPlaces?.home ? ` Nyumbani: ${userContext.savedPlaces.home}.` : ""
+        }${userContext?.savedPlaces?.work ? ` Kazini: ${userContext.savedPlaces.work}.` : ""}
+Ukiombwa kufungua huduma, kuita usafiri, kuagiza chakula, kuangalia salio, kufuatilia oda, au kutuma kifurushi, ita function sahihi mara moja. Usitekeleze malipo au dharura bila uthibitisho.`;
+
+        const voiceTools = [
+          {
+            type: "function" as const,
+            name: "openService",
+            description: "Open a page or service inside Papo Hapo Super App.",
+            parameters: {
+              type: "object",
+              properties: {
+                service: {
+                  type: "string",
+                  enum: [
+                    "home", "taxi", "daladala", "food", "mart", "parcel", "med",
+                    "stay", "fix", "mall", "print", "events", "car_rental",
+                    "papopay", "orders", "checkout", "chat", "notifications",
+                    "profile", "wakala", "papo3d", "papomap"
+                  ],
+                },
+              },
+              required: ["service"],
+            },
+          },
+          {
+            type: "function" as const,
+            name: "bookTaxi",
+            description: "Book a ride (car, boda, bajaji, ambulance, or fire).",
+            parameters: {
+              type: "object",
+              properties: {
+                pickup_location: { type: "string" },
+                destination: { type: "string" },
+                vehicle_type: { type: "string", enum: ["car", "boda", "bajaji", "ambulance", "fire"] },
+              },
+              required: ["pickup_location", "destination", "vehicle_type"],
+            },
+          },
+          {
+            type: "function" as const,
+            name: "orderFood",
+            description: "Order food or open PapoFood for the user.",
+            parameters: {
+              type: "object",
+              properties: {
+                restaurant_name: { type: "string" },
+                delivery_location: { type: "string" },
+              },
+            },
+          },
+          {
+            type: "function" as const,
+            name: "checkBalance",
+            description: "Check the user's real Papo Wallet balance and points.",
+            parameters: {
+              type: "object",
+              properties: {
+                account_type: { type: "string", enum: ["papo_wallet", "points"] },
+              },
+            },
+          },
+          {
+            type: "function" as const,
+            name: "trackOrder",
+            description: "Track user's active orders or rides.",
+            parameters: {
+              type: "object",
+              properties: { order_id: { type: "string" } },
+            },
+          },
+          {
+            type: "function" as const,
+            name: "sendParcel",
+            description: "Send a parcel via PapoSend.",
+            parameters: {
+              type: "object",
+              properties: { pickup: { type: "string" }, destination: { type: "string" } },
+            },
+          },
+          {
+            type: "function" as const,
+            name: "confirmPayment",
+            description: "Request user confirmation before making a payment.",
+            parameters: {
+              type: "object",
+              properties: {
+                amount: { type: "number" },
+                method: { type: "string", enum: ["mpesa", "mixx", "airtel_money", "papo_wallet"] },
+                user_confirmed: { type: "boolean" },
+              },
+              required: ["amount", "method", "user_confirmed"],
+            },
+          },
+        ];
+
+        const recentTurns = Array.isArray(history)
+          ? history
+              .filter((h: any) => h && (h.role === "user" || h.role === "model") && Array.isArray(h.parts))
+              .slice(-4)
+              .map((h: any) => {
+                const txt = String(h.parts?.[0]?.text || "").trim().slice(0, 220);
+                return txt ? `${h.role === "user" ? "User" : "Assistant"}: ${txt}` : "";
+              })
+              .filter(Boolean)
+              .join("\n")
+          : "";
+
+        const fastInput = recentTurns ? `${recentTurns}\nUser: ${promptText}` : promptText;
+
+        try {
+          const interaction: any = await fastAi.interactions.create({
+            model: "gemini-helium",
+            input: fastInput,
+            system_instruction: fastSystemPrompt,
+            tools: voiceTools,
+            generation_config: { thinking_level: "minimal" },
+            store: false,
+          });
+
+          const fnCalls = (interaction?.steps ?? [])
+            .filter((s: any) => s?.type === "function_call")
+            .map((s: any) => ({
+              name: s.name,
+              args: s.arguments || s.args || {},
+            }));
+          const fastReply =
+            String(interaction?.output_text || "").trim() ||
+            (fnCalls.length > 0 ? "Sawa, ninafanya hivyo sasa hivi." : "Sawa, nimekusikia. Nikusaidie nini?");
+
+          return res.json({
+            reply: fastReply,
+            functionCalls: fnCalls,
+            status: "success",
+            fast: true,
+          });
+        } catch (fastErr: any) {
+          console.warn("[Voice Fast Path Fallback]", fastErr?.message || fastErr);
+        }
+      }
+
       const response = await generateContentWithRetry(client, {
-        model: "gemini-4-hydrogen",
+        model: isVoiceMode ? "gemini-3.5-flash-lite" : "gemini-4-hydrogen",
         contents: contentsPayload,
         config: {
           systemInstruction: mayaSystemInstruction,
