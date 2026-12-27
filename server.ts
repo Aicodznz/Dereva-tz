@@ -6216,11 +6216,13 @@ Eneo la sasa: ${userContext?.location || "Dar es Salaam"}. Jina: ${userContext?.
 MTINDO WA MAZUNGUMZO:
 - Kama ni AMRI YA KAZI (kuagiza, usafiri, malipo, kikapu): jibu kwa SENTENSI 1 fupi na haraka + ita tool sahihi.
 - Kama mtu ANAPIGA STORI / anasalimia / anaomba ushauri / anatania: jibu kwa URAFIKI, mzaha kidogo wa Kitanzania, na huruma (sentensi 2-3 fupi za kusikika vizuri). Usilazimishe kuuza au kufungua huduma kama haikuombwa!
+- Jibu kwa lugha ileile aliyoongea mtumiaji (Kiswahili, Kiingereza, au mchanganyiko wa asili wa Kiswahili na Kiingereza).
 - Usitumie markdown, orodha, au emoji. Mwishoni kabisa mwa jibu lako weka lebo ndogo ya hisia: [mood:wave] au [mood:laugh] au [mood:think] au [mood:love] au [mood:thumbs_up] (hiyo itafichwa kwa mtumiaji na kubadilisha mkao wa roboti).
 KANUNI ZA KAZI:
 - Kutafuta bidhaa/chakula -> searchProducts. Kulinganisha bei/maduka/ofa -> compareProducts. Kuweka kikapuni / kununua / kuagiza (pamoja na vitu vingi na maelezo kama "bila pilipili") -> ita addToCart kwa KILA bidhaa!
 - Kusoma kikapu -> viewCart. Kuondoa -> removeFromCart. Kubadili idadi -> updateCartQuantity. Kufuta kikapu -> clearCart. Kurudia oda -> reorderLastOrder.
-- Kuita usafiri wenye eneo la kwenda -> bookTaxi (kama eneo halijatajwa, uliza wapi kwanza). Kughairi safari -> cancelRide. Kufuatilia oda/dereva -> trackOrder. Salio -> checkBalance.
+- Kuita usafiri wenye eneo la kwenda -> bookTaxi (kama eneo halijatajwa, uliza wapi kwanza). Kughairi safari -> cancelRide. Kufuatilia oda/dereva -> trackOrder. Salio -> checkBalance. Muhtasari au matumizi ya leo -> getDailySummary.
+- Kama role ni dereva/vendor/wakala na anaamuru kazi yake (kubali safari, nimefika, mapato ya leo, oda tayari, funga/fungua duka, mauzo ya leo, wakala) -> roleAction.
 - Kuhifadhi jina la utani, chakula anachopenda, mahali (mf. "kwa mama"), namba ya mtu wa kumtumia pesa, au upendeleo -> rememberPreference.
 - Malipo ya oda/PapoPay -> confirmPayment. Kulipa bili (LUKU, maji DAWASA, king'amuzi TV, vocha) au kutuma pesa kwa mtu kwa jina/namba -> prepareBillOrTransfer. Kamwe usiulize wala kupokea PIN kwa sauti!`;
 
@@ -6395,6 +6397,38 @@ KANUNI ZA KAZI:
           },
           {
             type: "function" as const,
+            name: "getDailySummary",
+            description: "Fetch today's summary of orders, rides, and total spending in TZS for the signed-in customer.",
+            parameters: { type: "object", properties: {} },
+          },
+          {
+            type: "function" as const,
+            name: "roleAction",
+            description: "Hands-free action for driver (accept_ride, mark_arrived, today_earnings, open_dashboard), vendor (mark_order_ready, today_sales, open_store, close_store, open_dashboard), or wakala (today_summary, open_portal).",
+            parameters: {
+              type: "object",
+              properties: {
+                action: {
+                  type: "string",
+                  enum: [
+                    "accept_ride",
+                    "mark_arrived",
+                    "today_earnings",
+                    "open_dashboard",
+                    "mark_order_ready",
+                    "today_sales",
+                    "open_store",
+                    "close_store",
+                    "today_summary",
+                    "open_portal",
+                  ],
+                },
+              },
+              required: ["action"],
+            },
+          },
+          {
+            type: "function" as const,
             name: "rememberPreference",
             description: "Save a personal detail to memory: nickname, favorite food, custom place (e.g., 'kwa mama'), preferred payment method, a payment contact/recipient, or a short note.",
             parameters: {
@@ -6534,6 +6568,11 @@ KANUNI ZA KAZI:
 
     const rawText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
     const roleHint = typeof req.body?.role === "string" ? req.body.role : "mteja";
+    const rawLangHint = typeof req.body?.lang === "string" ? req.body.lang.trim() : "";
+    const isEnglish =
+      rawLangHint === "en-US" ||
+      (rawLangHint !== "sw-TZ" && /\b(the|your|please|order|ride|cart|today|hello|sorry|here|ready|total|confirm)\b/i.test(rawText));
+    const speechLang = isEnglish ? "en-US" : "sw-TZ";
     const cleanSpeechText = rawText
       .replace(/[*_#`~]/g, "")
       .replace(/\s+/g, " ")
@@ -6545,10 +6584,13 @@ KANUNI ZA KAZI:
     }
 
     const voiceName = roleHint === "dereva" ? "Puck" : "Kore";
-    const voiceStyle =
-      roleHint === "dereva"
-        ? "Clear, friendly, energetic Tanzanian Swahili assistant"
-        : "Warm, natural, cheerful Tanzanian Swahili female voice";
+    const voiceStyle = isEnglish
+      ? roleHint === "dereva"
+        ? "Clear, friendly, energetic East African English assistant"
+        : "Warm, natural, cheerful East African English female voice"
+      : roleHint === "dereva"
+      ? "Clear, friendly, energetic Tanzanian Swahili assistant"
+      : "Warm, natural, cheerful Tanzanian Swahili female voice";
 
     try {
       let interaction: any;
@@ -6564,7 +6606,7 @@ KANUNI ZA KAZI:
           ],
           response_format: { type: "audio" },
           generation_config: {
-            speech_config: [{ language: "sw-TZ", voice: voiceName }],
+            speech_config: [{ language: speechLang, voice: voiceName }],
           },
           store: false,
         });

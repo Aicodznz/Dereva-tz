@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { getAuthHeaders } from '../../lib/authHeaders';
 import { playHeroSound } from '../../utils/heroSoundEffects';
+import { detectSpeechLang } from '../../lib/voiceRoleActions';
 import type { AIRole } from './mayaHelpers';
 
 interface SpeechRecognitionInstance {
@@ -237,15 +238,17 @@ export function useMayaVoice({
       }
 
       const utterance = new SpeechSynthesisUtterance(cleanText);
+      const targetLang = detectSpeechLang(cleanText);
       utterance.pitch = activeRoleRef.current === 'dereva' ? 0.95 : 1.05;
       utterance.rate = 0.98;
 
       const voices = window.speechSynthesis.getVoices();
-      const swVoice = voices.find(
-        (v) => v.lang.startsWith('sw') || v.lang.includes('sw-TZ') || v.lang.includes('sw-KE')
-      );
+      const matchedVoice =
+        targetLang === 'en-US'
+          ? voices.find((v) => v.lang.toLowerCase().startsWith('en-ke') || v.lang.toLowerCase().startsWith('en-tz') || v.lang.toLowerCase().startsWith('en-gb') || v.lang.toLowerCase().startsWith('en'))
+          : voices.find((v) => v.lang.startsWith('sw') || v.lang.includes('sw-TZ') || v.lang.includes('sw-KE'));
       const chosenVoice =
-        swVoice ||
+        matchedVoice ||
         voices.find((v) => {
           const name = v.name.toLowerCase();
           const lang = v.lang.toLowerCase();
@@ -261,9 +264,9 @@ export function useMayaVoice({
 
       if (chosenVoice) {
         utterance.voice = chosenVoice;
-        utterance.lang = chosenVoice.lang || 'sw-TZ';
+        utterance.lang = chosenVoice.lang || targetLang;
       } else {
-        utterance.lang = 'sw-TZ';
+        utterance.lang = targetLang;
       }
 
       const finish = () => {
@@ -317,7 +320,11 @@ export function useMayaVoice({
           const res = await fetch('/api/maya/tts', {
             method: 'POST',
             headers: await getAuthHeaders(),
-            body: JSON.stringify({ text: cleanText, role: activeRoleRef.current }),
+            body: JSON.stringify({
+              text: cleanText,
+              role: activeRoleRef.current,
+              lang: detectSpeechLang(cleanText),
+            }),
             signal: abortCtrl.signal,
           });
           clearTimeout(ttsTimeout);

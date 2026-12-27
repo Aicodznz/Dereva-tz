@@ -7,7 +7,7 @@ import {
   Flame, Ambulance, Wallet, HelpCircle, CornerDownLeft, Volume2, VolumeX, Pause,
   Mic, MicOff, WifiOff, Radio, Trash2, Sun, Moon, RotateCcw,
   EyeOff, Eye, ShoppingBag, Store, TrendingUp, Navigation, BarChart3, Layers,
-  ImagePlus, Home, Briefcase, Armchair, Footprints, MoonStar, ArrowUp
+  ImagePlus, Home, Briefcase, Armchair, Footprints, MoonStar, ArrowUp, Brain
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { collection, query, where, limit, onSnapshot } from 'firebase/firestore';
@@ -27,6 +27,7 @@ import {
   cancelLatestActiveRide,
   compareLiveProducts,
   estimateRideFareTsh,
+  fetchDailySummary,
   fetchUserOrdersAndRides,
   findMatchingCartItem,
   formatVehicleLabelSw,
@@ -39,16 +40,25 @@ import {
   type VoiceProductMatch,
 } from '../lib/voiceCommerce';
 import {
+  clearAllHeroMemory,
   findSavedRecipient,
   formatMemoryForPrompt,
   loadHeroMemory,
   rememberHeroPreference,
+  removeHeroMemoryEntry,
+  syncHeroMemoryFromCloud,
   type HeroPersonalMemory,
 } from '../lib/heroMemory';
+import {
+  executeDriverVoiceAction,
+  executeVendorVoiceAction,
+  executeWakalaVoiceAction,
+} from '../lib/voiceRoleActions';
+import HeroMemoryPanel from './maya/HeroMemoryPanel';
 
 interface VoicePendingConfirmation {
   msgId: string;
-  type: 'payment' | 'booking' | 'food' | 'clear_cart' | 'cancel_ride' | 'bill';
+  type: 'payment' | 'booking' | 'food' | 'clear_cart' | 'cancel_ride' | 'bill' | 'close_store';
   title: string;
   details: Record<string, unknown>;
 }
@@ -112,13 +122,26 @@ export default function MayaAIChat() {
   const [pendingImage, setPendingImage] = useState<{ previewUrl: string; base64: string; mimeType: string } | null>(null);
   const [savedPlaces, setSavedPlaces] = useState<SavedPlaces>(() => loadSavedPlacesFromStorage(user?.uid));
   const [heroMemory, setHeroMemory] = useState<HeroPersonalMemory>(() => loadHeroMemory(user?.uid));
+  const [showMemoryPanel, setShowMemoryPanel] = useState(false);
   const heroMemoryRef = useRef<HeroPersonalMemory>(heroMemory);
   heroMemoryRef.current = heroMemory;
   const [storyPoseOverride, setStoryPoseOverride] = useState<HeroPoseMode | null>(null);
   const storyPoseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     setHeroMemory(loadHeroMemory(user?.uid));
+    if (user?.uid) {
+      void syncHeroMemoryFromCloud(user.uid).then((synced) => {
+        if (!cancelled) {
+          heroMemoryRef.current = synced;
+          setHeroMemory(synced);
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [user?.uid]);
 
   useEffect(() => {
@@ -1732,6 +1755,59 @@ export default function MayaAIChat() {
               navigateForAction('/papopay', undefined, 'papo_pay', 'PapoPay');
               didScheduleNav = true;
             }
+          } else if (fc.name === 'getDailySummary') {
+            if (!user?.uid) {
+              mayaResponseText = 'Tafadhali ingia kwenye akaunti yako kwanza ili nikusomee muhtasari wa leo.';
+            } else {
+              const summary = await fetchDailySummary(user.uid);
+              mayaResponseText = summary.summarySw;
+              setVoiceActionLabel(`Leo: TSH ${summary.grandTotal.toLocaleString('en-US')}`);
+              triggerHeroMood('papo_pay', mayaResponseText, 5500);
+            }
+          } else if (fc.name === 'roleAction') {
+            const act = String(fc.args?.action || '');
+            const isWakalaPage = location.pathname.toLowerCase().includes('/wakala');
+            if (activeRole === 'dereva') {
+              const roleRes = await executeDriverVoiceAction(
+                user?.uid || '',
+                act as 'mark_arrived' | 'today_earnings' | 'open_dashboard' | 'accept_ride'
+              );
+              mayaResponseText = roleRes.reply;
+              setVoiceActionLabel(roleRes.reply);
+              if (roleRes.route) {
+                navigateForAction(roleRes.route, undefined, 'papo_ride', 'Dereva');
+                didScheduleNav = true;
+              }
+            } else if (activeRole === 'vendor') {
+              if (act === 'close_store') {
+                pendingConf = {
+                  type: 'close_store',
+                  title: 'Funga duka lako kwa muda?',
+                  details: { action: 'close_store' },
+                };
+                mayaResponseText = 'Una uhakika unataka kufunga duka lako kwa muda? Sema ndiyo nithibitishe.';
+              } else {
+                const roleRes = await executeVendorVoiceAction(
+                  user?.uid || '',
+                  act as 'mark_order_ready' | 'today_sales' | 'open_store' | 'open_dashboard'
+                );
+                mayaResponseText = roleRes.reply;
+                setVoiceActionLabel(roleRes.reply);
+                if (roleRes.route) {
+                  navigateForAction(roleRes.route, undefined, 'papo_food', 'Duka Lako');
+                  didScheduleNav = true;
+                }
+              }
+            } else if (isWakalaPage || act === 'today_summary' || act === 'open_portal') {
+              const roleRes = executeWakalaVoiceAction(act === 'today_summary' ? 'today_summary' : 'open_portal');
+              mayaResponseText = roleRes.reply;
+              if (roleRes.route) {
+                navigateForAction(roleRes.route, undefined, 'papo_pay', 'Wakala');
+                didScheduleNav = true;
+              }
+            } else {
+              mayaResponseText = 'Amri hii ni ya akaunti ya Dereva, Muuzaji au Wakala.';
+            }
           }
         }
 
@@ -1778,20 +1854,97 @@ export default function MayaAIChat() {
     } catch (err: any) {
       setIsLoading(false);
       const offlineRes = parseOfflineVoiceCommand(text);
-      const newOfflineId = `maya-fallback-${Date.now()}`;
+      let offlineReply = offlineRes.reply;
+      let offlinePending: any = undefined;
+      let offlineNav = false;
 
+      if (Array.isArray(offlineRes.functionCalls) && offlineRes.functionCalls.length > 0) {
+        const fc = offlineRes.functionCalls[0];
+        if (fc.name === 'viewCart') {
+          offlineReply = summarizeCartSw(cartItems, cartTotalAmount);
+        } else if (fc.name === 'clearCart') {
+          if (cartItems.length === 0) {
+            offlineReply = 'Kikapu chako tayari kiko wazi.';
+          } else {
+            offlinePending = {
+              type: 'clear_cart',
+              title: `Futa vitu vyote (${cartCount}) kikapuni?`,
+              details: { action: 'clear_cart' },
+            };
+          }
+        } else if (fc.name === 'openService' && fc.args?.service) {
+          const target = resolveServiceRoute(String(fc.args.service));
+          if (target) {
+            navigateForAction(target.route, target.event, target.mood, target.label);
+            offlineNav = true;
+          }
+        } else if (fc.name === 'checkBalance') {
+          navigateForAction('/papopay', undefined, 'papo_pay', 'PapoPay');
+          offlineNav = true;
+        } else if (fc.name === 'bookTaxi' && (fc.args?.vehicle_type === 'ambulance' || fc.args?.vehicle_type === 'fire')) {
+          offlinePending = {
+            type: 'booking',
+            title: fc.args.vehicle_type === 'ambulance' ? 'Thibitisha Wito wa Ambulansi' : 'Thibitisha Wito wa Zimamoto',
+            details: fc.args,
+          };
+        } else if (fc.name === 'getDailySummary' && user?.uid) {
+          const summary = await fetchDailySummary(user.uid);
+          offlineReply = summary.summarySw;
+        } else if (fc.name === 'roleAction' && fc.args?.action) {
+          const act = String(fc.args.action);
+          if (activeRole === 'dereva') {
+            const roleRes = await executeDriverVoiceAction(user?.uid || '', act as any);
+            offlineReply = roleRes.reply;
+            if (roleRes.route) {
+              navigateForAction(roleRes.route, undefined, 'papo_ride', 'Dereva');
+              offlineNav = true;
+            }
+          } else if (activeRole === 'vendor') {
+            if (act === 'close_store') {
+              offlinePending = { type: 'close_store', title: 'Funga duka lako kwa muda?', details: { action: 'close_store' } };
+            } else {
+              const roleRes = await executeVendorVoiceAction(user?.uid || '', act as any);
+              offlineReply = roleRes.reply;
+              if (roleRes.route) {
+                navigateForAction(roleRes.route, undefined, 'papo_food', 'Duka Lako');
+                offlineNav = true;
+              }
+            }
+          } else if (location.pathname.toLowerCase().includes('/wakala') || act === 'today_summary' || act === 'open_portal') {
+            const roleRes = executeWakalaVoiceAction(act === 'today_summary' ? 'today_summary' : 'open_portal');
+            offlineReply = roleRes.reply;
+            if (roleRes.route) {
+              navigateForAction(roleRes.route, undefined, 'papo_pay', 'Wakala');
+              offlineNav = true;
+            }
+          }
+        }
+      }
+
+      const newOfflineId = `maya-fallback-${Date.now()}`;
       const fallbackMsg: Message = {
         id: newOfflineId,
         sender: 'maya',
-        text: `📡 [Local Swahili AI Engine]\n\n${offlineRes.reply}`,
+        text: offlineReply,
         timestamp: new Date(),
-        functionCalls: offlineRes.functionCalls
+        functionCalls: offlineRes.functionCalls,
+        pendingConfirmation: offlinePending,
       };
 
       setMessages(prev => [...prev, fallbackMsg]);
-      if (voiceModeOpenRef.current) setVoiceReplyText(offlineRes.reply);
+      if (voiceModeOpenRef.current) {
+        setVoiceReplyText(offlineReply);
+        if (offlinePending) {
+          setVoicePendingConfirm({
+            msgId: newOfflineId,
+            type: offlinePending.type,
+            title: offlinePending.title,
+            details: offlinePending.details || {},
+          });
+        }
+      }
       if (autoVoiceEnabledRef.current || voiceModeOpenRef.current) {
-        speakText(offlineRes.reply, newOfflineId, scheduleAutoListen);
+        speakText(offlineReply, newOfflineId, !offlineNav ? scheduleAutoListen : undefined);
       }
     }
   };
@@ -1823,6 +1976,14 @@ export default function MayaAIChat() {
           setVoiceActionLabel('Kikapu kimefutwa');
           speakText('Sawa, nimefuta vitu vyote kwenye kikapu.', `confirm-clear-${Date.now()}`, scheduleAutoListen);
         }
+      } else if (details.action === 'close_store') {
+        void (async () => {
+          const res = await executeVendorVoiceAction(user?.uid || '', 'close_store');
+          setVoiceActionLabel(res.reply);
+          if (voiceModeOpenRef.current) {
+            speakText(res.reply, `confirm-close-store-${Date.now()}`, scheduleAutoListen);
+          }
+        })();
       } else if (details.action === 'cancel_ride') {
         void (async () => {
           const res = await cancelLatestActiveRide(user?.uid || '');
@@ -3067,6 +3228,22 @@ export default function MayaAIChat() {
                       {autoVoiceEnabled ? <Volume2 className="w-3.5 h-3.5 animate-pulse" /> : <VolumeX className="w-3.5 h-3.5" />}
                     </button>
 
+                    {/* MEMORY MANAGER BUTTON */}
+                    <button
+                      onClick={() => setShowMemoryPanel((p) => !p)}
+                      className={`p-1.5 rounded-full transition-all ${
+                        showMemoryPanel
+                          ? 'text-cyan-300 bg-cyan-500/20'
+                          : themeMode === 'dark'
+                          ? 'text-cyan-300/80 hover:bg-white/10'
+                          : 'text-cyan-700 hover:bg-slate-200'
+                      }`}
+                      title="Ninachokumbuka"
+                      aria-label="Fungua kumbukumbu ya Papo Hero"
+                    >
+                      <Brain className="w-3.5 h-3.5" />
+                    </button>
+
                     {/* CLEAR MESSAGES BUTTON */}
                     <button
                       onClick={() => setShowClearConfirm(true)}
@@ -3094,6 +3271,26 @@ export default function MayaAIChat() {
                   </button>
                 </div>
               </div>
+
+              {showMemoryPanel && (
+                <HeroMemoryPanel
+                  memory={heroMemory}
+                  onRemoveItem={(kind, keyOrValue) => {
+                    setHeroMemory((prev) => {
+                      const updated = removeHeroMemoryEntry(user?.uid, prev, kind, keyOrValue);
+                      heroMemoryRef.current = updated;
+                      return updated;
+                    });
+                  }}
+                  onClearAll={() => {
+                    const cleared = clearAllHeroMemory(user?.uid);
+                    heroMemoryRef.current = cleared;
+                    setHeroMemory(cleared);
+                    toast.success('Kumbukumbu zote zimefutwa.');
+                  }}
+                  onClose={() => setShowMemoryPanel(false)}
+                />
+              )}
 
               {/* AUTOMATIC AI ROLE INDICATOR */}
               <div className={`px-4 py-2 border-b flex items-center justify-between gap-2 overflow-x-auto no-scrollbar ${

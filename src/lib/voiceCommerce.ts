@@ -457,3 +457,86 @@ export async function cancelLatestActiveRide(uid: string): Promise<{ ok: boolean
     return { ok: false };
   }
 }
+
+export interface VoiceDailySummary {
+  ordersCount: number;
+  ordersTotal: number;
+  ridesCount: number;
+  ridesTotal: number;
+  grandTotal: number;
+  summarySw: string;
+}
+
+export async function fetchDailySummary(uid: string): Promise<VoiceDailySummary> {
+  const empty: VoiceDailySummary = {
+    ordersCount: 0,
+    ordersTotal: 0,
+    ridesCount: 0,
+    ridesTotal: 0,
+    grandTotal: 0,
+    summarySw: 'Leo bado huna oda wala safari iliyokamilika.',
+  };
+  if (!uid) return empty;
+
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const todayStartMs = start.getTime();
+
+  try {
+    const [ordersSnap, ridesCustSnap, ridesPassSnap] = await Promise.all([
+      getDocs(query(collection(db, 'orders'), where('customerId', '==', uid), limit(30))).catch(() => null),
+      getDocs(query(collection(db, 'rides'), where('customerId', '==', uid), limit(25))).catch(() => null),
+      getDocs(query(collection(db, 'rides'), where('passengerId', '==', uid), limit(25))).catch(() => null),
+    ]);
+
+    let ordersCount = 0;
+    let ordersTotal = 0;
+    if (ordersSnap && !ordersSnap.empty) {
+      for (const d of ordersSnap.docs) {
+        const data = d.data() as Record<string, unknown>;
+        const ts = toTimestampMs(data.createdAt || data.timestamp);
+        const status = String(data.status || '').toLowerCase();
+        if (ts >= todayStartMs && status !== 'cancelled') {
+          ordersCount += 1;
+          ordersTotal += Number(data.totalAmount ?? data.total ?? 0);
+        }
+      }
+    }
+
+    const rideMap = new Map<string, Record<string, unknown>>();
+    if (ridesCustSnap && !ridesCustSnap.empty) {
+      for (const d of ridesCustSnap.docs) rideMap.set(d.id, d.data() as Record<string, unknown>);
+    }
+    if (ridesPassSnap && !ridesPassSnap.empty) {
+      for (const d of ridesPassSnap.docs) rideMap.set(d.id, d.data() as Record<string, unknown>);
+    }
+
+    let ridesCount = 0;
+    let ridesTotal = 0;
+    for (const data of rideMap.values()) {
+      const ts = toTimestampMs(data.createdAt || data.timestamp);
+      const status = String(data.status || '').toLowerCase();
+      if (ts >= todayStartMs && status !== 'cancelled') {
+        ridesCount += 1;
+        ridesTotal += Number(data.fare ?? data.price ?? 0);
+      }
+    }
+
+    const grandTotal = Math.round(ordersTotal + ridesTotal);
+    const summarySw =
+      ordersCount === 0 && ridesCount === 0
+        ? 'Leo bado hujafanya oda wala safari.'
+        : `Muhtasari wa leo: oda ${ordersCount} (TSH ${Math.round(ordersTotal).toLocaleString('en-US')}) na safari ${ridesCount} (TSH ${Math.round(ridesTotal).toLocaleString('en-US')}). Jumla ni TSH ${grandTotal.toLocaleString('en-US')}.`;
+
+    return {
+      ordersCount,
+      ordersTotal: Math.round(ordersTotal),
+      ridesCount,
+      ridesTotal: Math.round(ridesTotal),
+      grandTotal,
+      summarySw,
+    };
+  } catch {
+    return empty;
+  }
+}

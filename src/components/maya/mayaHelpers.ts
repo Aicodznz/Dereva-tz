@@ -235,6 +235,18 @@ export const parseOfflineVoiceCommandText = (
   const lower = text.toLowerCase();
 
   if (activeRole === 'dereva') {
+    if (lower.includes('nimefika') || lower.includes('arrived')) {
+      return {
+        reply: 'Ninajaribu kuweka hali ya kuwa umefika eneo la abiria.',
+        functionCalls: [{ name: 'roleAction', args: { action: 'mark_arrived' } }],
+      };
+    }
+    if (lower.includes('kubali') || lower.includes('accept')) {
+      return {
+        reply: 'Ninafungua dashibodi ya dereva ukubali safari mpya.',
+        functionCalls: [{ name: 'roleAction', args: { action: 'accept_ride' } }],
+      };
+    }
     if (lower.includes('maombi') || lower.includes('wapi') || lower.includes('abiria') || lower.includes('hotspot')) {
       return {
         reply: `Habari Dereva ${userName}! Kulingana na eneo lako la **${userLocation}**, maeneo yenye maombi mengi ya usafiri hivi sasa ni:\n1. 📍 **Kariakoo Sokoni** (Maombi mengi ya Boda & Bajaji)\n2. ✈️ **Uwanja wa Ndege (JNIA)** (Maombi ya Taxi/Gari)\n3. 🚌 **Stendi Kuu ya Mbezi Magufuli**\n4. 🏢 **Posta Mpya & Mlimani City**`,
@@ -243,8 +255,8 @@ export const parseOfflineVoiceCommandText = (
     }
     if (lower.includes('mapato') || lower.includes('faida') || lower.includes('pesa') || lower.includes('hesabu')) {
       return {
-        reply: `Ili kuongeza mapato ya leo, Dereva ${userName}:\n- Fanya kazi nyakati za Asubuhi (SAA 12:00 - 3:00) na Jioni (SAA 10:00 - 2:00 Usiku).\n- Kaa karibu na vituo vya usafiri au migahawa yenye maagizo ya chakula.\n- Hakikisha unampa mteja tabasamu na usafi kupata nyota 5 na tip!`,
-        functionCalls: [],
+        reply: `Ninakagua mapato yako ya leo ya dereva.`,
+        functionCalls: [{ name: 'roleAction', args: { action: 'today_earnings' } }],
       };
     }
     if (lower.includes('mafuta') || lower.includes('fuel')) {
@@ -256,10 +268,28 @@ export const parseOfflineVoiceCommandText = (
   }
 
   if (activeRole === 'vendor') {
+    if (lower.includes('tayari') || lower.includes('ready')) {
+      return {
+        reply: 'Ninaweka oda yako ya hivi karibuni kuwa tayari.',
+        functionCalls: [{ name: 'roleAction', args: { action: 'mark_order_ready' } }],
+      };
+    }
+    if (lower.includes('funga duka') || lower.includes('close store')) {
+      return {
+        reply: 'Ninakuomba uthibitishe kufunga duka lako.',
+        functionCalls: [{ name: 'roleAction', args: { action: 'close_store' } }],
+      };
+    }
+    if (lower.includes('fungua duka') || lower.includes('open store')) {
+      return {
+        reply: 'Ninafungua duka lako sasa hivi.',
+        functionCalls: [{ name: 'roleAction', args: { action: 'open_store' } }],
+      };
+    }
     if (lower.includes('mauzo') || lower.includes('oda') || lower.includes('sales')) {
       return {
-        reply: `Habari Mfanyabiashara ${userName}! Kuchanganua mauzo yako ya leo:\n- Saa za mchana (SAA 6:00 - 8:00) na jioni ndizo zenye maagizo mengi zaidi.\n- Weka 'Papo Discount 10%' kwenye vyakula vya mchana ili kuleta wateja wapya kwenye duka lako!`,
-        functionCalls: [],
+        reply: 'Ninakagua mauzo na oda zako za leo.',
+        functionCalls: [{ name: 'roleAction', args: { action: 'today_sales' } }],
       };
     }
     if (lower.includes('stoki') || lower.includes('inventory') || lower.includes('bidhaa')) {
@@ -268,6 +298,48 @@ export const parseOfflineVoiceCommandText = (
         functionCalls: [],
       };
     }
+  }
+
+  if (lower.includes('wakala') || (lower.includes('kamisheni') && activeRole !== 'dereva' && activeRole !== 'vendor')) {
+    return {
+      reply: 'Ninafungua Wakala Portal ukague kamisheni zako za leo.',
+      functionCalls: [{ name: 'roleAction', args: { action: 'today_summary' } }],
+    };
+  }
+
+  if (lower.includes('nina nini kikapuni') || lower.includes('soma kikapu') || lower.includes('view cart') || lower.includes('what is in my cart')) {
+    return {
+      reply: 'Ninasoma vitu vilivyomo kwenye kikapu chako.',
+      functionCalls: [{ name: 'viewCart', args: {} }],
+    };
+  }
+
+  if (lower.includes('futa kikapu') || lower.includes('empty cart') || lower.includes('clear cart')) {
+    return {
+      reply: 'Una uhakika unataka kufuta vitu vyote kwenye kikapu?',
+      functionCalls: [{ name: 'clearCart', args: {} }],
+    };
+  }
+
+  if (lower.includes('rudia oda') || lower.includes('reorder')) {
+    return {
+      reply: 'Ninajaribu kurudia oda yako ya mwisho.',
+      functionCalls: [{ name: 'reorderLastOrder', args: { confirm: true } }],
+    };
+  }
+
+  if (lower.includes('muhtasari wa leo') || lower.includes('nimetumia') || lower.includes('matumizi') || lower.includes('daily summary') || lower.includes('spent today')) {
+    return {
+      reply: 'Ninakusomea muhtasari wako wa leo.',
+      functionCalls: [{ name: 'getDailySummary', args: {} }],
+    };
+  }
+
+  if (lower.includes('oda zangu') || lower.includes('maagizo yangu') || lower.includes('my orders')) {
+    return {
+      reply: 'Ninafungua ukurasa wa oda zako.',
+      functionCalls: [{ name: 'openService', args: { service: 'orders' } }],
+    };
   }
 
   if (lower.includes('niko wapi') || lower.includes('location') || lower.includes('nilipo')) {
@@ -279,8 +351,22 @@ export const parseOfflineVoiceCommandText = (
 
   if (lower.includes('salio') || lower.includes('balance') || lower.includes('papo wallet')) {
     return {
-      reply: `Nimekagua salio lako la Papo Wallet, ${userName}: Una TSH 45,500 na pointi 280.`,
+      reply: 'Ninafungua PapoPay ukague salio lako halisi.',
       functionCalls: [{ name: 'checkBalance', args: { account_type: 'papo_wallet' } }],
+    };
+  }
+
+  if (lower.includes('ambulansi') || lower.includes('ambulance') || lower.includes('dharura') || lower.includes('emergency')) {
+    return {
+      reply: `⚠️ Wito wa Dharura: Nimeandaa wito wa Ambulansi kuja ${userLocation}. Thibitisha hapa chini.`,
+      functionCalls: [{ name: 'bookTaxi', args: { vehicle_type: 'ambulance', pickup_location: userLocation, destination: 'Hospitali ya Rufaa' } }],
+    };
+  }
+
+  if (lower.includes('zimamoto') || lower.includes('moto') || lower.includes('fire')) {
+    return {
+      reply: `⚠️ Wito wa Zimamoto: Nimeandaa wito kuja ${userLocation}. Thibitisha hapa chini.`,
+      functionCalls: [{ name: 'bookTaxi', args: { vehicle_type: 'fire', pickup_location: userLocation, destination: userLocation } }],
     };
   }
 
@@ -288,19 +374,12 @@ export const parseOfflineVoiceCommandText = (
     const vType = lower.includes('boda') ? 'boda' : lower.includes('bajaji') ? 'bajaji' : 'car';
     return {
       reply: `Nimeandaa usafiri wa ${vType.toUpperCase()} kuanzia **${userLocation}**. Nitakuelekeza kwenye ukurasa wa usafiri ili kukamilisha.`,
-      functionCalls: [{ name: 'bookTaxi', args: { vehicle_type: vType, pickup_location: userLocation, destination: 'Kariakoo' } }],
-    };
-  }
-
-  if (lower.includes('ambulansi') || lower.includes('ambulance')) {
-    return {
-      reply: `⚠️ *Wito wa Dharura wa Ambulansi*:\nNimeandaa wito wa Ambulansi kuja eneo la **${userLocation}**. Thibitisha hapa chini ili gari na madaktari vianze safari.`,
-      functionCalls: [{ name: 'bookTaxi', args: { vehicle_type: 'ambulance', pickup_location: userLocation, destination: 'Hospitali ya Rufaa' } }],
+      functionCalls: [{ name: 'bookTaxi', args: { vehicle_type: vType, pickup_location: userLocation, destination: '' } }],
     };
   }
 
   return {
-    reply: `Habari ${userName}! Nimepata sauti yako: "${text}". Mimi ni AI ya Papo Hapo (${activeRole.toUpperCase()}). Ninawezaje kukusaidia zaidi hapa **${userLocation}**?`,
+    reply: `Mtandao uko chini kidogo, ${userName}, lakini bado naweza kusoma kikapu, kufungua oda, usafiri au PapoPay. Niambie nifanye lipi.`,
     functionCalls: [],
   };
 };
