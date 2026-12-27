@@ -413,6 +413,7 @@ export interface MoodSpeechTextParams {
   activeNavTabTip: string | null;
   effectiveMood: HeroMood;
   isNightMode: boolean;
+  isWakalaRoute?: boolean;
   calloutIndex: number;
 }
 
@@ -429,6 +430,7 @@ export const getMoodSpeechTextForState = (params: MoodSpeechTextParams): string 
     activeNavTabTip,
     effectiveMood,
     isNightMode,
+    isWakalaRoute,
     calloutIndex,
   } = params;
 
@@ -443,6 +445,9 @@ export const getMoodSpeechTextForState = (params: MoodSpeechTextParams): string 
   if (isDockedNavActive && heroPosture === 'walk' && activeNavTabTip && effectiveMood === 'idle') {
     return activeNavTabTip;
   }
+  if (isWakalaRoute && effectiveMood === 'idle') {
+    return 'Karibu Wakala! Kagua Float na faida ya leo 💼';
+  }
   switch (effectiveMood) {
     case 'welcome':
       return isNightMode ? 'Usiku mwema! 👋✨' : 'Karibu Papo Hapo! 👋';
@@ -451,13 +456,13 @@ export const getMoodSpeechTextForState = (params: MoodSpeechTextParams): string 
     case 'payment_failed':
       return 'Malipo hayakukamilika — hakiki salio/namba ujaribu tena 💡';
     case 'papo_ride':
-      return 'Twende safari na PapoRide! 🚖';
+      return 'Gusa kutafuta Boda / Taxi ya karibu 🚖';
     case 'papo_daladala':
       return 'Live GPS na nauli za Daladala! 🚌';
     case 'papo_pay':
-      return 'Lipa haraka kwa PapoPay! 💳';
+      return 'Lipa salama kwa PIN au Face ID! 💳';
     case 'papo_food':
-      return 'Mpishi wa PapoFood yuko tayari! 🍲';
+      return 'Njaa? Agiza chakula moto sasa 🍲';
     case 'papo_mart':
       return 'Karibu PapoMart! Bidhaa fresh za sokoni 🛒';
     case 'papo_send':

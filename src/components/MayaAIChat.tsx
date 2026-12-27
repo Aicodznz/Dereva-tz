@@ -1246,6 +1246,9 @@ export default function MayaAIChat() {
     ? 'sleeping'
     : routeMood || 'idle';
 
+  const isWakalaRoute = location.pathname.toLowerCase().includes('/wakala');
+  const mascotRole = isWakalaRoute ? 'wakala' : activeRole;
+
   const getMoodSpeechText = (): string =>
     getMoodSpeechTextForState({
       isFabDragging,
@@ -1261,6 +1264,7 @@ export default function MayaAIChat() {
       activeNavTabTip,
       effectiveMood,
       isNightMode,
+      isWakalaRoute,
       calloutIndex,
     });
 
@@ -1548,6 +1552,17 @@ export default function MayaAIChat() {
                       >
                         <Car className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         <span>Ita Boda / Taxi</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsHeroQuickMenuOpen(false);
+                          navigate('/service/chakula');
+                        }}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
+                      >
+                        <Utensils className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                        <span>Agiza Chakula</span>
                       </button>
                       <button
                         type="button"
@@ -1888,40 +1903,23 @@ export default function MayaAIChat() {
                 isDockedNavActive ? 'p-0 min-w-[52px] min-h-[60px]' : 'p-1 min-w-[64px] min-h-[78px]'
               }`}
             >
-              <div className="sm:hidden">
-                <PapoHeroMascot
-                  role={activeRole}
-                  mood={effectiveMood}
-                  size={isDockedNavActive ? 48 : 60}
-                  animate={!isOpen}
-                  isSpeaking={Boolean(currentlySpeakingId)}
-                  isDragging={isFabDragging}
-                  isHeld={isFabHeld}
-                  isWalking={isDockedNavActive && isActivelyWalking}
-                  isSitting={isSittingActive}
-                  isNightMode={isNightMode}
-                  justLanded={justLanded}
-                  isJumping={isJumping}
-                  eyeOffset={eyeOffset}
-                  facing={isDockedNavActive ? walkFacing : 'right'}
-                />
-              </div>
-              <div className="hidden sm:block">
-                <PapoHeroMascot
-                  role={activeRole}
-                  mood={effectiveMood}
-                  size={74}
-                  animate={!isOpen}
-                  isSpeaking={Boolean(currentlySpeakingId)}
-                  isDragging={isFabDragging}
-                  isHeld={isFabHeld}
-                  isSitting={isSittingActive}
-                  isNightMode={isNightMode}
-                  justLanded={justLanded}
-                  isJumping={isJumping}
-                  eyeOffset={eyeOffset}
-                />
-              </div>
+              <PapoHeroMascot
+                role={mascotRole}
+                mood={effectiveMood}
+                size={isMobileViewport ? (isDockedNavActive ? 54 : 68) : 88}
+                animate={!isOpen}
+                isSpeaking={Boolean(currentlySpeakingId)}
+                isDragging={isFabDragging}
+                isHeld={isFabHeld}
+                isWaving={isFabHeld}
+                isWalking={isDockedNavActive && isActivelyWalking}
+                isSitting={isSittingActive}
+                isNightMode={isNightMode}
+                justLanded={justLanded}
+                isJumping={isJumping}
+                eyeOffset={eyeOffset}
+                facing={isDockedNavActive ? walkFacing : 'right'}
+              />
 
               {!isDockedNavActive && currentlySpeakingId && (
                 <span className="-mt-1.5 inline-flex items-center justify-center p-1 rounded-full bg-[#151B30] text-amber-300 border border-cyan-400/50 shadow-md">
@@ -1947,7 +1945,7 @@ export default function MayaAIChat() {
           title="Onyesha Papo Hero AI"
           className="fixed bottom-20 left-0 z-[160] flex items-center justify-center pl-1 pr-2 py-1 rounded-r-2xl bg-[#151B30]/95 hover:bg-[#151B30] text-white border-y border-r border-cyan-400/40 shadow-xl backdrop-blur-md cursor-pointer min-h-[44px]"
         >
-          <PapoHeroMascot role={activeRole} variant="peek" size={34} animate={false} />
+          <PapoHeroMascot role={mascotRole} variant="peek" size={34} animate={false} />
         </motion.button>
       )}
       </AnimatePresence>
@@ -2017,13 +2015,15 @@ export default function MayaAIChat() {
               }`}>
                 {/* LEFT: AVATAR & INFO */}
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 bg-[#151B30]/10 dark:bg-white/5 border border-orange-500/20 overflow-visible">
+                  <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 bg-[#0B1220] border border-cyan-400/35 shadow-inner overflow-hidden" title="Zungusha 360° kwa kidole">
                     <PapoHeroMascot
-                      role={activeRole}
+                      role={mascotRole}
                       mood={effectiveMood === 'sleeping' ? 'idle' : effectiveMood}
-                      size={36}
+                      variant="peek"
+                      size={40}
                       animate={isOpen}
                       isSpeaking={Boolean(currentlySpeakingId)}
+                      interactiveSpin
                     />
                   </div>
                   <div className="min-w-0">

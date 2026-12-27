@@ -84,7 +84,18 @@ export default defineConfig(({mode}) => {
     },
     optimizeDeps: {
       entries: ['index.html'],
-      include: ['react', 'react-dom', 'motion/react', 'lucide-react', 'react-router-dom'],
+      include: [
+        'react',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-dom',
+        'react-dom/client',
+        'motion/react',
+        'lucide-react',
+        'react-router-dom',
+        'three',
+        'three/examples/jsm/environments/RoomEnvironment.js',
+      ],
     },
     server: {
       // HMR is disabled in AI Studio to prevent WebSocket port collisions and watcher stalls during edits.
