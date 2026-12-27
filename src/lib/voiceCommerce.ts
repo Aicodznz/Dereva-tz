@@ -264,6 +264,29 @@ export async function searchLiveProducts(rawQuery: string): Promise<VoiceProduct
   }
 }
 
+export interface VoiceCompareOption extends VoiceProductMatch {
+  discountPercent?: number;
+}
+
+export async function compareLiveProducts(rawQuery: string): Promise<VoiceCompareOption[]> {
+  const matches = await searchLiveProducts(rawQuery);
+  if (matches.length === 0) return [];
+
+  // Prefer distinct vendors so the user can actually compare shops/prices
+  const byVendor = new Map<string, VoiceCompareOption>();
+  for (const item of matches) {
+    const key = item.vendorId || item.vendorName || item.id;
+    const existing = byVendor.get(key);
+    if (!existing || item.price < existing.price) {
+      byVendor.set(key, { ...item });
+    }
+  }
+  const unique = Array.from(byVendor.values());
+  const pool = unique.length >= 2 ? unique : matches.map((m) => ({ ...m }));
+  pool.sort((a, b) => a.price - b.price);
+  return pool.slice(0, 3);
+}
+
 export async function fetchUserOrdersAndRides(uid: string): Promise<{
   latestOrder: VoiceOrderSummary | null;
   latestRide: VoiceRideSummary | null;
@@ -349,7 +372,8 @@ export function isSpokenNegative(text: string): boolean {
 export function resolveSavedPlaceAddress(
   rawPlace: string | undefined,
   savedPlaces: { home?: string; work?: string },
-  currentLocation: string
+  currentLocation: string,
+  customPlaces?: Record<string, string>
 ): string {
   const val = String(rawPlace || '').trim();
   const lower = val.toLowerCase();
@@ -361,6 +385,13 @@ export function resolveSavedPlaceAddress(
   }
   if (lower.includes('kazini') || lower === 'work' || lower === 'ofisini') {
     return savedPlaces.work || val;
+  }
+  if (customPlaces) {
+    for (const [k, addr] of Object.entries(customPlaces)) {
+      if (k && addr && (lower.includes(k.toLowerCase()) || k.toLowerCase().includes(lower))) {
+        return addr;
+      }
+    }
   }
   return val;
 }

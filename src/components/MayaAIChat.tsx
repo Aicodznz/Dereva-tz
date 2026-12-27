@@ -25,6 +25,7 @@ import { useMayaVoice } from './maya/useMayaVoice';
 import { compressImageForMaya, matchDirectNavCommand, resolveServiceRoute } from './maya/mayaCommands';
 import {
   cancelLatestActiveRide,
+  compareLiveProducts,
   estimateRideFareTsh,
   fetchUserOrdersAndRides,
   findMatchingCartItem,
@@ -37,10 +38,17 @@ import {
   summarizeCartSw,
   type VoiceProductMatch,
 } from '../lib/voiceCommerce';
+import {
+  findSavedRecipient,
+  formatMemoryForPrompt,
+  loadHeroMemory,
+  rememberHeroPreference,
+  type HeroPersonalMemory,
+} from '../lib/heroMemory';
 
 interface VoicePendingConfirmation {
   msgId: string;
-  type: 'payment' | 'booking' | 'food' | 'clear_cart' | 'cancel_ride';
+  type: 'payment' | 'booking' | 'food' | 'clear_cart' | 'cancel_ride' | 'bill';
   title: string;
   details: Record<string, unknown>;
 }
@@ -103,6 +111,21 @@ export default function MayaAIChat() {
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [pendingImage, setPendingImage] = useState<{ previewUrl: string; base64: string; mimeType: string } | null>(null);
   const [savedPlaces, setSavedPlaces] = useState<SavedPlaces>(() => loadSavedPlacesFromStorage(user?.uid));
+  const [heroMemory, setHeroMemory] = useState<HeroPersonalMemory>(() => loadHeroMemory(user?.uid));
+  const heroMemoryRef = useRef<HeroPersonalMemory>(heroMemory);
+  heroMemoryRef.current = heroMemory;
+  const [storyPoseOverride, setStoryPoseOverride] = useState<HeroPoseMode | null>(null);
+  const storyPoseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setHeroMemory(loadHeroMemory(user?.uid));
+  }, [user?.uid]);
+
+  useEffect(() => {
+    return () => {
+      if (storyPoseTimerRef.current) clearTimeout(storyPoseTimerRef.current);
+    };
+  }, []);
 
   // FAB Drag & Hide State Persistence (Defaults to false so the Superhero AI Mascot is visible)
   const [isFabHidden, setIsFabHidden] = useState<boolean>(() => {
@@ -150,6 +173,7 @@ export default function MayaAIChat() {
     startListening,
     stopListening,
     speakText,
+    bargeInAndListen,
     toggleListening,
   } = useMayaVoice({
     activeRole,
@@ -657,7 +681,16 @@ export default function MayaAIChat() {
     }
 
     let initializedOrders = false;
-    let initializedRides = false;
+    let initializedRidesPassenger = false;
+    let initializedRidesCustomer = false;
+
+    const announceLiveAlert = (text: string, mood: HeroMood, isCelebrate = false) => {
+      triggerHeroMood(mood, text, 6500);
+      playHeroSound(isCelebrate ? 'celebrate' : 'alert', !autoVoiceEnabledRef.current);
+      if (autoVoiceEnabledRef.current || voiceModeOpenRef.current) {
+        speakText(text, `proactive-${Date.now()}`);
+      }
+    };
 
     const unsubOrders = onSnapshot(
       query(collection(db, 'orders'), where('customerId', '==', user.uid), limit(5)),
@@ -675,12 +708,12 @@ export default function MayaAIChat() {
             } else if (status === 'preparing' || status === 'cooking') {
               triggerHeroMood('papo_food', 'Mpishi anaandaa oda yako! 👨‍🍳', 6500);
               playHeroSound('alert', !autoVoiceEnabledRef.current);
+            } else if (status === 'ready') {
+              announceLiveAlert('Chakula chako kiko tayari kuchukuliwa.', 'papo_food');
             } else if (status === 'picked_up' || status === 'on_the_way' || status === 'delivering') {
-              triggerHeroMood('papo_send', 'Mjumbe yuko njiani na oda yako! 🛵', 6500);
-              playHeroSound('alert', !autoVoiceEnabledRef.current);
+              announceLiveAlert('Mjumbe yuko njiani na oda yako.', 'papo_send');
             } else if (status === 'delivered' || status === 'completed') {
-              triggerHeroMood('celebration', 'Oda imefika! Furahia! 🎉', 6500);
-              playHeroSound('celebrate', !autoVoiceEnabledRef.current);
+              announceLiveAlert('Oda yako imefika! Furahia.', 'celebration', true);
             }
           }
         });
@@ -689,38 +722,51 @@ export default function MayaAIChat() {
       () => {}
     );
 
-    const unsubRides = onSnapshot(
+    const handleRideDocChanges = (docs: Array<{ id: string; data: () => Record<string, unknown> }>, isInitialized: boolean) => {
+      docs.forEach((docSnap) => {
+        const status = String(docSnap.data()?.status || '').toLowerCase();
+        const key = `ride_${docSnap.id}`;
+        const prevStatus = liveStatusMapRef.current[key];
+        liveStatusMapRef.current[key] = status;
+
+        if (isInitialized && prevStatus && status && prevStatus !== status) {
+          if (status === 'accepted' || status === 'driver_assigned') {
+            announceLiveAlert('Dereva amekubali safari yako na anakuja.', 'papo_ride');
+          } else if (status === 'driver_arriving' || status === 'arriving') {
+            announceLiveAlert('Dereva wako yuko karibu kufika.', 'papo_ride');
+          } else if (status === 'driver_arrived' || status === 'arrived') {
+            announceLiveAlert('Dereva amefika eneo lako.', 'papo_ride');
+          } else if (status === 'on_trip' || status === 'in_progress' || status === 'started') {
+            triggerHeroMood('papo_ride', 'Safari imeanza! PapoRide 🚕', 6500);
+          } else if (status === 'completed') {
+            announceLiveAlert('Umefika salama! Hongera.', 'celebration', true);
+          }
+        }
+      });
+    };
+
+    const unsubRidesPassenger = onSnapshot(
       query(collection(db, 'rides'), where('passengerId', '==', user.uid), limit(5)),
       (snap) => {
-        snap.docs.forEach((docSnap) => {
-          const status = String(docSnap.data()?.status || '').toLowerCase();
-          const key = `ride_${docSnap.id}`;
-          const prevStatus = liveStatusMapRef.current[key];
-          liveStatusMapRef.current[key] = status;
+        handleRideDocChanges(snap.docs as any, initializedRidesPassenger);
+        initializedRidesPassenger = true;
+      },
+      () => {}
+    );
 
-          if (initializedRides && prevStatus && status && prevStatus !== status) {
-            if (status === 'accepted' || status === 'driver_assigned') {
-              triggerHeroMood('papo_ride', 'Dereva amekubali safari yako! 🚖', 6500);
-              playHeroSound('alert', !autoVoiceEnabledRef.current);
-            } else if (status === 'arriving' || status === 'arrived') {
-              triggerHeroMood('papo_ride', 'Dereva amefika eneo lako! 📍', 6500);
-              playHeroSound('alert', !autoVoiceEnabledRef.current);
-            } else if (status === 'in_progress' || status === 'started') {
-              triggerHeroMood('papo_ride', 'Safari imeanza! PapoRide 🚕', 6500);
-            } else if (status === 'completed') {
-              triggerHeroMood('celebration', 'Umefika salama! Hongera 🎉', 6500);
-              playHeroSound('celebrate', !autoVoiceEnabledRef.current);
-            }
-          }
-        });
-        initializedRides = true;
+    const unsubRidesCustomer = onSnapshot(
+      query(collection(db, 'rides'), where('customerId', '==', user.uid), limit(5)),
+      (snap) => {
+        handleRideDocChanges(snap.docs as any, initializedRidesCustomer);
+        initializedRidesCustomer = true;
       },
       () => {}
     );
 
     return () => {
       unsubOrders();
-      unsubRides();
+      unsubRidesPassenger();
+      unsubRidesCustomer();
     };
   }, [user?.uid]);
 
@@ -1255,11 +1301,12 @@ export default function MayaAIChat() {
           history: historyPayload,
           userRole: activeRole,
           userContext: {
-            userName: getUserFirstName(),
+            userName: heroMemoryRef.current.nickname || getUserFirstName(),
             userRole: activeRole,
             city: userLocation.includes(',') ? userLocation.split(',')[1].trim() : 'Dar es Salaam',
             location: userLocation,
             savedPlaces,
+            memorySummary: formatMemoryForPrompt(heroMemoryRef.current),
             currentService: routeMood || 'home',
             phone: profile?.phoneNumber || user?.phoneNumber || '+255700000000'
           }
@@ -1271,6 +1318,23 @@ export default function MayaAIChat() {
 
       if (!res.ok) {
         throw new Error(data.error || data.reply || 'Hitilafu kwenye mfumo');
+      }
+
+      // Map story-mode conversational mood tag to a playful 3D pose
+      if (typeof data.mood === 'string' && data.mood) {
+        const moodPoseMap: Record<string, HeroPoseMode> = {
+          wave: 'wave',
+          laugh: 'peace_sit',
+          think: 'think',
+          love: 'hug_heart',
+          thumbs_up: 'thumbs_up',
+        };
+        const mappedPose = moodPoseMap[data.mood.toLowerCase()];
+        if (mappedPose) {
+          setStoryPoseOverride(mappedPose);
+          if (storyPoseTimerRef.current) clearTimeout(storyPoseTimerRef.current);
+          storyPoseTimerRef.current = setTimeout(() => setStoryPoseOverride(null), 5500);
+        }
       }
 
       let pendingConf: any = null;
@@ -1298,6 +1362,83 @@ export default function MayaAIChat() {
             } else {
               mayaResponseText = `Samahani, sijapata "${q}" kwenye maduka yetu kwa sasa. Ungependa nifungue PapoMart utafute kingine?`;
             }
+          } else if (fc.name === 'compareProducts') {
+            const q = String(fc.args?.query || text).trim();
+            const options = await compareLiveProducts(q);
+            if (options.length > 0) {
+              lastFoundProductRef.current = options[0];
+              const listText = options
+                .map((opt) => {
+                  const vendor = opt.vendorName ? ` (${opt.vendorName})` : '';
+                  return `${opt.name}${vendor} TSH ${opt.price.toLocaleString('en-US')}`;
+                })
+                .join(', ');
+              mayaResponseText =
+                options.length === 1
+                  ? `Kwa sasa nimepata ${listText}. Niweke kikapuni?`
+                  : `Bei bora nilizopata: ${listText}. Upi niweke kikapuni?`;
+              setVoiceActionLabel(`Ofa bora: ${options[0].name} • TSH ${options[0].price.toLocaleString('en-US')}`);
+              triggerHeroMood('papo_mart', `Nafuu zaidi: TSH ${options[0].price.toLocaleString('en-US')}`, 5500);
+            } else {
+              mayaResponseText = `Samahani, sijapata "${q}" za kulinganisha kwa sasa.`;
+            }
+          } else if (fc.name === 'rememberPreference') {
+            const kind = String(fc.args?.kind || 'note') as
+              | 'nickname'
+              | 'favorite_food'
+              | 'favorite_place'
+              | 'payment_method'
+              | 'recipient'
+              | 'note';
+            const value = String(fc.args?.value || '').trim();
+            const label = fc.args?.label ? String(fc.args.label).trim() : undefined;
+            if (value) {
+              setHeroMemory((prev) => {
+                const updated = rememberHeroPreference(user?.uid, prev, { kind, label, value });
+                heroMemoryRef.current = updated;
+                return updated;
+              });
+              setStoryPoseOverride('hug_heart');
+              if (storyPoseTimerRef.current) clearTimeout(storyPoseTimerRef.current);
+              storyPoseTimerRef.current = setTimeout(() => setStoryPoseOverride(null), 4500);
+              if (kind === 'nickname') {
+                mayaResponseText = `Sawa, kuanzia sasa nitakuita ${value}!`;
+              } else if (kind === 'favorite_place') {
+                mayaResponseText = `Nimehifadhi ${label || 'mahali hapo'} kuwa ${value}.`;
+              } else {
+                mayaResponseText = `Sawa, nimekumbuka hiyo: ${value}.`;
+              }
+              setVoiceActionLabel(`Nimekumbuka: ${value}`);
+            }
+          } else if (fc.name === 'prepareBillOrTransfer') {
+            const billType = String(fc.args?.bill_type || 'transfer').toLowerCase();
+            const rawRecipient = String(fc.args?.recipient_or_account || '').trim();
+            const matchedContact = rawRecipient ? findSavedRecipient(heroMemoryRef.current, rawRecipient) : null;
+            const finalRecipient = matchedContact?.phoneOrAccount || rawRecipient;
+            const amountNum = Math.max(0, Math.round(Number(fc.args?.amount || 0)));
+            const billLabel =
+              billType === 'luku'
+                ? 'LUKU'
+                : billType === 'dawasa'
+                ? 'Maji DAWASA'
+                : billType === 'tv'
+                ? "King'amuzi TV"
+                : billType === 'vocha'
+                ? 'Vocha'
+                : `Kumtumia ${matchedContact?.name || rawRecipient || 'mtu'}`;
+            const displayTarget = finalRecipient ? ` (${finalRecipient})` : '';
+            pendingConf = {
+              type: 'bill',
+              title: `${billLabel}${displayTarget}: TSH ${amountNum.toLocaleString('en-US')}`,
+              details: {
+                bill_type: billType,
+                recipient: finalRecipient,
+                recipient_label: matchedContact?.name || rawRecipient,
+                amount: amountNum,
+                note: fc.args?.note ? String(fc.args.note) : '',
+              },
+            };
+            mayaResponseText = `Nimeandaa ${billLabel}${displayTarget} ya TSH ${amountNum.toLocaleString('en-US')}. Sema ndiyo kufungua skrini ya PIN au Uso.`;
           } else if (fc.name === 'addToCart') {
             const q = String(fc.args?.query || '').trim();
             const qty = Math.max(1, Math.min(20, Math.round(Number(fc.args?.quantity || 1))));
@@ -1324,6 +1465,14 @@ export default function MayaAIChat() {
               if (note && !voiceOrderNotesRef.current.includes(`${chosen.name}: ${note}`)) {
                 voiceOrderNotesRef.current = [...voiceOrderNotesRef.current.slice(-4), `${chosen.name}: ${note}`];
               }
+              setHeroMemory((prev) => {
+                const updated = rememberHeroPreference(user?.uid, prev, {
+                  kind: 'favorite_food',
+                  value: chosen.name,
+                });
+                heroMemoryRef.current = updated;
+                return updated;
+              });
               lastFoundProductRef.current = chosen;
               runningTotal += chosen.price * qty;
               addedSummaries.push(`${qty} ${chosen.name}${note ? ` (${note})` : ''}`);
@@ -1462,6 +1611,14 @@ export default function MayaAIChat() {
               .filter(Boolean)
               .join('; ');
             const isCheckout = cartCountRef.current > 0 || addedSummaries.length > 0;
+              setHeroMemory((prev) => {
+                const updated = rememberHeroPreference(user?.uid, prev, {
+                  kind: 'payment_method',
+                  value: rawMethod,
+                });
+                heroMemoryRef.current = updated;
+                return updated;
+              });
             pendingConf = {
               type: 'payment',
               title: `Malipo: TSH ${amt.toLocaleString('en-US')} (${methodLabel}${recipientLabel})`,
@@ -1473,7 +1630,8 @@ export default function MayaAIChat() {
                 address: resolveSavedPlaceAddress(
                   typeof fc.args?.recipient === 'string' && isCheckout ? fc.args.recipient : undefined,
                   savedPlaces,
-                  userLocation
+                  userLocation,
+                  heroMemoryRef.current.favoritePlaces
                 ),
                 phone: profile?.phoneNumber || user?.phoneNumber || '',
                 targetRoute: isCheckout ? '/checkout' : '/papopay',
@@ -1483,8 +1641,18 @@ export default function MayaAIChat() {
               ? `Tayari kuagiza kwa TSH ${amt.toLocaleString('en-US')} taslimu. Sema ndiyo au bonyeza Thibitisha kukamilisha oda.`
               : `Tayari kulipa TSH ${amt.toLocaleString('en-US')}${recipientLabel} kwa ${methodLabel}. Sema ndiyo au bonyeza Thibitisha kufungua PIN au Uso.`;
           } else if (fc.name === 'bookTaxi') {
-            const pickupResolved = resolveSavedPlaceAddress(fc.args?.pickup_location, savedPlaces, userLocation);
-            const destResolved = resolveSavedPlaceAddress(fc.args?.destination, savedPlaces, '');
+            const pickupResolved = resolveSavedPlaceAddress(
+              fc.args?.pickup_location,
+              savedPlaces,
+              userLocation,
+              heroMemoryRef.current.favoritePlaces
+            );
+            const destResolved = resolveSavedPlaceAddress(
+              fc.args?.destination,
+              savedPlaces,
+              '',
+              heroMemoryRef.current.favoritePlaces
+            );
             const vType = String(fc.args?.vehicle_type || 'boda');
             const vLabel = formatVehicleLabelSw(vType);
             if (vType === 'ambulance' || vType === 'fire') {
@@ -1684,6 +1852,30 @@ export default function MayaAIChat() {
         }
         setIsOpen(false);
         navigate(`/taxi?${params.toString()}`);
+      } else if (details.bill_type) {
+        const params = new URLSearchParams();
+        params.set('voiceBillType', String(details.bill_type));
+        if (details.recipient) params.set('voiceRecipient', String(details.recipient));
+        if (details.amount) params.set('voiceAmount', String(details.amount));
+        if (details.note) params.set('voiceNote', String(details.note));
+        if (details.bill_type === 'transfer' && details.recipient && details.recipient_label) {
+          setHeroMemory((prev) => {
+            const updated = rememberHeroPreference(user?.uid, prev, {
+              kind: 'recipient',
+              label: String(details.recipient_label),
+              value: String(details.recipient),
+            });
+            heroMemoryRef.current = updated;
+            return updated;
+          });
+        }
+        emitHeroMood('papo_pay', 'Weka PIN kuthibitisha malipo 🔒', 5500);
+        if (voiceModeOpenRef.current) {
+          speakText('Ninafungua PapoPay tayari kwa PIN yako.', `confirm-bill-${Date.now()}`);
+          closeVoiceMode();
+        }
+        setIsOpen(false);
+        navigate(`/papopay?${params.toString()}`);
       } else if (details.amount || details.recipient) {
         const baseRoute = typeof details.targetRoute === 'string'
           ? details.targetRoute
@@ -1802,8 +1994,11 @@ export default function MayaAIChat() {
     heroPosture === 'sleep' ||
     isAsleep ||
     isFabDragging ||
-    Boolean(currentlySpeakingId) ||
-    (effectiveMood !== 'idle' && !isVoiceModeOpen)
+    (effectiveMood !== 'idle' && !isVoiceModeOpen && !storyPoseOverride)
+      ? null
+      : storyPoseOverride
+      ? storyPoseOverride
+      : Boolean(currentlySpeakingId)
       ? null
       : isVoiceModeOpen
       ? isListening
@@ -1949,17 +2144,23 @@ export default function MayaAIChat() {
                             <button
                               type="button"
                               onClick={() => {
-                                if (isListening) {
+                                if (currentlySpeakingId) {
+                                  setVoiceErrorMessage(null);
+                                  bargeInAndListen();
+                                } else if (isListening) {
                                   stopListening(false);
                                 } else {
                                   setVoiceErrorMessage(null);
                                   startListening(false);
                                 }
                               }}
-                              aria-label={isListening ? 'Acha kusikiliza' : 'Ongea tena'}
+                              title={currentlySpeakingId ? 'Mkatishe na uongee' : isListening ? 'Acha kusikiliza' : 'Ongea tena'}
+                              aria-label={currentlySpeakingId ? 'Mkatishe na uongee' : isListening ? 'Acha kusikiliza' : 'Ongea tena'}
                               className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                                 isListening
                                   ? 'bg-emerald-500 text-[#052418]'
+                                  : currentlySpeakingId
+                                  ? 'bg-cyan-400 text-[#06202b] animate-pulse'
                                   : 'bg-amber-500 text-[#231400]'
                               }`}
                             >
@@ -1976,7 +2177,14 @@ export default function MayaAIChat() {
                           </div>
                         </div>
 
-                        <p className="text-xs font-medium leading-snug text-white/92 line-clamp-3">
+                        <p
+                          onClick={() => {
+                            if (currentlySpeakingId) bargeInAndListen();
+                          }}
+                          className={`text-xs font-medium leading-snug text-white/92 line-clamp-3 ${
+                            currentlySpeakingId ? 'cursor-pointer' : ''
+                          }`}
+                        >
                           {bubbleText}
                         </p>
 

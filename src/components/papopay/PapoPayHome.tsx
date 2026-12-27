@@ -172,7 +172,7 @@ interface WalletSettingsPayload {
 
 export default function PapoPayHome() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { profile, user } = useAuth();
   const { language } = useLanguage();
 
@@ -1409,6 +1409,60 @@ export default function PapoPayHome() {
   const [vochaAmount, setVochaAmount] = useState('2000');
   const [isBuyingVocha, setIsBuyingVocha] = useState(false);
   const [lastVochaMsg, setLastVochaMsg] = useState<string | null>(null);
+
+  // One-time Papo Hero voice handoff prefill (PIN/Face ID always stays manual)
+  const voicePayPrefillRef = useRef(false);
+  useEffect(() => {
+    if (voicePayPrefillRef.current) return;
+    const billType = (searchParams.get('voiceBillType') || '').toLowerCase();
+    const vRecipient = (searchParams.get('voiceRecipient') || '').trim();
+    const vAmount = (searchParams.get('voiceAmount') || '').replace(/[^\d]/g, '');
+    const vNote = (searchParams.get('voiceNote') || '').trim();
+    if (!billType && !vRecipient && !vAmount) return;
+
+    voicePayPrefillRef.current = true;
+    if (billType === 'transfer' || (!billType && vRecipient)) {
+      selectSection('transfer_exchange');
+      if (vRecipient) setTransferRecipient(vRecipient);
+      if (vAmount) setTransferAmount(vAmount);
+      if (vNote) setTransferNote(vNote);
+      toast.success('Nimejaza taarifa za kutuma pesa kutoka kwa Papo Hero! Weka PIN kuthibitisha.');
+    } else if (billType === 'luku') {
+      selectSection('mobile_recharge');
+      if (vRecipient) setLukuMeter(vRecipient);
+      if (vAmount) setLukuAmount(vAmount);
+      toast.success('Nimejaza malipo ya LUKU kutoka kwa Papo Hero! Thibitisha kukamilisha.');
+    } else if (billType === 'dawasa') {
+      selectSection('mobile_recharge');
+      setUtilityProvider('DAWASA');
+      if (vRecipient) setUtilityAccount(vRecipient);
+      if (vAmount) setUtilityAmount(vAmount);
+      toast.success('Nimejaza bili ya maji DAWASA kutoka kwa Papo Hero! Thibitisha kukamilisha.');
+    } else if (billType === 'tv') {
+      selectSection('mobile_recharge');
+      const lower = vRecipient.toLowerCase();
+      if (lower.includes('dstv')) setUtilityProvider('DStv');
+      else if (lower.includes('startimes')) setUtilityProvider('StarTimes');
+      else setUtilityProvider('AzamTV');
+      if (vRecipient && !['azamtv', 'dstv', 'startimes'].includes(lower)) {
+        setUtilityAccount(vRecipient);
+      }
+      if (vAmount) setUtilityAmount(vAmount);
+      toast.success('Nimejaza malipo ya king’amuzi kutoka kwa Papo Hero!');
+    } else if (billType === 'vocha') {
+      selectSection('mobile_recharge');
+      if (vRecipient) setVochaPhone(vRecipient);
+      if (vAmount) setVochaAmount(vAmount);
+      toast.success('Nimejaza ununuzi wa vocha kutoka kwa Papo Hero!');
+    }
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('voiceBillType');
+    nextParams.delete('voiceRecipient');
+    nextParams.delete('voiceAmount');
+    nextParams.delete('voiceNote');
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   // Virtual Card State (hydrated per user from /api/wallet/virtual-card)
   const [virtualCard, setVirtualCard] = useState<{

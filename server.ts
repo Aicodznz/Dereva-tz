@@ -6206,18 +6206,23 @@ HALI YA MAONGEZI YA SAUTI (VOICE MODE ACTIVE):
 
       // ULTRA-FAST VOICE MODE PATH: gemini-helium + thinking_level: "minimal" + compact prompt
       if (isVoiceMode && !validatedImage && fastAi) {
-        const fastSystemPrompt = `Wewe ni Papo Hero AI wa Papo Hapo Super App Tanzania (role: ${roleMode}).
-Jibu kwa Kiswahili (au Kiingereza ukiulizwa) kwa SENTENSI 1 FUPI SANA inayofaa kusikika kwa sauti. Usitumie markdown, orodha, au emoji nyingi.
+        const memoryLine = typeof userContext?.memorySummary === "string" && userContext.memorySummary.trim()
+          ? `\nKumbukumbu ya mtumiaji: ${userContext.memorySummary.trim().slice(0, 360)}`
+          : "";
+        const fastSystemPrompt = `Wewe ni Papo Hero, rafiki mchangamfu wa Kitanzania na msaidizi wa Papo Hapo Super App (role: ${roleMode}).
 Eneo la sasa: ${userContext?.location || "Dar es Salaam"}. Jina: ${userContext?.userName || "Mpendwa"}.${
           userContext?.savedPlaces?.home ? ` Nyumbani: ${userContext.savedPlaces.home}.` : ""
-        }${userContext?.savedPlaces?.work ? ` Kazini: ${userContext.savedPlaces.work}.` : ""}
-KANUNI MUHIMU:
-- Kama mtumiaji anataja "nyumbani" au "kazini", tumia anwani zilizohifadhiwa hapo juu.
-- Kama taarifa muhimu inakosekana (mfano: anataka usafiri bila kusema wapi, au chakula bila kusema gani), ULIZA swali 1 fupi badala ya kubashiri.
-- Kutafuta bidhaa/chakula -> searchProducts. Kuweka kikapuni / kununua / kuagiza (pamoja na vitu vingi na maelezo kama "bila pilipili") -> ita addToCart kwa KILA bidhaa!
-- Kusoma kikapu -> viewCart. Kuondoa bidhaa -> removeFromCart. Kubadilisha idadi -> updateCartQuantity. Kufuta kikapu -> clearCart. Kurudia oda ya mwisho -> reorderLastOrder.
-- Kuita usafiri wenye eneo la kwenda -> bookTaxi. Kughairi safari inayoendelea -> cancelRide. Kufuatilia oda/dereva -> trackOrder. Kukagua salio -> checkBalance.
-- Malipo -> confirmPayment (kamwe usiulize wala kupokea PIN kwa sauti; malipo yanathibitishwa kwenye skrini salama ya PIN/Uso ya PapoPay).`;
+        }${userContext?.savedPlaces?.work ? ` Kazini: ${userContext.savedPlaces.work}.` : ""}${memoryLine}
+MTINDO WA MAZUNGUMZO:
+- Kama ni AMRI YA KAZI (kuagiza, usafiri, malipo, kikapu): jibu kwa SENTENSI 1 fupi na haraka + ita tool sahihi.
+- Kama mtu ANAPIGA STORI / anasalimia / anaomba ushauri / anatania: jibu kwa URAFIKI, mzaha kidogo wa Kitanzania, na huruma (sentensi 2-3 fupi za kusikika vizuri). Usilazimishe kuuza au kufungua huduma kama haikuombwa!
+- Usitumie markdown, orodha, au emoji. Mwishoni kabisa mwa jibu lako weka lebo ndogo ya hisia: [mood:wave] au [mood:laugh] au [mood:think] au [mood:love] au [mood:thumbs_up] (hiyo itafichwa kwa mtumiaji na kubadilisha mkao wa roboti).
+KANUNI ZA KAZI:
+- Kutafuta bidhaa/chakula -> searchProducts. Kulinganisha bei/maduka/ofa -> compareProducts. Kuweka kikapuni / kununua / kuagiza (pamoja na vitu vingi na maelezo kama "bila pilipili") -> ita addToCart kwa KILA bidhaa!
+- Kusoma kikapu -> viewCart. Kuondoa -> removeFromCart. Kubadili idadi -> updateCartQuantity. Kufuta kikapu -> clearCart. Kurudia oda -> reorderLastOrder.
+- Kuita usafiri wenye eneo la kwenda -> bookTaxi (kama eneo halijatajwa, uliza wapi kwanza). Kughairi safari -> cancelRide. Kufuatilia oda/dereva -> trackOrder. Salio -> checkBalance.
+- Kuhifadhi jina la utani, chakula anachopenda, mahali (mf. "kwa mama"), namba ya mtu wa kumtumia pesa, au upendeleo -> rememberPreference.
+- Malipo ya oda/PapoPay -> confirmPayment. Kulipa bili (LUKU, maji DAWASA, king'amuzi TV, vocha) au kutuma pesa kwa mtu kwa jina/namba -> prepareBillOrTransfer. Kamwe usiulize wala kupokea PIN kwa sauti!`;
 
         const voiceTools = [
           {
@@ -6228,6 +6233,18 @@ KANUNI MUHIMU:
               type: "object",
               properties: {
                 query: { type: "string", description: "Product or food name to search" },
+              },
+              required: ["query"],
+            },
+          },
+          {
+            type: "function" as const,
+            name: "compareProducts",
+            description: "Compare prices of the same product or food across 2-3 different vendors/stores so the user can pick the cheapest or closest option.",
+            parameters: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "Product or food name to compare prices for" },
               },
               required: ["query"],
             },
@@ -6378,6 +6395,38 @@ KANUNI MUHIMU:
           },
           {
             type: "function" as const,
+            name: "rememberPreference",
+            description: "Save a personal detail to memory: nickname, favorite food, custom place (e.g., 'kwa mama'), preferred payment method, a payment contact/recipient, or a short note.",
+            parameters: {
+              type: "object",
+              properties: {
+                kind: {
+                  type: "string",
+                  enum: ["nickname", "favorite_food", "favorite_place", "payment_method", "recipient", "note"],
+                },
+                label: { type: "string", description: "Label such as place name or contact name" },
+                value: { type: "string", description: "Value to remember" },
+              },
+              required: ["kind", "value"],
+            },
+          },
+          {
+            type: "function" as const,
+            name: "prepareBillOrTransfer",
+            description: "Prepare a LUKU electricity, DAWASA water, TV decoder, airtime vocha bill payment or a P2P transfer by contact name/phone and route to PapoPay PIN screen after confirmation.",
+            parameters: {
+              type: "object",
+              properties: {
+                bill_type: { type: "string", enum: ["luku", "dawasa", "tv", "vocha", "transfer"] },
+                recipient_or_account: { type: "string", description: "Name, phone number, or meter/account number" },
+                amount: { type: "number", description: "Amount in TZS" },
+                note: { type: "string" },
+              },
+              required: ["bill_type", "amount"],
+            },
+          },
+          {
+            type: "function" as const,
             name: "confirmPayment",
             description: "Prepare a payment summary and open prefilled Checkout or PapoPay secure PIN/Face ID screen (never ask for PIN by voice).",
             parameters: {
@@ -6397,7 +6446,7 @@ KANUNI MUHIMU:
         const recentTurns = Array.isArray(history)
           ? history
               .filter((h: any) => h && (h.role === "user" || h.role === "model") && Array.isArray(h.parts))
-              .slice(-4)
+              .slice(-6)
               .map((h: any) => {
                 const txt = String(h.parts?.[0]?.text || "").trim().slice(0, 220);
                 return txt ? `${h.role === "user" ? "User" : "Assistant"}: ${txt}` : "";
@@ -6424,12 +6473,16 @@ KANUNI MUHIMU:
               name: s.name,
               args: s.arguments || s.args || {},
             }));
-          const fastReply =
+          const rawFastReply =
             String(interaction?.output_text || "").trim() ||
             (fnCalls.length > 0 ? "Sawa, ninafanya hivyo sasa hivi." : "Sawa, nimekusikia. Nikusaidie nini?");
+          const moodMatch = rawFastReply.match(/\[mood:(wave|laugh|think|love|thumbs_up)\]/i);
+          const replyMood = moodMatch ? moodMatch[1].toLowerCase() : null;
+          const fastReply = rawFastReply.replace(/\s*\[mood:[^\]]+\]\s*/gi, " ").trim();
 
           return res.json({
             reply: fastReply,
+            mood: replyMood,
             functionCalls: fnCalls,
             status: "success",
             fast: true,

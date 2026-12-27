@@ -659,13 +659,24 @@ export function useMayaVoice({
     [autoVoiceEnabledRef, startMediaRecorderListening, stopAllSpeech]
   );
 
+  const bargeInAndListen = useCallback(() => {
+    stopAllSpeech(false);
+    setTimeout(() => {
+      startListening(false);
+    }, 60);
+  }, [startListening, stopAllSpeech]);
+
   const toggleListening = useCallback(() => {
+    if (currentlySpeakingId) {
+      bargeInAndListen();
+      return;
+    }
     if (isListeningRef.current) {
       stopListening(false);
     } else {
       startListening(false);
     }
-  }, [startListening, stopListening]);
+  }, [bargeInAndListen, currentlySpeakingId, startListening, stopListening]);
 
   useEffect(() => {
     return () => {
@@ -685,6 +696,7 @@ export function useMayaVoice({
     startListening,
     stopListening,
     speakText,
+    bargeInAndListen,
     toggleListening,
   };
 }
