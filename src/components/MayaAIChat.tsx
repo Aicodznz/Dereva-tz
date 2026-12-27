@@ -17,6 +17,7 @@ import { useAuth } from '../AuthContext';
 import { useCart } from '../CartContext';
 import { getAuthHeaders } from '../lib/authHeaders';
 import PapoHeroMascot from './PapoHeroMascot';
+import type { HeroPoseMode } from './robot3d/buildPapoRobot';
 import { emitHeroMood, getServiceMoodFromPath, type HeroMood, type HeroMoodEventDetail } from '../lib/heroMascotEvents';
 import { playHeroSound } from '../utils/heroSoundEffects';
 import TypewriterBubbleText from './maya/TypewriterBubbleText';
@@ -48,6 +49,8 @@ import {
 } from './maya/mayaHelpers';
 
 export type { AIRole };
+
+const SHOWCASE_POSES: HeroPoseMode[] = ['peace_sit', 'wave', 'crossed', 'sprint'];
 
 export default function MayaAIChat() {
   const { user, profile } = useAuth();
@@ -149,13 +152,14 @@ export default function MayaAIChat() {
       }
     } catch {}
     return {
-      x: window.innerWidth < 640 ? 8 : 16,
-      y: Math.max(8, window.innerHeight - 196),
+      x: window.innerWidth < 768 ? Math.round((window.innerWidth - 62) / 2) : 16,
+      y: Math.max(8, window.innerHeight - 144),
     };
   });
 
   const fabPosRef = useRef(fabPos);
   fabPosRef.current = fabPos;
+  const hasUserMovedDockedRef = useRef(false);
 
   // Mobile Bottom Nav Docking & Walking Patrol
   const [isDockedOnNav, setIsDockedOnNav] = useState<boolean>(() => {
@@ -173,13 +177,14 @@ export default function MayaAIChat() {
   const [hasBottomNavEl, setHasBottomNavEl] = useState<boolean>(false);
   const [navBounds, setNavBounds] = useState<{ left: number; right: number; top: number; width: number } | null>(null);
   const [heroPosture, setHeroPosture] = useState<HeroPosture>(() => {
-    if (typeof window === 'undefined') return 'walk';
+    if (typeof window === 'undefined') return 'sit';
     try {
       const saved = localStorage.getItem('papo_hero_posture');
       if (saved === 'walk' || saved === 'sit' || saved === 'stand' || saved === 'sleep') return saved;
     } catch {}
-    return 'walk';
+    return 'sit';
   });
+  const [showcasePoseIndex, setShowcasePoseIndex] = useState<number>(0);
   const [isActivelyWalking, setIsActivelyWalking] = useState<boolean>(false);
   const [walkFacing, setWalkFacing] = useState<'left' | 'right'>('right');
   const [isNearNavSnap, setIsNearNavSnap] = useState<boolean>(false);
@@ -426,15 +431,21 @@ export default function MayaAIChat() {
       return;
     }
 
-    const mascotW = 58;
-    const mascotH = 74;
+    // Exact match to PapoHeroMascot(size=62, variant='full'):
+    // outer box is 62x81 and world y=0 (glow ring & feet/legs bottom) sits at y=79px inside it.
+    const mascotW = 62;
+    const mascotH = 81;
     const minX = Math.round(navBounds.left + 4);
     const maxX = Math.round(Math.max(minX, navBounds.right - mascotW - 4));
-    const ledgeY = Math.round(navBounds.top - mascotH + (heroPosture === 'sit' || heroPosture === 'sleep' ? 19 : 14));
+    const ledgeY = Math.round(navBounds.top - mascotH + 3);
+    const centerNavX = Math.round(navBounds.left + (navBounds.width - mascotW) / 2);
 
-    // Ensure mascot stands, sits, or sleeps cleanly on the nav bar ledge immediately
+    // Seat robot squarely ON TOP of the bottom menu bar (centered by default unless user dragged it).
     setFabPos((prev) => {
-      const nextX = Math.min(Math.max(minX, prev.x), maxX);
+      const nextX =
+        !hasUserMovedDockedRef.current && heroPosture === 'sit' && navBounds.width > mascotW + 12
+          ? centerNavX
+          : Math.min(Math.max(minX, prev.x), maxX);
       if (Math.abs(prev.y - ledgeY) <= 1 && Math.abs(prev.x - nextX) <= 1) return prev;
       updateFabPlacementAt(nextX, ledgeY);
       return { x: nextX, y: ledgeY };
@@ -1268,10 +1279,42 @@ export default function MayaAIChat() {
       calloutIndex,
     });
 
+  // Live automatic cycle through all 4 signature poses while perched/idle
+  useEffect(() => {
+    if (
+      prefersReducedMotion ||
+      isOpen ||
+      isFabHidden ||
+      isFabDragging ||
+      isFabHeld ||
+      isAsleep ||
+      heroPosture === 'sleep'
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setShowcasePoseIndex((prev) => (prev + 1) % SHOWCASE_POSES.length);
+    }, 3600);
+    return () => clearInterval(timer);
+  }, [prefersReducedMotion, isOpen, isFabHidden, isFabDragging, isFabHeld, isAsleep, heroPosture]);
+
+  const activeShowcasePose: HeroPoseMode | null =
+    heroPosture === 'sleep' ||
+    isAsleep ||
+    isFabDragging ||
+    Boolean(currentlySpeakingId) ||
+    effectiveMood !== 'idle'
+      ? null
+      : isFabHeld
+      ? 'wave'
+      : isActivelyWalking
+      ? 'sprint'
+      : SHOWCASE_POSES[showcasePoseIndex];
+
   const fabZClass =
     effectiveMood === 'papo_3d' || effectiveMood === 'papo_map'
       ? 'z-[1000001]'
-      : 'z-[160]';
+      : 'z-[165]';
 
   return (
     <>
@@ -1805,11 +1848,12 @@ export default function MayaAIChat() {
                       latestPos.x <= (currentNav?.right || 0) + 32;
 
                     if (nearNav && currentNav) {
+                      hasUserMovedDockedRef.current = true;
                       const minX = Math.round(currentNav.left + 4);
-                      const maxX = Math.round(Math.max(minX, currentNav.right - 62));
+                      const maxX = Math.round(Math.max(minX, currentNav.right - 66));
                       snappedPos = {
                         x: Math.min(Math.max(minX, latestPos.x), maxX),
-                        y: Math.round(currentNav.top - 74 + (heroPosture === 'sit' || heroPosture === 'sleep' ? 19 : 14)),
+                        y: Math.round(currentNav.top - 78),
                       };
                       setIsDockedOnNav(true);
                       triggerLandingBounce();
@@ -1906,14 +1950,15 @@ export default function MayaAIChat() {
               <PapoHeroMascot
                 role={mascotRole}
                 mood={effectiveMood}
-                size={isMobileViewport ? (isDockedNavActive ? 54 : 68) : 88}
+                size={isMobileViewport ? (isDockedNavActive ? 62 : 70) : 88}
                 animate={!isOpen}
                 isSpeaking={Boolean(currentlySpeakingId)}
                 isDragging={isFabDragging}
                 isHeld={isFabHeld}
-                isWaving={isFabHeld}
+                isWaving={isFabHeld || activeShowcasePose === 'wave'}
                 isWalking={isDockedNavActive && isActivelyWalking}
-                isSitting={isSittingActive}
+                isSitting={activeShowcasePose === 'peace_sit' || isSittingActive}
+                heroPose={activeShowcasePose}
                 isNightMode={isNightMode}
                 justLanded={justLanded}
                 isJumping={isJumping}

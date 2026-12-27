@@ -24,7 +24,12 @@ import {
   MapPin,
 } from 'lucide-react';
 import type { HeroMood } from '../lib/heroMascotEvents';
-import { buildPapoRobot, updatePapoRobot, type RobotAnimState } from './robot3d/buildPapoRobot';
+import {
+  buildPapoRobot,
+  updatePapoRobot,
+  type HeroPoseMode,
+  type RobotAnimState,
+} from './robot3d/buildPapoRobot';
 
 export type HeroMascotRole = 'mteja' | 'dereva' | 'vendor' | 'wakala';
 
@@ -42,6 +47,7 @@ interface PapoHeroMascotProps {
   justLanded?: boolean;
   isJumping?: boolean;
   isWaving?: boolean;
+  heroPose?: HeroPoseMode | null;
   eyeOffset?: { x: number; y: number };
   facing?: 'left' | 'right';
   variant?: 'full' | 'peek';
@@ -130,6 +136,7 @@ export default function PapoHeroMascot({
   justLanded = false,
   isJumping = false,
   isWaving = false,
+  heroPose = null,
   eyeOffset,
   facing = 'right',
   variant = 'full',
@@ -158,6 +165,7 @@ export default function PapoHeroMascot({
     justLanded,
     isJumping,
     isWaving,
+    heroPose,
     facing,
     eyeX: 0,
     eyeY: 0,
@@ -196,6 +204,7 @@ export default function PapoHeroMascot({
       justLanded,
       isJumping,
       isWaving,
+      heroPose,
       facing,
       eyeX: ex,
       eyeY: ey,
@@ -214,6 +223,7 @@ export default function PapoHeroMascot({
     justLanded,
     isJumping,
     isWaving,
+    heroPose,
     facing,
     eyeOffset,
     prefersReducedMotion,

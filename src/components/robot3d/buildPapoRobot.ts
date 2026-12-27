@@ -4,6 +4,7 @@ import { createPapoRobotTextures, type PapoRobotTextureSet } from './robotTextur
 import { buildRobotServiceProps, hasServiceProp, type RobotPropsRig } from './robotProps';
 
 export type RobotRole = 'mteja' | 'dereva' | 'vendor' | 'wakala';
+export type HeroPoseMode = 'wave' | 'sprint' | 'peace_sit' | 'crossed';
 
 export interface RobotAnimState {
   role: RobotRole;
@@ -17,6 +18,7 @@ export interface RobotAnimState {
   justLanded: boolean;
   isJumping: boolean;
   isWaving?: boolean;
+  heroPose?: HeroPoseMode | null;
   facing: 'left' | 'right';
   eyeX: number; // -1..1
   eyeY: number; // -1..1
@@ -47,8 +49,12 @@ export interface PapoRobotRig {
   rightArmPivot: THREE.Group;
   leftForearmPivot: THREE.Group;
   rightForearmPivot: THREE.Group;
+  leftHand: HandRig;
+  rightHand: HandRig;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  leftKneePivot: THREE.Group;
+  rightKneePivot: THREE.Group;
   capeBackGeo: THREE.BufferGeometry;
   capeFrontGeo: THREE.BufferGeometry;
   capeBasePositions: Float32Array;
@@ -62,9 +68,19 @@ export interface PapoRobotRig {
   sparklePoints: THREE.Points;
   sparkleMat: THREE.PointsMaterial;
   sparkleBase: Float32Array;
+  speedLinesGroup: THREE.Group;
+  speedLineMat: THREE.MeshBasicMaterial;
   serviceProps: RobotPropsRig;
   textures: PapoRobotTextureSet;
   dispose: () => void;
+}
+
+type HandGesture = 'open' | 'fist' | 'peace';
+
+interface HandRig {
+  openGroup: THREE.Group;
+  fistGroup: THREE.Group;
+  peaceGroup: THREE.Group;
 }
 
 const ROLE_COLORS: Record<RobotRole, { neon: number; trim: number }> = {
@@ -264,6 +280,100 @@ function createSneaker(
   g.add(badge);
 
   return g;
+}
+
+/**
+ * Builds an articulated glossy white-gloved 3D hand with 3 clean pose groups:
+ * - 'open': 5 splayed fingers for waving
+ * - 'fist': curled fist with thumb across for sprinting / hip rest
+ * - 'peace': V-shaped index & middle fingers for joyful cross-legged sit
+ */
+function createArticulatedHand(
+  side: 1 | -1,
+  whiteMat: THREE.Material,
+  darkMat: THREE.Material,
+  track: <T extends { dispose: () => void }>(item: T) => T
+): { root: THREE.Group; rig: HandRig } {
+  const root = new THREE.Group();
+  const fingerGeo = track(new THREE.CapsuleGeometry(0.025, 0.082, 6, 10));
+  const thumbGeo = track(new THREE.CapsuleGeometry(0.026, 0.056, 6, 10));
+  const palmGeo = track(new THREE.SphereGeometry(0.092, 16, 12));
+
+  // Shared subtle wrist-palm connector pad
+  const pad = new THREE.Mesh(palmGeo, whiteMat);
+  pad.scale.set(0.95, 0.92, 0.62);
+  pad.castShadow = true;
+  root.add(pad);
+
+  // 1. OPEN 5-FINGER HAND (friendly wave)
+  const openGroup = new THREE.Group();
+  const spreadAngles = [-0.52, -0.18, 0.16, 0.48];
+  const fingerLengths = [0.82, 1.0, 1.08, 0.92];
+  spreadAngles.forEach((ang, i) => {
+    const f = new THREE.Mesh(fingerGeo, whiteMat);
+    const len = fingerLengths[i];
+    f.scale.set(1, len, 1);
+    const ox = (i - 1.5) * 0.044 * side;
+    f.position.set(ox, -0.105 - len * 0.015, 0);
+    f.rotation.z = ang * side;
+    openGroup.add(f);
+  });
+  const openThumb = new THREE.Mesh(thumbGeo, whiteMat);
+  openThumb.position.set(-side * 0.098, -0.02, 0.022);
+  openThumb.rotation.z = -side * 0.92;
+  openGroup.add(openThumb);
+  openGroup.visible = false;
+  root.add(openGroup);
+
+  // 2. CLOSED FIST (heroic dash / hip rest / crossed arms)
+  const fistGroup = new THREE.Group();
+  const fistCore = new THREE.Mesh(track(new THREE.SphereGeometry(0.098, 16, 12)), whiteMat);
+  fistCore.scale.set(1.06, 0.95, 0.94);
+  fistCore.position.set(0, -0.032, 0.012);
+  fistCore.castShadow = true;
+  fistGroup.add(fistCore);
+  for (let i = 0; i < 4; i++) {
+    const knuckle = new THREE.Mesh(track(new THREE.CapsuleGeometry(0.022, 0.038, 5, 8)), whiteMat);
+    knuckle.rotation.x = Math.PI / 2;
+    knuckle.position.set((i - 1.5) * 0.038, -0.075, 0.055);
+    fistGroup.add(knuckle);
+  }
+  const fistThumb = new THREE.Mesh(thumbGeo, darkMat);
+  fistThumb.scale.set(0.95, 0.88, 0.8);
+  fistThumb.position.set(-side * 0.045, -0.042, 0.088);
+  fistThumb.rotation.z = side * 1.15;
+  fistGroup.add(fistThumb);
+  root.add(fistGroup);
+
+  // 3. PEACE SIGN (✌️ joyful cross-legged sit)
+  const peaceGroup = new THREE.Group();
+  const pIndex = new THREE.Mesh(fingerGeo, whiteMat);
+  pIndex.scale.set(1.02, 1.24, 1.02);
+  pIndex.position.set(side * 0.046, -0.135, 0.01);
+  pIndex.rotation.z = side * 0.28;
+  peaceGroup.add(pIndex);
+
+  const pMiddle = new THREE.Mesh(fingerGeo, whiteMat);
+  pMiddle.scale.set(1.02, 1.22, 1.02);
+  pMiddle.position.set(-side * 0.042, -0.132, 0.01);
+  pMiddle.rotation.z = -side * 0.24;
+  peaceGroup.add(pMiddle);
+
+  const curled1 = new THREE.Mesh(track(new THREE.SphereGeometry(0.034, 10, 8)), whiteMat);
+  curled1.position.set(side * 0.068, -0.06, 0.046);
+  const curled2 = new THREE.Mesh(track(new THREE.SphereGeometry(0.032, 10, 8)), whiteMat);
+  curled2.position.set(-side * 0.068, -0.055, 0.046);
+  peaceGroup.add(curled1, curled2);
+  peaceGroup.visible = false;
+  root.add(peaceGroup);
+
+  return { root, rig: { openGroup, fistGroup, peaceGroup } };
+}
+
+function setHandGesture(rig: HandRig, gesture: HandGesture): void {
+  rig.openGroup.visible = gesture === 'open';
+  rig.fistGroup.visible = gesture === 'fist';
+  rig.peaceGroup.visible = gesture === 'peace';
 }
 
 export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
@@ -494,11 +604,39 @@ export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
   sparklePoints.frustumCulled = false;
   root.add(sparklePoints);
 
+  // Cyan horizontal speed-streak ribbons trailing behind during sprint/transit
+  const speedLinesGroup = new THREE.Group();
+  const speedLineMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    })
+  );
+  const streakDefs = [
+    { x: -0.65, y: 1.72, z: -0.45, w: 1.15, h: 0.042 },
+    { x: -0.78, y: 1.38, z: -0.58, w: 1.45, h: 0.06 },
+    { x: -0.55, y: 1.05, z: -0.42, w: 1.25, h: 0.048 },
+    { x: -0.82, y: 0.68, z: -0.55, w: 1.55, h: 0.055 },
+    { x: -0.6, y: 0.36, z: -0.35, w: 1.05, h: 0.038 },
+    { x: -0.72, y: 1.56, z: 0.25, w: 0.95, h: 0.032 },
+  ];
+  streakDefs.forEach((s) => {
+    const streak = new THREE.Mesh(track(new THREE.PlaneGeometry(s.w, s.h)), speedLineMat);
+    streak.position.set(s.x, s.y, s.z);
+    speedLinesGroup.add(streak);
+  });
+  speedLinesGroup.visible = false;
+  root.add(speedLinesGroup);
+
   // Body pivot
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
 
-  // --- LEGS & SMOOTH SCULPTED CHUNKY SNEAKERS ---
+  // --- LEGS WITH ARTICULATED KNEE PIVOTS & SMOOTH SCULPTED SNEAKERS ---
   const createLeg = (side: 1 | -1) => {
     const legPivot = new THREE.Group();
     legPivot.position.set(side * 0.255, 0.72, 0);
@@ -512,28 +650,33 @@ export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
     thigh.castShadow = true;
     legPivot.add(thigh);
 
+    // Articulated knee pivot so running kicks shin back & sitting crosses legs cleanly
+    const kneePivot = new THREE.Group();
+    kneePivot.position.set(0, -0.34, 0.02);
+    legPivot.add(kneePivot);
+
     const knee = new THREE.Mesh(
       track(new THREE.SphereGeometry(0.132, 18, 14)),
       blackLeather
     );
     knee.scale.set(1.02, 0.84, 1.06);
-    knee.position.set(0, -0.34, 0.04);
-    legPivot.add(knee);
+    knee.position.set(0, 0, 0.02);
+    kneePivot.add(knee);
 
     const shin = new THREE.Mesh(
       track(new THREE.CylinderGeometry(0.116, 0.126, 0.2, 18)),
       darkJointMat
     );
-    shin.position.set(0, -0.45, 0.01);
-    legPivot.add(shin);
+    shin.position.set(0, -0.11, -0.01);
+    kneePivot.add(shin);
 
     // Smooth capsule cyan shin light bar
     const shinGlow = new THREE.Mesh(
       track(new THREE.CapsuleGeometry(0.018, 0.14, 6, 10)),
       neonMat
     );
-    shinGlow.position.set(side * 0.12, -0.44, 0.02);
-    legPivot.add(shinGlow);
+    shinGlow.position.set(side * 0.12, -0.1, 0);
+    kneePivot.add(shinGlow);
 
     const sneaker = createSneaker(
       {
@@ -548,16 +691,20 @@ export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
       track,
       haloSprites
     );
-    sneaker.position.set(side * 0.025, -0.72, 0);
+    sneaker.position.set(side * 0.025, -0.38, -0.02);
     sneaker.rotation.y = side * 0.16;
-    legPivot.add(sneaker);
+    kneePivot.add(sneaker);
 
     bodyPivot.add(legPivot);
-    return legPivot;
+    return { legPivot, kneePivot };
   };
 
-  const leftLegPivot = createLeg(-1);
-  const rightLegPivot = createLeg(1);
+  const leftLeg = createLeg(-1);
+  const rightLeg = createLeg(1);
+  const leftLegPivot = leftLeg.legPivot;
+  const rightLegPivot = rightLeg.legPivot;
+  const leftKneePivot = leftLeg.kneePivot;
+  const rightKneePivot = rightLeg.kneePivot;
 
   // --- PELVIS & SCULPTED HOODIE TORSO ---
   const pelvis = new THREE.Mesh(
@@ -788,31 +935,31 @@ export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
     gloveRim.position.set(0, -0.165, 0);
     forearmPivot.add(gloveRim);
 
-    const hand = new THREE.Mesh(
-      track(new THREE.SphereGeometry(0.114, 18, 14)),
-      blackLeather
+    const { root: handRoot, rig: handRig } = createArticulatedHand(
+      side,
+      whitePorcelain,
+      darkJointMat,
+      track
     );
-    hand.scale.set(0.95, 1.05, 0.9);
-    hand.position.set(0, -0.23, 0.02);
-    hand.castShadow = true;
-    forearmPivot.add(hand);
+    handRoot.position.set(0, -0.22, 0.02);
+    forearmPivot.add(handRoot);
 
     const knuckleGlow = new THREE.Mesh(
-      track(new THREE.SphereGeometry(0.048, 12, 10)),
+      track(new THREE.SphereGeometry(0.042, 12, 10)),
       neonMat
     );
-    knuckleGlow.scale.set(1.2, 0.75, 0.55);
-    knuckleGlow.position.set(side * 0.02, -0.23, 0.096);
+    knuckleGlow.scale.set(1.15, 0.72, 0.55);
+    knuckleGlow.position.set(0, -0.2, 0.072);
     forearmPivot.add(knuckleGlow);
 
     // Attach 3D service props cleanly to the right hand!
     if (side === 1) {
-      serviceProps.group.position.set(0.12, -0.26, 0.16);
+      serviceProps.group.position.set(0.12, -0.26, 0.18);
       forearmPivot.add(serviceProps.group);
     }
 
     bodyPivot.add(armPivot);
-    return { armPivot, forearmPivot };
+    return { armPivot, forearmPivot, handRig };
   };
 
   const leftArm = createArm(-1);
@@ -1239,8 +1386,12 @@ export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
     rightArmPivot: rightArm.armPivot,
     leftForearmPivot: leftArm.forearmPivot,
     rightForearmPivot: rightArm.forearmPivot,
+    leftHand: leftArm.handRig,
+    rightHand: rightArm.handRig,
     leftLegPivot,
     rightLegPivot,
+    leftKneePivot,
+    rightKneePivot,
     capeBackGeo,
     capeFrontGeo,
     capeBasePositions,
@@ -1254,6 +1405,8 @@ export function buildPapoRobot(maxAnisotropy = 4): PapoRobotRig {
     sparklePoints,
     sparkleMat,
     sparkleBase,
+    speedLinesGroup,
+    speedLineMat,
     serviceProps,
     textures,
     dispose() {
@@ -1314,6 +1467,39 @@ export function updatePapoRobot(
 
   const hasRightProp = hasServiceProp(activeMood);
 
+  const isSprintMode =
+    !rm &&
+    !state.isDragging &&
+    !state.isHeld &&
+    !state.isJumping &&
+    activeMood !== 'sleeping' &&
+    activeMood !== 'payment_failed' &&
+    (state.isWalking || isTransit || state.heroPose === 'sprint');
+
+  const isPeaceSitMode =
+    !isSprintMode &&
+    !state.isDragging &&
+    !state.isHeld &&
+    !state.isJumping &&
+    activeMood !== 'sleeping' &&
+    activeMood !== 'payment_failed' &&
+    (state.heroPose === 'peace_sit' || (state.isSitting && !state.heroPose));
+
+  const isWaveMode =
+    !isSprintMode &&
+    !state.isDragging &&
+    activeMood !== 'sleeping' &&
+    activeMood !== 'payment_failed' &&
+    (state.isWaving || state.heroPose === 'wave' || activeMood === 'welcome');
+
+  const isArmsCrossedMode =
+    !isSprintMode &&
+    !isPeaceSitMode &&
+    !isWaveMode &&
+    !state.isDragging &&
+    !hasRightProp &&
+    (state.heroPose === 'crossed' || (activeMood === 'idle' && !state.isSitting));
+
   // --- Root / Body position, bounce, squash & turn ---
   let targetY = 0;
   let targetRotX = 0;
@@ -1343,15 +1529,18 @@ export function updatePapoRobot(
     targetY = -0.02;
     targetScaleX = 1.1;
     targetScaleY = 0.9;
-  } else if (isWalking || isTransit) {
-    const spd = activeMood === 'papo_ride' ? 12 : 9.5;
-    targetY = Math.abs(Math.sin(elapsed * spd)) * 0.09;
-    targetRotY += state.facing === 'left' ? -1.02 : 1.02;
-    targetRotX = 0.08;
-    targetRotZ = Math.sin(elapsed * spd * 0.5) * 0.06;
-  } else if (state.isSitting) {
-    targetY = -0.22;
+  } else if (isSprintMode) {
+    // Pose 2: Heroic sprint dash leaning forward!
+    const spd = activeMood === 'papo_ride' ? 12.5 : 10;
+    targetY = Math.abs(Math.sin(elapsed * spd)) * 0.13;
+    targetRotY += state.facing === 'left' ? -0.92 : 0.92;
+    targetRotX = 0.22;
+    targetRotZ = Math.sin(elapsed * spd * 0.5) * 0.07;
+  } else if (isPeaceSitMode || (state.isSitting && activeMood === 'sleeping')) {
+    // Pose 3: Cross-legged joyful sit resting cleanly ON the glowing ring!
+    targetY = activeMood === 'sleeping' ? -0.32 : -0.34;
     targetRotX = activeMood === 'sleeping' ? 0.12 : 0.02;
+    targetRotY += Math.sin(elapsed * 1.4) * 0.06;
   } else if (!rm) {
     switch (activeMood) {
       case 'celebration':
@@ -1466,9 +1655,25 @@ export function updatePapoRobot(
   rig.headPivot.rotation.x = damp(rig.headPivot.rotation.x, headTargetX, 9, safeDt);
   rig.headPivot.rotation.z = damp(rig.headPivot.rotation.z, headTargetZ, 8, safeDt);
 
+  // --- Cyan horizontal speed streaks behind robot when sprinting/transit ---
+  const showSpeedLines = isSprintMode;
+  rig.speedLineMat.opacity = damp(rig.speedLineMat.opacity, showSpeedLines ? 0.85 : 0, 10, safeDt);
+  rig.speedLinesGroup.visible = rig.speedLineMat.opacity > 0.03;
+  if (rig.speedLinesGroup.visible) {
+    rig.speedLinesGroup.rotation.y = state.facing === 'left' ? Math.PI : 0;
+    rig.speedLinesGroup.children.forEach((child, i) => {
+      const travel = ((elapsed * (5.2 + i * 0.45) + i * 0.37) % 1) * 0.9;
+      child.position.x = -0.45 - travel;
+    });
+  }
+
   // --- Expression swap: open glowing eyes / happy arcs / sleepy lids / alert warning ---
   const isHappyEyes =
-    state.isHeld || activeMood === 'payment_success' || activeMood === 'celebration' || activeMood === 'papo_ticket';
+    state.isHeld ||
+    isPeaceSitMode ||
+    activeMood === 'payment_success' ||
+    activeMood === 'celebration' ||
+    activeMood === 'papo_ticket';
   const isSleepingEyes = activeMood === 'sleeping';
   const isAlertEyes = activeMood === 'payment_failed';
 
@@ -1565,98 +1770,190 @@ export function updatePapoRobot(
     halo.scale.set(next, next, 1);
   });
 
-  // --- Articulated Arms + Right-hand 3D service prop presentation ---
+  // --- Articulated Arms, Crossed-Arms Hero Stance & Hand Gestures ---
   let lArmZ = -0.52;
   let lArmX = 0.08;
+  let lArmY = 0;
   let lForeZ = 0.86;
+  let lForeX = 0;
+  let lForeY = 0;
   let rArmZ = 0.52;
   let rArmX = 0.08;
+  let rArmY = 0;
   let rForeZ = -0.86;
+  let rForeX = 0;
+  let rForeY = 0;
 
-  if (isWalking || isTransit) {
-    const spd = activeMood === 'papo_ride' ? 12 : 9.5;
-    const sw = Math.sin(elapsed * spd) * 0.58;
-    lArmZ = -0.18;
-    lArmX = sw;
-    lForeZ = 0.2;
-    rArmZ = 0.18;
-    rArmX = -sw;
-    rForeZ = -0.2;
+  let leftGesture: HandGesture = 'fist';
+  let rightGesture: HandGesture = 'fist';
+
+  if (isSprintMode) {
+    // Pose 2: Dynamic sprint pumping arms with closed fists
+    const spd = activeMood === 'papo_ride' ? 12.5 : 10;
+    const sw = Math.sin(elapsed * spd) * 0.85;
+    lArmZ = -0.22;
+    lArmX = sw - 0.14;
+    lForeX = -0.82;
+    lForeZ = 0.14;
+    rArmZ = 0.22;
+    rArmX = -sw - 0.14;
+    rForeX = -0.82;
+    rForeZ = -0.14;
+    leftGesture = 'fist';
+    rightGesture = 'fist';
   } else if (state.isDragging) {
     lArmZ = -1.25;
     lForeZ = 0.25;
     rArmZ = 1.25;
     rForeZ = -0.25;
-  } else if (state.isWaving || activeMood === 'welcome') {
-    rArmZ = 2.15 + (rm ? 0 : Math.sin(elapsed * 10.5) * 0.32);
-    rArmX = -0.2;
-    rForeZ = -0.28 + (rm ? 0 : Math.sin(elapsed * 10.5) * 0.28);
-    lArmZ = -0.52;
-    lForeZ = 0.88;
+    leftGesture = 'open';
+    rightGesture = 'open';
+  } else if (isWaveMode) {
+    // Pose 1: Open-palm high friendly wave + left hand resting casually on hip!
+    rArmZ = 2.24 + (rm ? 0 : Math.sin(elapsed * 10.5) * 0.26);
+    rArmX = -0.24;
+    rForeZ = -0.24 + (rm ? 0 : Math.sin(elapsed * 10.5) * 0.24);
+    lArmZ = -0.48;
+    lArmX = 0.08;
+    lForeZ = 1.18;
+    lForeX = -0.18;
+    rightGesture = 'open';
+    leftGesture = 'fist';
+  } else if (isPeaceSitMode) {
+    // Pose 3: Cross-legged happy sit with DOUBLE PEACE SIGNS pointing UP beside cheeks!
+    const bob = rm ? 0 : Math.sin(elapsed * 3.4) * 0.08;
+    lArmZ = -0.78 + bob;
+    lArmX = -0.52;
+    lForeZ = -2.28;
+    lForeX = -0.18;
+    rArmZ = 0.78 - bob;
+    rArmX = -0.52;
+    rForeZ = 2.28;
+    rForeX = -0.18;
+    leftGesture = 'peace';
+    rightGesture = 'peace';
   } else if (activeMood === 'celebration' || activeMood === 'payment_success') {
     const cheer = rm ? 0 : Math.sin(elapsed * 7) * 0.18;
-    lArmZ = -2.35 - cheer;
+    lArmZ = -2.28 - cheer;
     lForeZ = 0.22;
-    rArmZ = 2.35 + cheer;
+    rArmZ = 2.28 + cheer;
     rForeZ = -0.22;
+    leftGesture = 'peace';
+    rightGesture = 'peace';
   } else if (activeMood === 'thinking') {
     rArmZ = 1.35;
     rArmX = -0.55;
     rForeZ = -1.15;
+    leftGesture = 'fist';
+    rightGesture = 'open';
   } else if (hasRightProp) {
-    // Raise right hand proudly forward to present the 3D service prop!
+    // Raise right hand proudly forward to present the 3D service prop
     rArmZ = 0.92;
     rArmX = -0.68;
     rForeZ = -0.35;
+    lArmZ = -0.45;
+    lForeZ = 1.05;
+    leftGesture = 'fist';
+    rightGesture = 'open';
+  } else if (isArmsCrossedMode) {
+    // Pose 4: Crisp confident arms folded horizontally right across the chest!
+    lArmZ = -0.18;
+    lArmX = -0.78;
+    lArmY = -0.18;
+    lForeZ = 1.48;
+    lForeX = -0.18;
+    lForeY = 0.34;
+    rArmZ = 0.18;
+    rArmX = -0.88;
+    rArmY = 0.18;
+    rForeZ = -1.48;
+    rForeX = -0.06;
+    rForeY = -0.34;
+    leftGesture = 'fist';
+    rightGesture = 'fist';
   } else if (activeMood === 'talking' && !rm) {
     lArmZ = -0.66 + Math.sin(elapsed * 4.4) * 0.16;
     rArmZ = 0.8 + Math.cos(elapsed * 5.2) * 0.28;
     rArmX = -0.26;
     rForeZ = -0.52 + Math.sin(elapsed * 5.2) * 0.26;
+    leftGesture = 'open';
+    rightGesture = 'open';
   }
+
+  setHandGesture(rig.leftHand, leftGesture);
+  setHandGesture(rig.rightHand, rightGesture);
 
   rig.leftArmPivot.rotation.z = damp(rig.leftArmPivot.rotation.z, lArmZ, 9, safeDt);
   rig.leftArmPivot.rotation.x = damp(rig.leftArmPivot.rotation.x, lArmX, 9, safeDt);
+  rig.leftArmPivot.rotation.y = damp(rig.leftArmPivot.rotation.y, lArmY, 9, safeDt);
   rig.leftForearmPivot.rotation.z = damp(rig.leftForearmPivot.rotation.z, lForeZ, 9, safeDt);
+  rig.leftForearmPivot.rotation.x = damp(rig.leftForearmPivot.rotation.x, lForeX, 9, safeDt);
+  rig.leftForearmPivot.rotation.y = damp(rig.leftForearmPivot.rotation.y, lForeY, 9, safeDt);
+
   rig.rightArmPivot.rotation.z = damp(rig.rightArmPivot.rotation.z, rArmZ, 9, safeDt);
   rig.rightArmPivot.rotation.x = damp(rig.rightArmPivot.rotation.x, rArmX, 9, safeDt);
+  rig.rightArmPivot.rotation.y = damp(rig.rightArmPivot.rotation.y, rArmY, 9, safeDt);
   rig.rightForearmPivot.rotation.z = damp(rig.rightForearmPivot.rotation.z, rForeZ, 9, safeDt);
+  rig.rightForearmPivot.rotation.x = damp(rig.rightForearmPivot.rotation.x, rForeX, 9, safeDt);
+  rig.rightForearmPivot.rotation.y = damp(rig.rightForearmPivot.rotation.y, rForeY, 9, safeDt);
 
   // Update active 3D service prop in right hand
   rig.serviceProps.setActiveMood(activeMood, elapsed, safeDt);
 
-  // --- Articulated Legs ---
+  // --- Articulated Legs & Knees (Sprint Kickback + Cross-Legged Sit!) ---
   let lLegX = 0;
   let rLegX = 0;
-  let lLegZ = -0.04;
-  let rLegZ = 0.04;
-  if (isWalking || isTransit) {
-    const spd = activeMood === 'papo_ride' ? 12 : 9.5;
-    const sw = Math.sin(elapsed * spd) * 0.56;
-    lLegX = -sw;
-    rLegX = sw;
+  let lLegZ = -0.05;
+  let rLegZ = 0.05;
+  let lKneeX = 0;
+  let rKneeX = 0;
+  let lKneeZ = 0;
+  let rKneeZ = 0;
+
+  if (isSprintMode) {
+    const spd = activeMood === 'papo_ride' ? 12.5 : 10;
+    const sw = Math.sin(elapsed * spd);
+    lLegX = -sw * 0.74;
+    rLegX = sw * 0.74;
+    lKneeX = Math.max(0, sw) * 0.94;
+    rKneeX = Math.max(0, -sw) * 0.94;
     lLegZ = 0;
     rLegZ = 0;
-  } else if (state.isSitting) {
-    lLegX = -1.18 + (rm ? 0 : Math.sin(elapsed * 2.2) * 0.08);
-    rLegX = -1.18 - (rm ? 0 : Math.sin(elapsed * 2.2) * 0.08);
+  } else if (isPeaceSitMode || (state.isSitting && activeMood === 'sleeping')) {
+    // True cross-legged criss-cross pose matching the reference sheet!
+    lLegX = -1.42;
+    rLegX = -1.42;
+    lLegZ = -0.52;
+    rLegZ = 0.52;
+    lKneeX = 0.22;
+    rKneeX = 0.08;
+    lKneeZ = 1.15;
+    rKneeZ = -1.15;
   } else if (state.isDragging) {
-    lLegX = rm ? 0.15 : 0.2 + Math.sin(elapsed * 10) * 0.12;
-    rLegX = rm ? -0.1 : -0.15 - Math.sin(elapsed * 10) * 0.12;
+    lLegX = rm ? 0.15 : 0.2 + Math.sin(elapsed * 10) * 0.14;
+    rLegX = rm ? -0.1 : -0.15 - Math.sin(elapsed * 10) * 0.14;
+    lKneeX = 0.25;
+    rKneeX = 0.25;
   }
+
   rig.leftLegPivot.rotation.x = damp(rig.leftLegPivot.rotation.x, lLegX, 10, safeDt);
   rig.rightLegPivot.rotation.x = damp(rig.rightLegPivot.rotation.x, rLegX, 10, safeDt);
   rig.leftLegPivot.rotation.z = damp(rig.leftLegPivot.rotation.z, lLegZ, 10, safeDt);
   rig.rightLegPivot.rotation.z = damp(rig.rightLegPivot.rotation.z, rLegZ, 10, safeDt);
+
+  rig.leftKneePivot.rotation.x = damp(rig.leftKneePivot.rotation.x, lKneeX, 10, safeDt);
+  rig.rightKneePivot.rotation.x = damp(rig.rightKneePivot.rotation.x, rKneeX, 10, safeDt);
+  rig.leftKneePivot.rotation.z = damp(rig.leftKneePivot.rotation.z, lKneeZ, 10, safeDt);
+  rig.rightKneePivot.rotation.z = damp(rig.rightKneePivot.rotation.z, rKneeZ, 10, safeDt);
 
   // --- Enhanced Cape Fabric Wave Physics with Normal Recomputation ---
   if (!rm) {
     const bPos = rig.capeBackGeo.attributes.position as THREE.BufferAttribute;
     const fPos = rig.capeFrontGeo.attributes.position as THREE.BufferAttribute;
     const base = rig.capeBasePositions;
-    const windSpeed = isWalking || isTransit || state.isDragging ? 8.2 : 3.0;
-    const windAmp = isWalking || isTransit || state.isDragging ? 0.17 : 0.072;
-    const billow = isWalking || isTransit || state.isDragging ? 0.25 : 0.0;
+    const windSpeed = isSprintMode || state.isDragging ? 9.5 : 3.0;
+    const windAmp = isSprintMode || state.isDragging ? 0.2 : 0.072;
+    const billow = isSprintMode || state.isDragging ? 0.44 : isPeaceSitMode ? -0.06 : 0.0;
 
     for (let i = 0; i < bPos.count; i++) {
       const ix = i * 3;
