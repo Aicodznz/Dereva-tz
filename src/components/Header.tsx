@@ -121,6 +121,18 @@ export default function Header() {
     return 'Chagua Eneo Lako';
   }, [currentAddress]);
 
+  const { primaryLocation, secondaryLocation } = useMemo(() => {
+    const clean = displayAddress.replace(/^Karibu na\s+/i, '').trim();
+    const parts = clean.split(',').map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      return {
+        primaryLocation: parts[0],
+        secondaryLocation: parts.slice(1, 3).join(', '),
+      };
+    }
+    return { primaryLocation: clean, secondaryLocation: '' };
+  }, [displayAddress]);
+
   const handleOpenLocationEdit = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -141,323 +153,302 @@ export default function Header() {
 
   return (
     <>
-      <nav 
-        className="sticky top-0 z-[150] bg-background/95 backdrop-blur-md border-b border-border/80 shadow-xs"
-      style={{
-        paddingTop: 'env(safe-area-inset-top, 0px)'
-      }}
-    >
-      <div className={`${isFullscreen ? 'w-full px-2.5 sm:px-4 md:px-6' : 'max-w-[2400px] mx-auto px-2.5 sm:px-4 md:px-6'} min-h-[58px] sm:h-16 md:h-20 flex items-center justify-between gap-1 sm:gap-3 py-1 sm:py-0 w-full`}>
-        
-        {/* Left: Logo and Brand */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
-          <Link to="/" className="flex items-center shrink-0 group touch-manipulation" title="Papo Hapo Express">
-            {/* Official Papo Hapo Super App Icon */}
-            <div className="relative group shrink-0">
-              <div className="w-10 h-10 sm:w-11 sm:h-11 md:w-12 md:h-12 rounded-xl sm:rounded-2xl transform group-hover:scale-105 transition-all duration-300 flex items-center justify-center">
-                <img
-                  src="/brand/app-icon.png?v=2"
-                  alt="Papo Hapo"
-                  className="w-full h-full object-contain drop-shadow-[0_4px_12px_rgba(234,88,12,0.28)]"
-                />
-              </div>
-              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-emerald-500 border-2 border-white dark:border-neutral-900 shadow-sm flex items-center justify-center">
-                <span className="w-1 h-1 sm:w-1.5 sm:h-1.5 rounded-full bg-white animate-ping" />
+      <nav
+        className="sticky top-0 z-[150] bg-[#f6f7f9]/95 dark:bg-[#0a0a0f]/95 backdrop-blur-md border-b border-neutral-200/70 dark:border-white/5"
+        style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
+      >
+        {/* MOBILE: Clean single-row location header */}
+        <div className="sm:hidden flex items-center justify-between gap-2 h-14 px-3">
+          <button
+            type="button"
+            onClick={handleOpenLocationEdit}
+            className="flex flex-col items-start min-w-0 flex-1 text-left active:opacity-75 transition-opacity touch-manipulation cursor-pointer"
+            title={displayAddress}
+          >
+            <div className="flex items-center gap-1 min-w-0 max-w-full">
+              <MapPin className="w-4 h-4 text-orange-600 shrink-0" strokeWidth={2.3} />
+              <span className="text-[15px] font-bold text-neutral-900 dark:text-white truncate leading-tight">
+                {primaryLocation}
               </span>
+              <ChevronDown className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
             </div>
-          </Link>
-
-          <div className="flex flex-col leading-none min-w-0 justify-center">
-            <Link to="/" className="flex items-center gap-1 group/brand">
-              <span className="font-black text-sm sm:text-base md:text-lg uppercase italic tracking-tight text-neutral-900 dark:text-white whitespace-nowrap group-hover/brand:text-orange-600 transition-colors">
-                Papo Hapo
+            {secondaryLocation && (
+              <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 truncate max-w-full pl-5 leading-tight mt-0.5">
+                {secondaryLocation}
               </span>
-              <span className="text-[11px] sm:text-sm leading-none select-none">🇹🇿</span>
-            </Link>
+            )}
+          </button>
 
-            <div className="flex items-center gap-1 sm:gap-1.5 mt-0.5">
-              <span className="text-[7.5px] sm:text-[9px] font-black uppercase tracking-widest text-orange-600 dark:text-orange-400 block font-mono">
-                EXPRESS
-              </span>
-              <span className="inline-block w-1 h-1 rounded-full bg-orange-500" />
-              <span className="text-[7px] sm:text-[7.5px] text-neutral-600 dark:text-neutral-300 font-bold uppercase tracking-wider hidden sm:inline">Dakika 15–30</span>
-            </div>
-
-            {/* DESKTOP / TABLET ONLY: Location Directly Under Express */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={handleOpenLocationEdit}
-              className="hidden sm:flex items-center gap-1 sm:gap-1.5 mt-1 -ml-0.5 py-0.5 sm:py-1 px-1.5 sm:px-2 rounded-lg sm:rounded-xl bg-orange-500/10 hover:bg-orange-500/20 dark:bg-orange-950/40 dark:hover:bg-orange-900/60 border border-orange-500/30 hover:border-orange-500/60 transition-all text-left group/loc cursor-pointer sm:max-w-[260px] md:max-w-[360px] shadow-xs active:scale-95 touch-manipulation"
-              title={`Eneo lako la sasa: ${displayAddress}. Bonyeza kubadili au kuediti.`}
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-neutral-200/60 dark:hover:bg-white/10 text-neutral-700 dark:text-neutral-300 transition-colors cursor-pointer"
+              aria-label="Badili Mandhari"
             >
-              <div className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-md bg-orange-500 text-white flex items-center justify-center shrink-0 shadow-xs group-hover/loc:scale-110 transition-transform">
-                <MapPin className="w-2 h-2 sm:w-2.5 sm:h-2.5 fill-white/40 text-white" />
-              </div>
-              <span className="text-[8.5px] sm:text-[10px] font-bold text-neutral-800 dark:text-neutral-200 truncate leading-none">
-                {displayAddress}
-              </span>
-              <span className="text-[7px] sm:text-[7.5px] font-black uppercase tracking-wider text-orange-700 dark:text-orange-300 bg-orange-200/80 dark:bg-orange-900/80 px-1 sm:px-1.5 py-0.5 rounded-md shrink-0 group-hover/loc:bg-orange-600 group-hover/loc:text-white transition-colors flex items-center gap-0.5">
-                <Edit3 className="w-1.5 h-1.5 sm:w-2 sm:h-2" />
-                <span className="hidden xs:inline">Badili</span>
-              </span>
+              {theme === 'dark' ? <Moon className="w-[18px] h-[18px]" /> : <Sun className="w-[18px] h-[18px]" />}
             </button>
+
+            <Link
+              to="/notifications"
+              className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-neutral-200/60 dark:hover:bg-white/10 text-neutral-700 dark:text-neutral-300 transition-colors relative"
+              aria-label="Arifa"
+            >
+              <Bell className="w-[18px] h-[18px]" />
+              {unreadNotifsCount > 0 && (
+                <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-orange-600 text-white text-[9px] font-bold tabular-nums flex items-center justify-center rounded-full border-2 border-[#f6f7f9] dark:border-[#0a0a0f]">
+                  {unreadNotifsCount > 9 ? '9+' : unreadNotifsCount}
+                </span>
+              )}
+            </Link>
+
+            {routerLocation.pathname.startsWith('/vendor/') && (
+              <button
+                type="button"
+                onClick={() => setIsCartOpen(true)}
+                className="w-9 h-9 flex items-center justify-center rounded-full bg-orange-600 text-white relative shrink-0"
+                aria-label="Kikapu"
+              >
+                <ShoppingCart className="w-[17px] h-[17px]" />
+                {cartCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 bg-neutral-900 text-white text-[9px] font-bold rounded-full flex items-center justify-center">
+                    {cartCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {user ? (
+              <Link
+                to="/profile"
+                className="w-9 h-9 rounded-full overflow-hidden border border-neutral-200 dark:border-white/15 bg-orange-600 shrink-0 flex items-center justify-center"
+                aria-label="Wasifu"
+              >
+                <img
+                  key={profile?.photoURL || user?.uid}
+                  src={profile?.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`}
+                  alt="Avatar"
+                  className="w-full h-full object-cover"
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    (e.target as HTMLImageElement).src = `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`;
+                  }}
+                />
+              </Link>
+            ) : (
+              <Link
+                to="/login"
+                className="h-9 px-3.5 rounded-full bg-orange-600 hover:bg-orange-700 text-white font-semibold text-xs flex items-center justify-center whitespace-nowrap shrink-0"
+              >
+                Ingia
+              </Link>
+            )}
           </div>
         </div>
 
-        {/* Right: Actions */}
-        <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 shrink-0">
-          
-          {/* Language Selector */}
-          <div className="relative shrink-0">
-            <button 
-              onClick={() => setShowLangMenu(!showLangMenu)}
-              className="flex items-center gap-0.5 sm:gap-1 h-7 sm:h-8 md:h-9 px-1.5 sm:px-2.5 rounded-lg sm:rounded-xl bg-neutral-100 dark:bg-neutral-800/90 border border-neutral-200/80 dark:border-neutral-700 hover:border-orange-500 dark:hover:border-orange-500 transition-all font-black text-[10px] sm:text-[11px] uppercase text-neutral-800 dark:text-neutral-200 shadow-2xs shrink-0"
-              title="Chagua Lugha"
-            >
-              <Globe className="w-3 h-3 text-orange-600 dark:text-orange-400 hidden xs:inline shrink-0" />
-              <span className="leading-none">{currentLang?.short}</span>
-              <ChevronDown className={`w-2.5 h-2.5 text-neutral-400 transition-transform shrink-0 ${showLangMenu ? 'rotate-180' : ''}`} />
-            </button>
+        {/* DESKTOP / TABLET: Clean balanced brand + location + actions */}
+        <div className={`${isFullscreen ? 'w-full px-4 md:px-6' : 'max-w-[2400px] mx-auto px-4 md:px-6'} hidden sm:flex h-16 items-center justify-between gap-3 w-full`}>
+          {/* Left: Brand & Location */}
+          <div className="flex items-center gap-3 min-w-0 shrink-0">
+            <Link to="/" className="flex items-center gap-2.5 shrink-0 group" title="Papo Hapo">
+              <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0">
+                <img
+                  src="/brand/app-icon.png?v=2"
+                  alt="Papo Hapo"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+              <span className="font-bold text-lg tracking-tight text-neutral-900 dark:text-white whitespace-nowrap group-hover:text-orange-600 transition-colors">
+                Papo Hapo
+              </span>
+            </Link>
 
-            <AnimatePresence>
-              {showLangMenu && (
-                <motion.div 
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 10 }}
-                  className={`absolute ${isRTL ? 'left-0' : 'right-0'} mt-2 w-48 bg-white dark:bg-neutral-900 border border-border rounded-2xl shadow-2xl overflow-hidden p-1.5 z-[200]`}
-                >
-                  {languages.map((lang) => (
-                    <button
-                      key={lang.code}
-                      onClick={() => {
-                        setTargetLangName(lang.label);
-                        setIsChangingLanguage(true);
-                        setLanguage(lang.code as any);
-                        setShowLangMenu(false);
-                        setTimeout(() => {
-                          setIsChangingLanguage(false);
-                        }, 750);
-                      }}
-                      className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm transition-all ${
-                        language === lang.code 
-                          ? 'bg-orange-600 text-white font-bold' 
-                          : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                      }`}
-                    >
-                      <span className="font-bold">{lang.label}</span>
-                      {language === lang.code && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                    </button>
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
+            <div className="w-px h-6 bg-neutral-200 dark:bg-white/10 shrink-0" />
+
+            <button
+              type="button"
+              onClick={handleOpenLocationEdit}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl hover:bg-neutral-200/60 dark:hover:bg-white/10 transition-colors text-left cursor-pointer max-w-[280px] md:max-w-[340px]"
+              title={displayAddress}
+            >
+              <MapPin className="w-4 h-4 text-orange-600 shrink-0" />
+              <span className="text-sm font-medium text-neutral-800 dark:text-neutral-200 truncate">
+                {primaryLocation}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+            </button>
           </div>
 
-          <div className="w-px h-4 sm:h-5 bg-border hidden sm:block mx-0.5" />
+          {/* Right: Actions */}
+          <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
+            <div className="relative shrink-0">
+              <button
+                onClick={() => setShowLangMenu(!showLangMenu)}
+                className="flex items-center gap-1 h-9 px-2.5 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-white/10 hover:border-orange-500/60 transition-colors font-semibold text-xs text-neutral-800 dark:text-neutral-200 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Chagua Lugha"
+              >
+                <Globe className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                <span>{currentLang?.short}</span>
+                <ChevronDown className={`w-3 h-3 text-neutral-400 transition-transform shrink-0 ${showLangMenu ? 'rotate-180' : ''}`} />
+              </button>
 
-          <PWAInstallButton variant="light" compact />
+              <AnimatePresence>
+                {showLangMenu && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 8 }}
+                    className={`absolute ${isRTL ? 'left-0' : 'right-0'} mt-2 w-44 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-xl overflow-hidden p-1.5 z-[200]`}
+                  >
+                    {languages.map((lang) => (
+                      <button
+                        key={lang.code}
+                        onClick={() => {
+                          setTargetLangName(lang.label);
+                          setIsChangingLanguage(true);
+                          setLanguage(lang.code as any);
+                          setShowLangMenu(false);
+                          setTimeout(() => setIsChangingLanguage(false), 600);
+                        }}
+                        className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer ${
+                          language === lang.code
+                            ? 'bg-orange-600 text-white font-semibold'
+                            : 'text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        <span>{lang.label}</span>
+                        {language === lang.code && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
+                      </button>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
 
-          {/* Theme Toggle */}
-          <button 
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            className="w-7 h-7 sm:w-8 sm:h-8 md:w-9 md:h-9 flex items-center justify-center rounded-lg sm:rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 transition-all shrink-0"
-            title="Badili Mandhari (Theme Toggle)"
-          >
-            {theme === 'dark' ? <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-blue-400" /> : <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-orange-500" />}
-          </button>
+            <PWAInstallButton variant="light" compact />
 
-          {/* Notification Icon (Right next to Theme Toggle) */}
-          <Link
-            to="/notifications"
-            className="w-7 h-7 sm:w-8 sm:h-8 md:w-9 md:h-9 flex items-center justify-center rounded-lg sm:rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 transition-all relative shrink-0"
-            title="Arifa Na Taarifa (Notifications)"
-          >
-            <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-neutral-700 dark:text-neutral-300" />
-            <AnimatePresence>
+            <button
+              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+              className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-neutral-200/60 dark:hover:bg-white/10 text-neutral-700 dark:text-neutral-300 transition-colors shrink-0 cursor-pointer"
+              title="Badili Mandhari"
+            >
+              {theme === 'dark' ? <Moon className="w-4 h-4 text-blue-400" /> : <Sun className="w-4 h-4 text-orange-500" />}
+            </button>
+
+            <Link
+              to="/notifications"
+              className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-neutral-200/60 dark:hover:bg-white/10 text-neutral-700 dark:text-neutral-300 transition-colors relative shrink-0"
+              title="Arifa"
+            >
+              <Bell className="w-4 h-4" />
               {unreadNotifsCount > 0 && (
-                <motion.span 
-                  initial={{ scale: 0 }}
-                  animate={{ scale: 1 }}
-                  exit={{ scale: 0 }}
-                  className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 sm:w-4 sm:h-4 bg-orange-600 text-white text-[8px] sm:text-[9px] font-black flex items-center justify-center rounded-full border-2 border-white dark:border-neutral-900 shadow-sm"
-                >
+                <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-orange-600 text-white text-[9px] font-bold tabular-nums flex items-center justify-center rounded-full border-2 border-[#f6f7f9] dark:border-[#0a0a0f]">
                   {unreadNotifsCount > 9 ? '9+' : unreadNotifsCount}
-                </motion.span>
+                </span>
               )}
-            </AnimatePresence>
-          </Link>
+            </Link>
 
-          {/* Persistent Cart Icon for Tablet/Desktop */}
-          <button 
-            onClick={() => setIsCartOpen(true)}
-            className="hidden md:flex w-9 h-9 md:w-10 md:h-10 items-center justify-center rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 transition-all relative shrink-0"
-          >
-            <ShoppingCart className="w-5 h-5" />
-            <AnimatePresence>
+            <button
+              onClick={() => setIsCartOpen(true)}
+              className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-neutral-200/60 dark:hover:bg-white/10 text-neutral-700 dark:text-neutral-300 transition-colors relative shrink-0 cursor-pointer"
+              title="Kikapu"
+            >
+              <ShoppingCart className="w-4 h-4" />
               {cartCount > 0 && (
-                <motion.span 
-                  initial={{ scale: 0 }}
-                  animate={{ scale: 1 }}
-                  exit={{ scale: 0 }}
-                  className="absolute -top-1 -right-1 w-5 h-5 bg-orange-600 text-white text-[10px] font-black flex items-center justify-center rounded-full border-2 border-white dark:border-neutral-900 shadow-sm"
-                >
+                <span className="absolute top-1 right-1 min-w-[16px] h-4 px-1 bg-orange-600 text-white text-[9px] font-bold tabular-nums flex items-center justify-center rounded-full border-2 border-[#f6f7f9] dark:border-[#0a0a0f]">
                   {cartCount}
-                </motion.span>
-              )}
-            </AnimatePresence>
-          </button>
-
-          {/* SuperSplat 3D Gaussian Splatting Viewer Launcher */}
-          <button
-            onClick={() => {
-              setSuperSplatScene('hotel');
-              setIsSuperSplatOpen(true);
-            }}
-            className="hidden sm:flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/40 text-purple-600 dark:text-purple-400 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider transition-all shadow-xs active:scale-95 shrink-0 cursor-pointer"
-            title="SuperSplat 3D Virtual Tour (Gaussian Splatting: Hoteli, Magari, Bidhaa, Stendi)"
-          >
-            <Box className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 animate-pulse" />
-            <span className="hidden md:inline">3D Splat</span>
-          </button>
-
-          {/* WhatsApp AI Assistant Launcher Button (Wajid Techtube Edition) */}
-          <button
-            onClick={() => setIsWhatsAppAiOpen(true)}
-            className="hidden sm:flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-[#00A884]/15 hover:bg-[#00A884]/25 border border-[#00A884]/40 text-[#00A884] dark:text-[#25D366] font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider transition-all shadow-xs active:scale-95 shrink-0 cursor-pointer"
-            title="Msaidizi wa WhatsApp AI - Agiza Safari, Bidhaa & Risiti"
-          >
-            <MessageCircle className="w-3.5 h-3.5 fill-[#00A884] dark:fill-[#25D366] text-transparent" />
-            <span className="hidden md:inline">WhatsApp AI</span>
-          </button>
-
-          {/* Track All Orders (Public + Auth) */}
-          <Link
-            to="/my-orders"
-            className="hidden sm:flex items-center gap-1 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 text-orange-600 dark:text-orange-400 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider transition-all shadow-xs active:scale-95 shrink-0"
-            title="Fuatilia Oda Zako Zote (Chakula, Meza, Taxi, Vifurushi)"
-          >
-            <Receipt className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400" />
-            <span className="hidden md:inline">Oda Zangu</span>
-          </Link>
-
-          {/* PapoCredit - One Credit. All Services */}
-          <button
-            onClick={() => setIsPapoCreditOpen(true)}
-            className="hidden sm:flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 font-black text-[9.5px] sm:text-[11px] uppercase tracking-wider transition-all shadow-xs active:scale-95 shrink-0 cursor-pointer"
-            title="PapoCredit - One Credit. All Services (Mkopo wa Huduma Zote, PapoFlex, PapoGuarantor)"
-          >
-            <CreditCard className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span className="hidden md:inline">PapoCredit</span>
-          </button>
-
-          {/* User Profile */}
-          {user ? (
-            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-              {/* Driver Mode Toggle Badge if user is rider or has driver details */}
-              {(profile?.role === 'rider' || (profile?.role as string) === 'driver' || profile?.driverType || profile?.licensePlate) && (
-                <button
-                  onClick={async () => {
-                    if (profile?.role !== 'rider' && profile?.role !== 'driver') {
-                      await updateRole('rider');
-                    }
-                    navigate('/');
-                  }}
-                  className="hidden sm:flex items-center gap-1.5 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full bg-gradient-to-r from-orange-500 to-orange-600 text-white font-black text-[9px] sm:text-[10px] uppercase tracking-wider shadow-md hover:scale-105 active:scale-95 transition-all shrink-0"
-                  title={t('driver_mode')}
-                >
-                  <Bike className="w-3.5 h-3.5" />
-                  <span className="hidden md:inline">{t('driver_mode')}</span>
-                </button>
-              )}
-
-              <div className="hidden lg:flex flex-col items-end leading-tight shrink-0">
-                <span className="text-[10px] font-black uppercase tracking-widest text-neutral-400 dark:text-neutral-500">
-                  {greeting.text} {greeting.emoji}
                 </span>
-                <span className="text-xs font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter truncate max-w-[120px]">
-                  {profile?.displayName?.split(' ')[0] || user.displayName?.split(' ')[0] || 'Mpendwa'}
-                </span>
-              </div>
-              <Link to="/profile" className="flex items-center gap-1 sm:gap-2 group shrink-0">
-                <div className="w-7 h-7 sm:w-8 sm:h-8 md:w-9 md:h-9 rounded-lg sm:rounded-xl overflow-hidden border-2 border-orange-600/30 group-hover:border-orange-600 transition-all shadow-sm shrink-0">
-                  <img 
+              )}
+            </button>
+
+            <button
+              onClick={() => {
+                setSuperSplatScene('hotel');
+                setIsSuperSplatOpen(true);
+              }}
+              className="hidden lg:flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-white/10 hover:border-purple-500/40 text-neutral-800 dark:text-neutral-200 font-semibold text-xs whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              title="Papo3D Virtual Tour"
+            >
+              <Box className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+              <span>3D Tour</span>
+            </button>
+
+            <button
+              onClick={() => setIsWhatsAppAiOpen(true)}
+              className="hidden lg:flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-white/10 hover:border-emerald-500/40 text-neutral-800 dark:text-neutral-200 font-semibold text-xs whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              title="WhatsApp AI"
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-[#00A884]" />
+              <span>WhatsApp</span>
+            </button>
+
+            <Link
+              to="/my-orders"
+              className="hidden md:flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-white/10 hover:border-orange-500/40 text-neutral-800 dark:text-neutral-200 font-semibold text-xs whitespace-nowrap shrink-0 transition-colors"
+              title="Oda Zangu"
+            >
+              <Receipt className="w-3.5 h-3.5 text-orange-600" />
+              <span>Oda Zangu</span>
+            </Link>
+
+            <button
+              onClick={() => setIsPapoCreditOpen(true)}
+              className="hidden xl:flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-white/10 hover:border-emerald-500/40 text-neutral-800 dark:text-neutral-200 font-semibold text-xs whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              title="PapoCredit"
+            >
+              <CreditCard className="w-3.5 h-3.5 text-emerald-600" />
+              <span>PapoCredit</span>
+            </button>
+
+            {user ? (
+              <div className="flex items-center gap-2 shrink-0 pl-1">
+                {(profile?.role === 'rider' || (profile?.role as string) === 'driver' || profile?.driverType || profile?.licensePlate) && (
+                  <button
+                    onClick={async () => {
+                      if (profile?.role !== 'rider' && profile?.role !== 'driver') {
+                        await updateRole('rider');
+                      }
+                      navigate('/');
+                    }}
+                    className="flex items-center gap-1.5 h-9 px-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-semibold text-xs whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    title={t('driver_mode')}
+                  >
+                    <Bike className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">{t('driver_mode')}</span>
+                  </button>
+                )}
+
+                <Link to="/profile" className="w-9 h-9 rounded-full overflow-hidden border border-neutral-200 dark:border-white/15 hover:border-orange-500 transition-colors shrink-0">
+                  <img
                     key={profile?.photoURL || user?.uid}
-                    src={profile?.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`} 
-                    alt="Avatar" 
+                    src={profile?.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`}
+                    alt="Avatar"
                     className="w-full h-full object-cover"
                     referrerPolicy="no-referrer"
                     onError={(e) => {
                       (e.target as HTMLImageElement).src = `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`;
                     }}
                   />
-                </div>
+                </Link>
+
+                <button
+                  onClick={logout}
+                  className="w-9 h-9 flex items-center justify-center rounded-xl hover:bg-red-50 dark:hover:bg-red-950/30 text-neutral-400 hover:text-red-500 transition-colors shrink-0 cursor-pointer"
+                  title="Logout"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <Link
+                to="/login"
+                className="h-9 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-semibold text-xs flex items-center justify-center whitespace-nowrap shrink-0 transition-colors"
+              >
+                Ingia
               </Link>
-            </div>
-          ) : (
-            <Link
-              to="/login"
-              className="h-7 sm:h-8 md:h-9 px-2.5 sm:px-3.5 rounded-lg sm:rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-black text-[11px] sm:text-xs uppercase tracking-wider flex items-center justify-center transition-all shadow-xs shrink-0"
-            >
-              Ingia
-            </Link>
-          )}
-
-          {/* Cart for Mobile (fallback when bottom nav is hidden) */}
-          {routerLocation.pathname.startsWith('/vendor/') && (
-            <button 
-              onClick={() => setIsCartOpen(true)}
-              className="md:hidden w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg sm:rounded-xl bg-orange-600 text-white shadow-lg active:scale-90 relative shrink-0"
-            >
-              <ShoppingCart className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
-              {cartCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-white text-orange-600 text-[7px] font-black flex items-center justify-center rounded-full border border-orange-600">
-                  {cartCount}
-                </span>
-              )}
-            </button>
-          )}
-
-          {/* Logout (Visible for logged in users) */}
-          {user && (
-            <button 
-              onClick={logout}
-              className="w-7 h-7 sm:w-8 sm:h-8 md:w-9 md:h-9 flex items-center justify-center rounded-lg sm:rounded-xl hover:bg-red-50 text-neutral-400 hover:text-red-500 transition-all shrink-0"
-              title="Logout"
-            >
-              <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Mobile Dedicated Location Sub-Bar (Zero Overlap & Crystal-Clear Readability) */}
-      <div className="sm:hidden px-2.5 pb-1.5 pt-0.5">
-        <button
-          type="button"
-          onClick={handleOpenLocationEdit}
-          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-orange-500/10 hover:bg-orange-500/15 dark:bg-orange-950/30 border border-orange-500/25 text-left transition-all active:scale-[0.99] touch-manipulation shadow-2xs"
-          title={`Eneo lako la sasa: ${displayAddress}. Bonyeza kubadili.`}
-        >
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <div className="w-4 h-4 rounded-md bg-orange-500 text-white flex items-center justify-center shrink-0 shadow-2xs">
-              <MapPin className="w-2.5 h-2.5 fill-white/40 text-white" />
-            </div>
-            <div className="flex items-center gap-1 min-w-0">
-              <span className="text-[9px] text-neutral-500 dark:text-neutral-400 font-bold uppercase tracking-wider shrink-0">
-                Eneo:
-              </span>
-              <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 truncate">
-                {displayAddress}
-              </span>
-            </div>
+            )}
           </div>
-          <span className="text-[8.5px] font-black uppercase tracking-wider text-orange-700 dark:text-orange-300 bg-orange-200/80 dark:bg-orange-900/80 px-2 py-0.5 rounded-md shrink-0 flex items-center gap-1 ml-2">
-            <Edit3 className="w-2 h-2" />
-            <span>Badili</span>
-          </span>
-        </button>
-      </div>
+        </div>
 
       {/* Dynamic Screen Language Change Overlay */}
       <AnimatePresence>

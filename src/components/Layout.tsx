@@ -72,26 +72,8 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
     };
   }, [isFullscreen]);
 
-  // Responsive scroll detection: scroll down -> hide bottom bar, scroll up -> show bottom bar
-  const [isNavVisible, setIsNavVisible] = useState(true);
-  const lastScrollY = useRef(0);
-
-  useEffect(() => {
-    const handleScroll = () => {
-      const currentScrollY = window.scrollY;
-      const scrollDiff = currentScrollY - lastScrollY.current;
-
-      if (scrollDiff > 8 && currentScrollY > 50) {
-        setIsNavVisible(false);
-      } else if (scrollDiff < -8 || currentScrollY <= 20) {
-        setIsNavVisible(true);
-      }
-      lastScrollY.current = currentScrollY;
-    };
-
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
+  // Keep bottom navigation grounded on mobile so mascot stays docked flush with zero floating gap
+  const isNavVisible = true;
 
   useEffect(() => {
     window.dispatchEvent(
@@ -102,15 +84,10 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
   }, [hideBottomNav, isNavVisible, location.pathname]);
 
   return (
-    <div className={`${isLockedShell ? 'h-screen h-[100dvh] w-full overflow-hidden fixed inset-0 overscroll-none' : 'min-h-screen overflow-x-clip'} ${isDarkBackgroundRoute ? 'bg-[#0a0a0f] text-white animate-fade-in' : 'bg-neutral-50 dark:bg-[#0a0a0f] text-neutral-900 dark:text-[#f0eeff]'} flex flex-col font-sans selection:bg-orange-100 dark:selection:bg-orange-900/30 selection:text-orange-900 ${isRTL ? 'font-arabic' : ''}`}>
-      {/* Visual Grain Overlay */}
-      <div className="fixed inset-0 pointer-events-none z-[1000] opacity-[0.03] contrast-150 mix-blend-multiply flex-none">
-        <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] pointer-events-none" />
-      </div>
-
+    <div className={`${isLockedShell ? 'h-screen h-[100dvh] w-full overflow-hidden fixed inset-0 overscroll-none' : 'min-h-screen overflow-x-clip'} ${isDarkBackgroundRoute ? 'bg-[#0a0a0f] text-white animate-fade-in' : 'bg-[#f6f7f9] dark:bg-[#0a0a0f] text-neutral-900 dark:text-[#f0eeff]'} flex flex-col font-sans selection:bg-orange-100 dark:selection:bg-orange-900/30 selection:text-orange-900 ${isRTL ? 'font-arabic' : ''}`}>
       {!isVendorOrAdmin && !isDriverUser && !isLockedShell && !isCarRentalRoute && !isDaladalaRoute && <Header />}
 
-      <main className={`flex-1 min-h-0 ${isLockedShell ? 'h-full w-full overflow-hidden overscroll-none p-0' : `max-w-[2400px] mx-auto w-full ${isFullWidthPage ? 'px-0 pt-0' : 'px-2 pt-1.5 md:pt-2 pb-16 md:pb-16 md:px-4 lg:px-6'} relative z-10`}`}>
+      <main className={`flex-1 min-h-0 ${isLockedShell ? 'h-full w-full overflow-hidden overscroll-none p-0' : `max-w-[2400px] mx-auto w-full ${isFullWidthPage ? 'px-0 pt-0' : 'px-3 sm:px-4 md:px-6 pt-2.5 md:pt-4 pb-24 md:pb-16'} relative z-10`}`}>
         <ErrorBoundary
           variant="inline"
           resetKey={location.pathname}
@@ -121,129 +98,106 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
         </ErrorBoundary>
       </main>
 
-      {/* Bottom Navigation for Mobile (Sleek, Compact & Low-Profile) */}
+      {/* Anchored Full-Width Mobile Bottom Navigation */}
       {!hideBottomNav && (
-        <div className={`md:hidden fixed bottom-3 left-0 right-0 z-[160] px-3 flex justify-center pointer-events-none transition-all duration-300 ease-in-out ${isNavVisible ? 'translate-y-0 opacity-100' : 'translate-y-24 opacity-0 pointer-events-none'}`}>
-          <nav 
-            data-mobile-bottom-nav="true"
-            className="pointer-events-auto bg-neutral-950/92 dark:bg-black/92 backdrop-blur-xl border border-white/10 rounded-2xl px-2 py-1 flex items-center justify-between w-full max-w-[310px] shadow-[0_10px_25px_rgba(0,0,0,0.4)] relative overflow-hidden touch-manipulation"
-          >
-            {/* Top Shine Effect */}
-            <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-white/15 to-transparent pointer-events-none" />
-
-            <Link 
-              to="/" 
-              className={`relative flex flex-col items-center justify-center w-11 h-11 rounded-xl transition-all duration-200 active:scale-90 ${location.pathname === '/' || location.pathname === '/dashboard' ? 'text-orange-500' : 'text-neutral-400 hover:text-neutral-200'}`}
-              title="Mwanzo"
+        <nav
+          data-mobile-bottom-nav="true"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-[160] bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md border-t border-neutral-200/80 dark:border-white/10 shadow-[0_-4px_20px_rgba(0,0,0,0.04)] touch-manipulation"
+          style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+        >
+          <div className="grid grid-cols-5 h-[62px] px-1">
+            <Link
+              to="/"
+              className={`relative flex flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${location.pathname === '/' || location.pathname === '/dashboard' ? 'text-orange-600 dark:text-orange-500' : 'text-neutral-500 dark:text-neutral-400'}`}
             >
               {(location.pathname === '/' || location.pathname === '/dashboard') && (
-                <>
-                  <motion.div layoutId="nav-active" className="absolute top-0 w-6 h-[2.5px] bg-orange-500 rounded-full shadow-[0_0_8px_rgba(234,88,12,0.8)]" />
-                  <div className="absolute inset-0 bg-orange-500/10 blur-md rounded-full pointer-events-none" />
-                </>
+                <motion.div layoutId="nav-active" className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2.5px] bg-orange-600 rounded-b-full" />
               )}
-              <Home className="w-5 h-5 relative z-10" />
+              <Home className="w-[21px] h-[21px]" strokeWidth={location.pathname === '/' || location.pathname === '/dashboard' ? 2.4 : 1.9} />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">Mwanzo</span>
             </Link>
 
-            <Link 
-              to="/my-orders" 
-              className={`relative flex flex-col items-center justify-center w-11 h-11 rounded-xl transition-all duration-200 active:scale-90 ${location.pathname === '/my-orders' ? 'text-orange-500' : 'text-neutral-400 hover:text-neutral-200'}`}
-              title="Oda Zangu"
+            <Link
+              to="/my-orders"
+              className={`relative flex flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${location.pathname === '/my-orders' ? 'text-orange-600 dark:text-orange-500' : 'text-neutral-500 dark:text-neutral-400'}`}
             >
               {location.pathname === '/my-orders' && (
-                <>
-                  <motion.div layoutId="nav-active" className="absolute top-0 w-6 h-[2.5px] bg-orange-500 rounded-full shadow-[0_0_8px_rgba(234,88,12,0.8)]" />
-                  <div className="absolute inset-0 bg-orange-500/10 blur-md rounded-full pointer-events-none" />
-                </>
+                <motion.div layoutId="nav-active" className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2.5px] bg-orange-600 rounded-b-full" />
               )}
-              <Receipt className="w-5 h-5 relative z-10" />
+              <Receipt className="w-[21px] h-[21px]" strokeWidth={location.pathname === '/my-orders' ? 2.4 : 1.9} />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">Oda</span>
             </Link>
 
-            <button 
+            <button
               type="button"
               onClick={() => setIsCartOpen(true)}
-              className={`relative flex flex-col items-center justify-center w-11 h-11 rounded-xl group transition-all duration-200 active:scale-90 cursor-pointer ${isCartOpen ? 'text-orange-500 drop-shadow-[0_0_8px_rgba(234,88,12,0.5)]' : 'text-neutral-400 hover:text-neutral-200'}`}
-              title="Kikapu"
+              className={`relative flex flex-col items-center justify-center gap-1 transition-colors active:scale-95 cursor-pointer ${isCartOpen ? 'text-orange-600 dark:text-orange-500' : 'text-neutral-500 dark:text-neutral-400'}`}
             >
-              {(isCartOpen || cartCount > 0) && (
-                <div className="absolute inset-0 bg-orange-500/10 blur-md rounded-full animate-pulse pointer-events-none" />
-              )}
               <div className="relative">
-                <ShoppingCart className="w-5 h-5 relative z-10 group-active:scale-110 transition-transform" />
+                <ShoppingCart className="w-[21px] h-[21px]" strokeWidth={isCartOpen ? 2.4 : 1.9} />
                 {cartCount > 0 && (
-                  <motion.span 
+                  <motion.span
                     key={`nav-badge-${badgeAnimateKey}`}
-                    initial={{ scale: 0.5 }}
-                    animate={{ scale: [1, 1.45, 0.85, 1.15, 1], rotate: [0, 15, -15, 10, 0] }}
-                    transition={{ duration: 0.5, ease: "easeOut" }}
-                    className="absolute -top-1.5 -right-2 w-4 h-4 bg-orange-600 text-white text-[8px] font-black flex items-center justify-center rounded-full border border-neutral-900 shadow-md z-20 pointer-events-none"
+                    initial={{ scale: 0.6 }}
+                    animate={{ scale: 1 }}
+                    transition={{ type: 'spring', stiffness: 400, damping: 20 }}
+                    className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 bg-orange-600 text-white text-[9px] font-bold tabular-nums flex items-center justify-center rounded-full border-2 border-white dark:border-neutral-950"
                   >
-                    {cartCount}
+                    {cartCount > 9 ? '9+' : cartCount}
                   </motion.span>
                 )}
               </div>
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">Kikapu</span>
             </button>
 
-            <Link 
-              to="/chat" 
-              className={`relative flex flex-col items-center justify-center w-11 h-11 rounded-xl transition-all duration-200 active:scale-90 ${location.pathname === '/chat' ? 'text-orange-500' : 'text-neutral-400 hover:text-neutral-200'}`}
-              title="Mawasiliano"
+            <Link
+              to="/chat"
+              className={`relative flex flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${location.pathname === '/chat' ? 'text-orange-600 dark:text-orange-500' : 'text-neutral-500 dark:text-neutral-400'}`}
             >
               {location.pathname === '/chat' && (
-                <>
-                  <motion.div layoutId="nav-active" className="absolute top-0 w-6 h-[2.5px] bg-orange-500 rounded-full shadow-[0_0_8px_rgba(234,88,12,0.8)]" />
-                  <div className="absolute inset-0 bg-orange-500/10 blur-md rounded-full pointer-events-none" />
-                </>
+                <motion.div layoutId="nav-active" className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2.5px] bg-orange-600 rounded-b-full" />
               )}
-              <MessageSquare className="w-5 h-5 relative z-10" />
+              <MessageSquare className="w-[21px] h-[21px]" strokeWidth={location.pathname === '/chat' ? 2.4 : 1.9} />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">Chat</span>
             </Link>
 
-            <Link 
-              to="/profile" 
-              className={`relative flex flex-col items-center justify-center w-11 h-11 rounded-xl transition-all duration-200 active:scale-90 ${location.pathname === '/profile' ? 'text-orange-500' : 'text-neutral-400 hover:text-neutral-200'}`}
-              title="Wasifu Wangu"
+            <Link
+              to="/profile"
+              className={`relative flex flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${location.pathname === '/profile' ? 'text-orange-600 dark:text-orange-500' : 'text-neutral-500 dark:text-neutral-400'}`}
             >
               {location.pathname === '/profile' && (
-                <>
-                  <motion.div layoutId="nav-active" className="absolute top-0 w-6 h-[2.5px] bg-orange-500 rounded-full shadow-[0_0_8px_rgba(234,88,12,0.8)]" />
-                  <div className="absolute inset-0 bg-orange-500/10 blur-md rounded-full pointer-events-none" />
-                </>
+                <motion.div layoutId="nav-active" className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2.5px] bg-orange-600 rounded-b-full" />
               )}
-              <User className="w-5 h-5 relative z-10" />
+              <User className="w-[21px] h-[21px]" strokeWidth={location.pathname === '/profile' ? 2.4 : 1.9} />
+              <span className="text-[10px] font-semibold leading-none whitespace-nowrap">Wasifu</span>
             </Link>
-          </nav>
-        </div>
+          </div>
+        </nav>
       )}
 
-      {/* Floating Cart Button (Global fallback) */}
+      {/* Floating Cart Button (Desktop only - mobile uses bottom nav cart tab) */}
       <AnimatePresence>
         {cartCount > 0 && !isCartOpen && (
           <motion.button
             initial={{ scale: 0, y: 100 }}
             animate={{ scale: 1, y: 0 }}
             exit={{ scale: 0, y: 100 }}
-            whileHover={{ scale: 1.1 }}
-            whileTap={{ scale: 0.9 }}
+            whileHover={{ scale: 1.06 }}
+            whileTap={{ scale: 0.94 }}
             onClick={() => setIsCartOpen(true)}
-            className="fixed bottom-24 right-6 z-[160] w-16 h-16 bg-neutral-900 text-white rounded-2xl flex items-center justify-center shadow-2xl border-2 border-orange-600 group active:scale-95"
+            className="hidden md:flex fixed bottom-8 right-6 z-[160] w-14 h-14 bg-neutral-900 dark:bg-orange-600 text-white rounded-2xl items-center justify-center shadow-xl border border-white/15 group cursor-pointer"
           >
-            <motion.div 
+            <motion.div
               key={`float-badge-${badgeAnimateKey}`}
-              animate={{ 
-                scale: [1, 1.35, 0.9, 1.15, 1],
-                rotate: [0, 10, -10, 5, 0]
-              }}
-              transition={{ duration: 0.45 }}
+              animate={{ scale: [1, 1.25, 1] }}
+              transition={{ duration: 0.3 }}
               className="relative"
             >
-              <ShoppingCart className="w-7 h-7 group-hover:rotate-12 transition-transform" />
-              <span className="absolute -top-3 -right-3 w-7 h-7 bg-orange-600 text-white text-xs font-black flex items-center justify-center rounded-full border-4 border-neutral-900 shadow-lg">
+              <ShoppingCart className="w-6 h-6" />
+              <span className="absolute -top-2.5 -right-2.5 min-w-[20px] h-5 px-1 bg-orange-600 dark:bg-white dark:text-orange-600 text-white text-[10px] font-bold tabular-nums flex items-center justify-center rounded-full border-2 border-neutral-900 dark:border-orange-600">
                 {cartCount}
               </span>
             </motion.div>
-            <div className="absolute -left-32 top-1/2 -translate-y-1/2 bg-neutral-900 border border-white/10 px-4 py-2 rounded-xl opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none hidden md:block">
-               <p className="text-[10px] font-black uppercase tracking-widest whitespace-nowrap">Agiza Kilichopo ({cartCount})</p>
-            </div>
           </motion.button>
         )}
       </AnimatePresence>

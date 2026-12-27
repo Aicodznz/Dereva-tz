@@ -253,6 +253,17 @@ export default function MayaAIChat() {
     stopAllSpeech(false);
   };
 
+  const openVoiceModeRef = useRef(openVoiceMode);
+  openVoiceModeRef.current = openVoiceMode;
+
+  useEffect(() => {
+    const onStartVoice = () => {
+      openVoiceModeRef.current();
+    };
+    window.addEventListener('papo_start_voice', onStartVoice);
+    return () => window.removeEventListener('papo_start_voice', onStartVoice);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (voiceNavTimerRef.current) {

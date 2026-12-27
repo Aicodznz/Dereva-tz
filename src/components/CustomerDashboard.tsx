@@ -10,7 +10,7 @@ import {
   Utensils, ShoppingCart, Pill, Package, Car, Scissors, Hotel, Star, 
   Search, Bell, MapPin, ChevronRight, ChevronLeft, Megaphone, ShoppingBag, Tag, Plus, ShoppingBasket,
   FileText, Smartphone, Box, Dog, Bus, Sparkles, Wrench, Key, Camera, Home, Printer, Ticket, Wallet,
-  ScanFace
+  ScanFace, Mic, X, LayoutGrid
 } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
@@ -39,11 +39,18 @@ import {
   sortVendorsForMode,
 } from '../lib/vendorMode';
 import PersonalShopperModal from './PersonalShopperModal';
+import {
+  formatCategoryLabel,
+  formatDistanceLabel,
+  formatVendorTitle,
+  getCategoryVisualStyle,
+  getVendorInitials,
+} from '../lib/dashboardFormat';
 
 export default function CustomerDashboard() {
   const navigate = useNavigate();
   const { profile, user } = useAuth();
-  const { t, isRTL } = useLanguage();
+  const { t, isRTL, language } = useLanguage();
   const { addItem } = useCart();
   const { config: businessConfig } = useBusinessConfig();
   const [searchParams] = useSearchParams();
@@ -59,6 +66,11 @@ export default function CustomerDashboard() {
   const [isLocationPickerOpen, setIsLocationPickerOpen] = useState(false);
   const [isPapoMapOpen, setIsPapoMapOpen] = useState(false);
   const [isPersonalShopperOpen, setIsPersonalShopperOpen] = useState(false);
+  const [isAllServicesOpen, setIsAllServicesOpen] = useState(false);
+  const [failedBannerIds, setFailedBannerIds] = useState<Record<string, boolean>>({});
+  const [failedVendorCovers, setFailedVendorCovers] = useState<Record<string, boolean>>({});
+  const [failedVendorLogos, setFailedVendorLogos] = useState<Record<string, boolean>>({});
+  const [failedProductImages, setFailedProductImages] = useState<Record<string, boolean>>({});
 
   React.useEffect(() => {
     const handleOpenPapoMap = () => {
@@ -95,7 +107,7 @@ export default function CustomerDashboard() {
     };
   });
 
-  const { setLocation: setHeaderLocation, setOnLocationClick, searchQuery: contextSearchQuery } = useHeader();
+  const { setLocation: setHeaderLocation, setOnLocationClick, searchQuery: contextSearchQuery, setSearchQuery } = useHeader();
   
   const [isLoading, setIsLoading] = useState(true);
   const [isSeeding, setIsSeeding] = useState(false);
@@ -734,24 +746,40 @@ export default function CustomerDashboard() {
   }, []);
 
   const services = [
-    { id: 'teksi', label: 'PapoRide', icon: Car, color: 'bg-gradient-to-br from-amber-400 via-amber-500 to-amber-600', sub: 'Agiza gari, boda au bajaji 🚕', category: 'taxi', badge: 'ONLY1K' },
-    { id: 'daladala', label: 'PapoDaladala', icon: Bus, color: 'bg-gradient-to-br from-blue-500 via-indigo-600 to-sky-700', sub: 'Live GPS, Viti Wazi & Nauli 🚌', category: 'daladala', badge: 'GPS LIVE' },
-    { id: 'papopay', label: 'PapoPay', icon: Wallet, color: 'bg-gradient-to-br from-emerald-500 via-teal-600 to-emerald-800', sub: 'Lipa Nauli, QR & Kadi ya Mwanafunzi 💳', category: 'papopay', badge: 'LIPA PAPO' },
-    { id: 'chakula', label: 'PapoFood', icon: Utensils, color: 'bg-gradient-to-br from-red-400 via-red-500 to-rose-600', sub: 'Chakula kutoka migahawa 🍔', category: 'restaurant', badge: 'ONLY1K' },
-    { id: 'sokoni', label: 'PapoMart', icon: ShoppingCart, color: 'bg-gradient-to-br from-emerald-400 via-emerald-500 to-teal-600', sub: 'Nunua bidhaa za sokoni 🛒', category: 'grocery', badge: 'ONLY1K' },
-    { id: 'vifurushi', label: 'PapoSend', icon: Package, color: 'bg-gradient-to-br from-orange-400 via-orange-500 to-orange-600', sub: 'Tuma vifurushi na House Shifting 📦', category: 'parcel', badge: 'ONLY1K' },
-    { id: 'dawa', label: 'PapoMed', icon: Pill, color: 'bg-gradient-to-br from-sky-400 via-blue-500 to-indigo-600', sub: 'Dawa na huduma za afya 💊', category: 'pharmacy', badge: 'ONLY1K' },
-    { id: 'saluni', label: 'PapoStyle', icon: Scissors, color: 'bg-gradient-to-br from-pink-400 via-pink-500 to-rose-600', sub: 'Saluni na beauty services 💇', category: 'salon', badge: 'ONLY1K' },
-    { id: 'fundi', label: 'PapoFix', icon: Wrench, color: 'bg-gradient-to-br from-amber-500 via-orange-600 to-yellow-700', sub: 'Home Services, Mafundi na Booking 🛠️', category: 'handyman', badge: 'BOOKING' },
-    { id: 'hoteli', label: 'PapoStay', icon: Hotel, color: 'bg-gradient-to-br from-indigo-400 via-indigo-600 to-purple-700', sub: 'Booking hoteli, nyumba na malazi 🏨', category: 'hotel', badge: 'ONLY6K' },
-    { id: 'print', label: 'PapoPrint', icon: Printer, color: 'bg-gradient-to-br from-blue-500 via-indigo-600 to-sky-700', sub: 'Kuchapa nyaraka & stationery 🖨️', category: 'stationery', badge: 'PRINT' },
-    { id: 'matukio', label: 'PapoTicket', icon: Ticket, color: 'bg-gradient-to-br from-orange-500 via-amber-600 to-red-600', sub: 'Tiketi za mechi & matamasha 🎟️', category: 'events', badge: 'EVENTS' },
-    { id: 'bus_ticket', label: 'PapoBus', icon: Bus, color: 'bg-gradient-to-br from-orange-500 via-red-600 to-amber-700', sub: 'Tiketi za mabasi 🚌', category: 'bus_ticket', badge: 'ONLY6K' },
-    { id: 'car_rental', label: 'PapoRent', icon: Key, color: 'bg-gradient-to-br from-teal-400 via-teal-600 to-emerald-700', sub: 'Rental ya magari 🚘', category: 'taxi', badge: 'ONLY6K' },
-    { id: 'maduka', label: 'PapoMall', icon: ShoppingBag, color: 'bg-gradient-to-br from-purple-400 via-purple-600 to-violet-700', sub: 'Soko la mtandaoni 🛍️', category: 'ecommerce' },
-    { id: 'supersplat', label: 'Papo3D', icon: Box, color: 'bg-gradient-to-br from-fuchsia-500 via-purple-600 to-indigo-800', sub: 'SuperSplat 3D Gaussian Splatting & Virtual Tour 🌐', category: 'supersplat', badge: '3D SPLAT' },
-    { id: 'ramani', label: 'PapoMap', icon: MapPin, color: 'bg-gradient-to-br from-slate-500 via-neutral-700 to-zinc-800', sub: 'Ramani ya karibu 📍', category: 'all' },
+    { id: 'chakula', label: 'Chakula', fullLabel: 'PapoFood', icon: Utensils, category: 'restaurant' },
+    { id: 'sokoni', label: 'Sokoni', fullLabel: 'PapoMart', icon: ShoppingCart, category: 'grocery' },
+    { id: 'teksi', label: 'Usafiri', fullLabel: 'PapoRide', icon: Car, category: 'taxi' },
+    { id: 'papopay', label: 'PapoPay', fullLabel: 'PapoPay', icon: Wallet, category: 'papopay' },
+    { id: 'dawa', label: 'Dawa', fullLabel: 'PapoMed', icon: Pill, category: 'pharmacy' },
+    { id: 'vifurushi', label: 'Vifurushi', fullLabel: 'PapoSend', icon: Package, category: 'parcel' },
+    { id: 'daladala', label: 'Daladala', fullLabel: 'PapoDaladala', icon: Bus, category: 'daladala' },
+    { id: 'bus_ticket', label: 'Mabasi', fullLabel: 'PapoBus', icon: Bus, category: 'bus_ticket' },
+    { id: 'saluni', label: 'Saluni', fullLabel: 'PapoStyle', icon: Scissors, category: 'salon' },
+    { id: 'fundi', label: 'Mafundi', fullLabel: 'PapoFix', icon: Wrench, category: 'handyman' },
+    { id: 'hoteli', label: 'Hoteli', fullLabel: 'PapoStay', icon: Hotel, category: 'hotel' },
+    { id: 'print', label: 'Print', fullLabel: 'PapoPrint', icon: Printer, category: 'stationery' },
+    { id: 'matukio', label: 'Tiketi', fullLabel: 'PapoTicket', icon: Ticket, category: 'events' },
+    { id: 'car_rental', label: 'Magari', fullLabel: 'PapoRent', icon: Key, category: 'taxi' },
+    { id: 'maduka', label: 'Maduka', fullLabel: 'PapoMall', icon: ShoppingBag, category: 'ecommerce' },
+    { id: 'supersplat', label: 'Papo3D', fullLabel: 'Papo3D Tour', icon: Box, category: 'supersplat' },
+    { id: 'ramani', label: 'Ramani', fullLabel: 'PapoMap', icon: MapPin, category: 'all' },
   ];
+
+  const getCategoryIcon = (category?: string) => {
+    const key = (category || '').toLowerCase();
+    if (key === 'restaurant' || key === 'food') return Utensils;
+    if (key === 'grocery') return ShoppingCart;
+    if (key === 'pharmacy') return Pill;
+    if (key === 'hotel') return Hotel;
+    if (key === 'bus_ticket' || key === 'daladala') return Bus;
+    if (key === 'taxi' || key === 'car_rental') return Car;
+    if (key === 'salon') return Scissors;
+    if (key === 'parcel') return Package;
+    if (key === 'handyman' || key === 'home_services') return Wrench;
+    if (key === 'events') return Ticket;
+    if (key === 'stationery' || key === 'print') return Printer;
+    return ShoppingBag;
+  };
 
   useEffect(() => {
     if (!user?.uid) {
@@ -969,92 +997,116 @@ export default function CustomerDashboard() {
     return () => clearInterval(timer);
   }, [banners.length, isBannerAutoPlay, isBannerHovered]);
 
-  return (
-    <div className={`pb-10 space-y-2 sm:space-y-3 ${isRTL ? 'text-right' : 'text-left'}`}>
-      {/* SLIDE NOTIFICATION & GREETING HEADER CARD - FULL WIDTH EDGE-TO-EDGE */}
-      <div className="-mx-2 md:-mx-4 lg:-mx-6 w-[calc(100%+1rem)] md:w-[calc(100%+2rem)] lg:w-[calc(100%+3rem)] mt-0 mb-2 sm:mb-3">
-        <div className="relative overflow-hidden bg-gradient-to-r from-orange-600 via-amber-600 to-orange-500 text-white px-3 py-1.5 sm:px-4 sm:py-2 shadow-sm border-b border-orange-400/40">
-          {/* Ambient background glows */}
-          <div className="absolute -top-10 -right-10 w-24 h-24 bg-white/10 rounded-full blur-xl pointer-events-none" />
-          <div className="absolute -bottom-8 -left-8 w-20 h-20 bg-black/10 rounded-full blur-lg pointer-events-none" />
+  const visibleServices = useMemo(
+    () => services.filter((s) => isServiceVisibleInMode(s.id, businessConfig)),
+    [businessConfig]
+  );
 
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={currentSlideIndex}
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.25, ease: "easeOut" }}
-              className="flex items-center justify-between gap-2.5 relative z-10 cursor-pointer max-w-[2400px] mx-auto"
-              onClick={() => {
-                if (currentSlide.type === 'announcement') {
-                  navigate('/notifications');
-                }
-              }}
-            >
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                {/* Brand / Slide Icon */}
-                <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white/20 backdrop-blur-md border border-white/30 flex items-center justify-center shrink-0 shadow-xs">
-                  {currentSlide.type === 'greeting' ? (
-                    <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-200 animate-pulse" />
-                  ) : (
-                    <Megaphone className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-300 animate-bounce" />
-                  )}
-                </div>
+  const getServiceRoute = (serviceId: string) => {
+    if (serviceId === 'super_services') return '/services';
+    if (serviceId === 'papopay') return '/papopay';
+    if (serviceId === 'teksi') return '/taxi';
+    if (serviceId === 'daladala') return '/daladala';
+    if (serviceId === 'car_rental') return '/car-rental';
+    if (serviceId === 'print') return '/print';
+    if (serviceId === 'matukio') return '/events';
+    if (serviceId === 'vifurushi') return '/service/vifurushi';
+    return `/service/${serviceId}`;
+  };
 
-                <div className="min-w-0 flex-1 overflow-hidden">
-                  {/* Single Line Sliding Ticker — completes 100% scroll before advancing to next announcement */}
-                  <div className="overflow-hidden w-full relative [mask-image:linear-gradient(to_right,transparent,black_8px,black_calc(100%-8px),transparent)]">
-                    <div
-                      key={`ticker-${currentSlideIndex}-${allSlides.length}`}
-                      className="animate-single-ticker inline-flex items-center whitespace-nowrap"
-                      style={{
-                        animationDuration: `${slideDurationSec}s`,
-                        animationIterationCount: allSlides.length > 1 ? 1 : 'infinite',
-                      }}
-                      onAnimationEnd={() => {
-                        if (allSlides.length > 1) {
-                          setCurrentSlideIndex((prev) => (prev + 1) % allSlides.length);
-                        }
-                      }}
-                    >
-                      <span className="text-xs sm:text-sm font-black italic uppercase tracking-tight text-white drop-shadow-xs">
-                        {currentSlide.title}
-                      </span>
-                      <span className="text-[11px] sm:text-xs text-amber-100 font-semibold opacity-95 ml-2.5 flex items-center gap-1.5">
-                        <span className="opacity-60">—</span>
-                        {currentSlide.subtitle}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
+  const renderServiceTile = (service: (typeof services)[number], idx: number, compact = false) => {
+    const sState = (businessConfig?.services || {})[service.id];
+    const isUnderMaintenance = sState?.maintenance === true;
+    const maintenanceMsg = sState?.message || `Huduma ya ${service.label} ipo kwenye matengenezo kwa sasa.`;
+    const visual = getCategoryVisualStyle(service.category);
 
-              {allSlides.length > 1 && (
-                <div 
-                  className="flex items-center gap-0.5 shrink-0 bg-black/20 backdrop-blur-sm p-0.5 rounded-lg border border-white/10"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    onClick={() => setCurrentSlideIndex((prev) => (prev - 1 + allSlides.length) % allSlides.length)}
-                    className="p-1 hover:bg-white/20 rounded-md text-white transition-colors"
-                    title="Iliyopita"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => setCurrentSlideIndex((prev) => (prev + 1) % allSlides.length)}
-                    className="p-1 hover:bg-white/20 rounded-md text-white transition-colors"
-                    title="Inayofuata"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-            </motion.div>
-          </AnimatePresence>
+    const handleServiceClick = (e: React.MouseEvent) => {
+      if (isUnderMaintenance) {
+        e.preventDefault();
+        setMaintenanceService({
+          id: service.id,
+          name: service.label,
+          message: maintenanceMsg,
+        });
+      } else {
+        setIsAllServicesOpen(false);
+      }
+    };
+
+    const innerContent = (
+      <>
+        <div className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl ${visual.softBg} flex items-center justify-center relative transition-transform duration-200 group-hover:scale-105 group-active:scale-95`}>
+          <service.icon className={`w-6 h-6 ${visual.accentText}`} strokeWidth={2} />
+          {isUnderMaintenance && (
+            <div className="absolute inset-0 bg-neutral-900/65 rounded-2xl flex items-center justify-center">
+              <Wrench className="w-4 h-4 text-amber-400" />
+            </div>
+          )}
         </div>
-      </div>
+        <span className={`font-semibold ${compact ? 'text-[12px]' : 'text-[12.5px] sm:text-[13px]'} text-neutral-800 dark:text-neutral-200 leading-tight whitespace-nowrap truncate max-w-full`}>
+          {service.label}
+        </span>
+      </>
+    );
+
+    const tileClass =
+      'flex flex-col items-center justify-center text-center gap-2 py-3.5 px-2 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:shadow-[0_6px_18px_rgba(0,0,0,0.07)] hover:border-orange-500/25 active:scale-[0.97] transition-all group cursor-pointer w-full min-h-[92px]';
+
+    if (service.id === 'supersplat') {
+      return (
+        <button
+          key={service.id || idx}
+          type="button"
+          onClick={(e) => {
+            if (isUnderMaintenance) {
+              handleServiceClick(e);
+            } else {
+              setIsAllServicesOpen(false);
+              window.dispatchEvent(new CustomEvent('open_supersplat_modal', { detail: { scene: 'hotel' } }));
+            }
+          }}
+          className={tileClass}
+        >
+          {innerContent}
+        </button>
+      );
+    }
+
+    if (service.id === 'ramani') {
+      return (
+        <button
+          key={service.id || idx}
+          type="button"
+          onClick={(e) => {
+            if (isUnderMaintenance) {
+              handleServiceClick(e);
+            } else {
+              setIsAllServicesOpen(false);
+              setIsPapoMapOpen(true);
+              emitHeroMood('papo_map', 'Tafuta maeneo karibu kwenye PapoMap! 📍', 0);
+            }
+          }}
+          className={tileClass}
+        >
+          {innerContent}
+        </button>
+      );
+    }
+
+    return (
+      <Link
+        key={service.id || idx}
+        to={isUnderMaintenance ? '#' : getServiceRoute(service.id)}
+        onClick={handleServiceClick}
+        className={tileClass}
+      >
+        {innerContent}
+      </Link>
+    );
+  };
+
+  return (
+    <div className={`pb-6 space-y-5 sm:space-y-6 ${isRTL ? 'text-right' : 'text-left'}`}>
 
       {isLocationPickerOpen && (
         <LocationPicker 
@@ -1088,543 +1140,337 @@ export default function CustomerDashboard() {
       )}
 
       {tableSession && (
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="p-6 bg-neutral-900 rounded-[2rem] text-white flex items-center justify-between shadow-xl relative overflow-hidden group"
-        >
-          <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:rotate-12 transition-transform">
-            <ShoppingBag className="w-20 h-20" />
-          </div>
-          <div className="relative z-10 flex items-center gap-4">
-            <div className="w-12 h-12 bg-orange-600 rounded-2xl flex items-center justify-center text-white shadow-lg shadow-orange-600/20">
-              <ShoppingBag className="w-6 h-6" />
+        <div className="p-3.5 bg-neutral-900 rounded-2xl text-white flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 bg-orange-600 rounded-xl flex items-center justify-center shrink-0">
+              <ShoppingBag className="w-5 h-5" />
             </div>
-            <div>
-              <p className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-400">Active In-Store Session</p>
-              <h4 className="text-lg font-black uppercase italic tracking-tighter mt-0.5">{tableSession.businessName} - Section {tableSession.tableId}</h4>
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-orange-400">Active Session</p>
+              <h4 className="text-sm font-bold truncate">{tableSession.businessName} · Section {tableSession.tableId}</h4>
             </div>
           </div>
-          <button 
+          <button
+            type="button"
             onClick={() => {
               localStorage.removeItem('papo_hapo_table_session');
               setTableSession(null);
             }}
-            className="relative z-10 w-10 h-10 bg-white/10 hover:bg-white/20 rounded-xl flex items-center justify-center transition-all"
+            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center shrink-0 cursor-pointer"
+            aria-label="Funga"
           >
-            <Plus className="w-5 h-5 rotate-45" />
+            <X className="w-4 h-4" />
           </button>
-        </motion.div>
+        </div>
       )}
 
-      {/* Biometric Face ID Notice (Kama hajaweka ambiwe hajaweka aweke) */}
-      {user && faceStatusChecked && !hasFaceEnrolled && !hasDismissedFaceBanner && (
-        <motion.div
-          initial={{ opacity: 0, y: -6 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="mx-1 sm:mx-2 mb-3 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-600/15 border border-amber-500/40 dark:border-amber-500/50 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      {/* 1. CLEAN PROMOTIONAL HERO BANNER CAROUSEL */}
+      {isLoading ? (
+        <Skeleton className="w-full h-[176px] sm:h-[240px] md:h-[280px] rounded-2xl" />
+      ) : banners.length > 0 && (
+        <section
+          className="relative w-full h-[176px] sm:h-[240px] md:h-[280px] rounded-2xl overflow-hidden bg-neutral-900 shadow-sm select-none"
+          onMouseEnter={() => setIsBannerHovered(true)}
+          onMouseLeave={() => setIsBannerHovered(false)}
+          onTouchStart={() => setIsBannerHovered(true)}
+          onTouchEnd={() => setIsBannerHovered(false)}
         >
-          <div className="flex items-start sm:items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-400 flex items-center justify-center shrink-0">
-              <ScanFace className="w-5 h-5 animate-pulse" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs sm:text-sm font-black text-amber-950 dark:text-amber-200">
-                  ⚠️ Hujaweka Uso Wako Bado (PapoPay Face ID)
-                </span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/30 uppercase">
-                  Bado Haujasajili
-                </span>
+          <AnimatePresence mode="wait">
+            {(() => {
+              const banner = banners[activeBannerIdx % banners.length];
+              if (!banner) return null;
+              const bannerKey = banner.id || String(activeBannerIdx);
+              const visual = getCategoryVisualStyle(banner.category);
+              const showFallback = !banner.img || failedBannerIds[bannerKey];
+              return (
+                <motion.div
+                  key={bannerKey}
+                  initial={{ opacity: 0.35 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0.35 }}
+                  transition={{ duration: 0.28 }}
+                  drag="x"
+                  dragConstraints={{ left: 0, right: 0 }}
+                  dragElastic={0.25}
+                  onDragEnd={(_, info) => {
+                    if (info.offset.x < -45) {
+                      setActiveBannerIdx((prev) => (prev + 1) % banners.length);
+                    } else if (info.offset.x > 45) {
+                      setActiveBannerIdx((prev) => (prev - 1 + banners.length) % banners.length);
+                    }
+                  }}
+                  onClick={() => {
+                    if (banner.category) {
+                      setSelectedCategory(banner.category);
+                      setTimeout(() => {
+                        storeScrollRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      }, 100);
+                    }
+                  }}
+                  className="absolute inset-0 cursor-pointer"
+                >
+                  {showFallback ? (
+                    <div className={`w-full h-full bg-gradient-to-br ${visual.coverGradient}`} />
+                  ) : (
+                    <img
+                      src={banner.img}
+                      alt={banner.title}
+                      className="w-full h-full object-cover pointer-events-none"
+                      referrerPolicy="no-referrer"
+                      onError={() => {
+                        setFailedBannerIds((prev) => ({ ...prev, [bannerKey]: true }));
+                      }}
+                    />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-black/10" />
+                  <div className="absolute inset-0 flex flex-col justify-end p-4 sm:p-6 md:p-8 text-white pb-8 sm:pb-9">
+                    <h2 className="text-lg sm:text-2xl md:text-3xl font-bold tracking-tight leading-snug line-clamp-2 max-w-[85%]">
+                      {banner.title}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-white/85 mt-1 line-clamp-2 max-w-[280px] sm:max-w-md leading-relaxed">
+                      {banner.sub}
+                    </p>
+                  </div>
+                </motion.div>
+              );
+            })()}
+          </AnimatePresence>
+
+          {banners.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveBannerIdx((prev) => (prev - 1 + banners.length) % banners.length);
+                }}
+                className="hidden sm:flex absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/40 hover:bg-black/65 text-white items-center justify-center backdrop-blur-sm transition-colors cursor-pointer"
+                aria-label="Previous slide"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveBannerIdx((prev) => (prev + 1) % banners.length);
+                }}
+                className="hidden sm:flex absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/40 hover:bg-black/65 text-white items-center justify-center backdrop-blur-sm transition-colors cursor-pointer"
+                aria-label="Next slide"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5">
+                {banners.map((_, i) => (
+                  <button
+                    key={`dot-${i}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveBannerIdx(i);
+                    }}
+                    className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                      i === activeBannerIdx % banners.length ? 'w-5 bg-white' : 'w-1.5 bg-white/50 hover:bg-white/75'
+                    }`}
+                    aria-label={`Slide ${i + 1}`}
+                  />
+                ))}
               </div>
-              <p className="text-[11px] sm:text-xs text-neutral-600 dark:text-neutral-300 mt-0.5 leading-snug">
-                Hujaweka alama ya uso wako kwenye mfumo. Weka sasa ili uweze kuweka/kutoa pesa kwa Wakala na kulipa madukani bila simu wala kadi.
+            </>
+          )}
+        </section>
+      )}
+
+      {/* 2. CLEAN SEARCH BAR + VOICE MIC */}
+      <div className="relative flex items-center bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/80 dark:border-white/[0.08] shadow-[0_2px_10px_rgba(0,0,0,0.03)] h-12 px-3.5 gap-2.5 focus-within:border-orange-500/60 transition-colors">
+        <Search className="w-[18px] h-[18px] text-orange-600 shrink-0" strokeWidth={2.2} />
+        <input
+          type="text"
+          value={contextSearchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={t('search_home_placeholder')}
+          className="flex-1 min-w-0 bg-transparent text-[14px] text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-none"
+        />
+        {contextSearchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="w-7 h-7 rounded-full hover:bg-neutral-100 dark:hover:bg-white/10 flex items-center justify-center text-neutral-400 hover:text-neutral-700 dark:hover:text-white shrink-0 cursor-pointer"
+            aria-label="Futa"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+        <div className="w-px h-5 bg-neutral-200 dark:bg-white/10 shrink-0" />
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent('papo_start_voice'))}
+          className="w-8 h-8 rounded-xl hover:bg-orange-50 dark:hover:bg-orange-500/15 flex items-center justify-center text-orange-600 transition-colors shrink-0 cursor-pointer"
+          aria-label="Ongea na Papo Hero"
+          title="Ongea na Papo Hero"
+        >
+          <Mic className="w-[18px] h-[18px]" strokeWidth={2.2} />
+        </button>
+      </div>
+
+      {/* 3. CLEAN SYMMETRIC SERVICE GRID (3x3 on Mobile + Full Grid on Desktop) */}
+      <section>
+        {/* Mobile 3x3 Grid: Top 8 + "Zote" */}
+        <div className="grid grid-cols-3 gap-2.5 sm:hidden">
+          {visibleServices.slice(0, 8).map((service, idx) => renderServiceTile(service, idx))}
+          <button
+            type="button"
+            onClick={() => setIsAllServicesOpen(true)}
+            className="flex flex-col items-center justify-center text-center gap-2 py-3.5 px-2 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:border-orange-500/25 active:scale-[0.97] transition-all cursor-pointer w-full min-h-[92px]"
+          >
+            <div className="w-11 h-11 rounded-2xl bg-neutral-100 dark:bg-white/10 flex items-center justify-center">
+              <LayoutGrid className="w-6 h-6 text-neutral-700 dark:text-neutral-200" strokeWidth={2} />
+            </div>
+            <span className="font-semibold text-[12.5px] text-neutral-800 dark:text-neutral-200 leading-tight whitespace-nowrap">
+              {t('see_all')}
+            </span>
+          </button>
+        </div>
+
+        {/* Tablet & Desktop Full Grid */}
+        <div className="hidden sm:block space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-lg md:text-xl font-bold text-neutral-900 dark:text-white tracking-tight">
+              {t('explore_services')}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setIsPersonalShopperOpen(true)}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <ShoppingBasket className="w-3.5 h-3.5" />
+              <span>Ninunulie Sokoni</span>
+            </button>
+          </div>
+          <div className="grid sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-9 gap-3">
+            {visibleServices.map((service, idx) => renderServiceTile(service, idx))}
+          </div>
+        </div>
+      </section>
+
+      {/* Compact Face ID Notice (Single clean strip when not enrolled) */}
+      {user && faceStatusChecked && !hasFaceEnrolled && !hasDismissedFaceBanner && (
+        <div className="px-3.5 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/40 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <ScanFace className="w-[18px] h-[18px]" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-semibold text-neutral-900 dark:text-amber-100 truncate">
+                Weka PapoPay Face ID
+              </p>
+              <p className="text-[11px] text-neutral-600 dark:text-amber-200/80 truncate">
+                Lipa madukani na kwa Wakala kwa haraka.
               </p>
             </div>
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setIsFaceRegisterOpen(true)}
-              className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-black text-xs shadow-md shadow-orange-600/20 transition-all cursor-pointer flex items-center gap-1.5"
+              className="h-8 px-3 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors"
             >
-              <ScanFace className="w-3.5 h-3.5" />
-              <span>Weka Uso Wako Sasa</span>
+              Weka
             </button>
             <button
               type="button"
               onClick={() => setHasDismissedFaceBanner(true)}
-              className="p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 text-xs cursor-pointer"
-              title="Funga"
+              className="w-7 h-7 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-neutral-400 flex items-center justify-center cursor-pointer"
+              aria-label="Funga"
             >
-              ✕
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
-        </motion.div>
+        </div>
       )}
 
-      {/* 1. EXPLORE SERVICES (Huduma Zote Papo Hapo) - Prominently Displayed at Top */}
-      <section className="px-1 sm:px-2 mt-1 mb-3">
-        <div className="flex items-center justify-between mb-2 sm:mb-2.5">
-          <div className="space-y-1">
-            <h3 className="text-lg md:text-2xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none flex items-center gap-1.5">
-              <span>{t('explore_services') || 'Explore Services'}</span>
-              <span className="text-orange-600 text-sm md:text-base">⚡</span>
-            </h3>
-            <div className="h-1 w-10 md:w-16 bg-orange-600 rounded-full" />
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsPersonalShopperOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] sm:text-xs font-black uppercase tracking-wider shadow-sm transition-colors cursor-pointer shrink-0"
-          >
-            <ShoppingBasket className="w-3.5 h-3.5" />
-            <span>Ninunulie Sokoni</span>
-          </button>
-        </div>
-        <div className="grid grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 2xl:grid-cols-12 gap-2.5 sm:gap-4 md:gap-6">
-          {services
-            .filter((s) => isServiceVisibleInMode(s.id, businessConfig))
-            .map((service, idx) => {
-              const sState = (businessConfig?.services || {})[service.id];
-              const isUnderMaintenance = sState?.maintenance === true;
-              const maintenanceMsg = sState?.message || `Huduma ya ${service.label} ipo kwenye matengenezo kwa sasa.`;
-
-              const handleServiceClick = (e: React.MouseEvent) => {
-                if (isUnderMaintenance) {
-                  e.preventDefault();
-                  setMaintenanceService({
-                    id: service.id,
-                    name: service.label,
-                    message: maintenanceMsg,
-                  });
-                }
-              };
-
-              return (
-                <motion.div
-                  key={service.id || idx}
-                  initial={{ opacity: 0, scale: 0.8 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: 0.03 * idx, type: "spring", bounce: 0.3 }}
-                >
-                  {service.id === 'supersplat' ? (
-                    <button 
-                      onClick={(e) => {
-                        if (isUnderMaintenance) {
-                          handleServiceClick(e);
-                        } else {
-                          window.dispatchEvent(new CustomEvent('open_supersplat_modal', { detail: { scene: 'hotel' } }));
-                        }
-                      }}
-                      className="flex flex-col items-center text-center group w-full gap-2 relative cursor-pointer"
-                      title="Fungua SuperSplat 3D Virtual Tour"
-                    >
-                      <div className="relative">
-                        <motion.div 
-                          whileHover={{ y: -6, scale: 1.05 }}
-                          whileTap={{ scale: 0.92, y: 2 }}
-                          className={`w-14 h-14 sm:w-16 sm:h-16 md:w-20 md:h-20 rounded-2xl sm:rounded-[1.75rem] flex items-center justify-center text-white shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] group-hover:shadow-[0_16px_32px_-6px_rgba(234,88,12,0.35)] transition-all duration-300 overflow-hidden relative border-t-2 border-l border-white/50 border-b-2 border-r-2 border-black/20 ${service.color}`}
-                        >
-                          <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/30 to-transparent pointer-events-none" />
-                          <service.icon className="w-6 h-6 sm:w-7 sm:h-7 md:w-8 md:h-8 relative z-10 drop-shadow-[0_4px_8px_rgba(0,0,0,0.3)] animate-pulse" />
-                          {isUnderMaintenance && (
-                            <div className="absolute inset-0 bg-neutral-900/75 backdrop-blur-[1.5px] flex flex-col items-center justify-center z-20">
-                              <Wrench className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 animate-bounce" />
-                              <span className="text-[6px] font-black uppercase text-amber-400 select-none tracking-tighter mt-0.5">Wrench</span>
-                            </div>
-                          )}
-                        </motion.div>
-                        {service.badge && (
-                          <span className="absolute -top-1.5 -right-2 z-30 font-black text-[7px] md:text-[8.5px] px-1.5 py-0.5 rounded-full text-white shadow-md select-none tracking-tight uppercase border border-white dark:border-neutral-900 leading-none bg-gradient-to-r from-purple-500 via-pink-500 to-indigo-600 animate-pulse">
-                            {service.badge}
-                          </span>
-                        )}
-                      </div>
-                      <span className="font-black text-[9px] md:text-[10.5px] uppercase tracking-wider text-neutral-800 dark:text-neutral-200 leading-tight block w-full truncate relative">
-                        {service.label}
-                        {isUnderMaintenance && <span className="absolute -top-1 right-0 w-1.5 h-1.5 bg-amber-500 rounded-full animate-ping" />}
-                      </span>
-                    </button>
-                  ) : service.id === 'ramani' ? (
-                    <button 
-                      onClick={(e) => {
-                        if (isUnderMaintenance) {
-                          handleServiceClick(e);
-                        } else {
-                          setIsPapoMapOpen(true);
-                          emitHeroMood('papo_map', 'Tafuta maeneo karibu kwenye PapoMap! 📍', 0);
-                        }
-                      }}
-                      className="flex flex-col items-center text-center group w-full gap-2 relative cursor-pointer"
-                    >
-                      <div className="relative">
-                        <motion.div 
-                          whileHover={{ y: -6, scale: 1.05 }}
-                          whileTap={{ scale: 0.92, y: 2 }}
-                          className={`w-14 h-14 sm:w-16 sm:h-16 md:w-20 md:h-20 rounded-2xl sm:rounded-[1.75rem] flex items-center justify-center text-white shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] group-hover:shadow-[0_16px_32px_-6px_rgba(234,88,12,0.35)] transition-all duration-300 overflow-hidden relative border-t-2 border-l border-white/50 border-b-2 border-r-2 border-black/20 ${service.color}`}
-                        >
-                          <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/30 to-transparent pointer-events-none" />
-                          <service.icon className="w-6 h-6 sm:w-7 sm:h-7 md:w-8 md:h-8 relative z-10 drop-shadow-[0_4px_8px_rgba(0,0,0,0.3)]" />
-                          {isUnderMaintenance && (
-                            <div className="absolute inset-0 bg-neutral-900/75 backdrop-blur-[1.5px] flex flex-col items-center justify-center z-20">
-                              <Wrench className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 animate-bounce" />
-                              <span className="text-[6px] font-black uppercase text-amber-400 select-none tracking-tighter mt-0.5">Wrench</span>
-                            </div>
-                          )}
-                        </motion.div>
-                        {service.badge && (
-                          <span className={`absolute -top-1.5 -right-2 z-30 font-black text-[7px] md:text-[8.5px] px-1.5 py-0.5 rounded-full text-white shadow-md select-none tracking-tight uppercase border border-white dark:border-neutral-900 leading-none ${
-                            service.badge === 'ONLY1K' 
-                              ? 'bg-gradient-to-r from-red-500 via-rose-600 to-red-700 animate-bounce' 
-                              : 'bg-gradient-to-r from-indigo-500 via-purple-600 to-indigo-800 animate-pulse'
-                          }`}>
-                            {service.badge}
-                          </span>
-                        )}
-                      </div>
-                      <span className="font-black text-[9px] md:text-[10.5px] uppercase tracking-wider text-neutral-800 dark:text-neutral-200 leading-tight block w-full truncate relative">
-                        {service.label}
-                        {isUnderMaintenance && <span className="absolute -top-1 right-0 w-1.5 h-1.5 bg-amber-500 rounded-full animate-ping" />}
-                      </span>
-                    </button>
-                  ) : (
-                    <Link 
-                      to={
-                        isUnderMaintenance 
-                          ? '#' 
-                          : service.id === 'super_services'
-                          ? '/services'
-                          : service.id === 'papopay'
-                          ? '/papopay'
-                          : service.id === 'teksi' 
-                          ? '/taxi' 
-                          : service.id === 'daladala'
-                          ? '/daladala'
-                          : service.id === 'car_rental' 
-                          ? '/car-rental' 
-                          : service.id === 'print'
-                          ? '/print'
-                          : service.id === 'matukio'
-                          ? '/events'
-                          : service.id === 'vifurushi' 
-                          ? '/service/vifurushi' 
-                          : `/service/${service.id}`
-                      }
-                      onClick={handleServiceClick}
-                      className="flex flex-col items-center text-center group gap-2 relative"
-                    >
-                      <div className="relative">
-                        <motion.div 
-                          whileHover={{ y: -6, scale: 1.05 }}
-                          whileTap={{ scale: 0.92, y: 2 }}
-                          className={`w-14 h-14 sm:w-16 sm:h-16 md:w-20 md:h-20 rounded-2xl sm:rounded-[1.75rem] flex items-center justify-center text-white shadow-[0_8px_20px_-4px_rgba(0,0,0,0.18)] group-hover:shadow-[0_16px_32px_-6px_rgba(234,88,12,0.35)] transition-all duration-300 overflow-hidden relative border-t-2 border-l border-white/50 border-b-2 border-r-2 border-black/20 ${service.color}`}
-                        >
-                          <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/30 to-transparent pointer-events-none" />
-                          <service.icon className="w-6 h-6 sm:w-7 sm:h-7 md:w-8 md:h-8 relative z-10 drop-shadow-[0_4px_8px_rgba(0,0,0,0.3)]" />
-                          {isUnderMaintenance && (
-                            <div className="absolute inset-0 bg-neutral-900/75 backdrop-blur-[1.5px] flex flex-col items-center justify-center z-20">
-                              <Wrench className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 animate-bounce" />
-                              <span className="text-[6px] font-black uppercase text-amber-400 select-none tracking-tighter mt-0.5">Wrench</span>
-                            </div>
-                          )}
-                        </motion.div>
-                        {service.badge && (
-                          <span className={`absolute -top-1.5 -right-2 z-30 font-black text-[7px] md:text-[8.5px] px-1.5 py-0.5 rounded-full text-white shadow-md select-none tracking-tight uppercase border border-white dark:border-neutral-900 leading-none ${
-                            service.badge === 'ONLY1K' 
-                              ? 'bg-gradient-to-r from-red-500 via-rose-600 to-red-700 animate-bounce' 
-                              : 'bg-gradient-to-r from-indigo-500 via-purple-600 to-indigo-800 animate-pulse'
-                          }`}>
-                            {service.badge}
-                          </span>
-                        )}
-                      </div>
-                      <span className="font-black text-[9px] md:text-[10.5px] uppercase tracking-wider text-neutral-800 dark:text-neutral-200 leading-tight block w-full truncate relative">
-                        {service.label}
-                        {isUnderMaintenance && <span className="absolute -top-1 right-0 w-1.5 h-1.5 bg-amber-500 rounded-full animate-ping" />}
-                      </span>
-                    </Link>
-                  )}
-                </motion.div>
-              );
-            })}
-        </div>
-      </section>
-
-      {/* 2. Promotional Auto-Slide Carousel (Banners) */}
-      <div 
-        className="relative -mx-2 md:-mx-4 lg:-mx-6 w-[calc(100%+1rem)] md:w-[calc(100%+2rem)] lg:w-[calc(100%+3rem)] px-0 overflow-hidden py-1 sm:py-2 select-none flex flex-col items-center gap-2.5"
-        onMouseEnter={() => setIsBannerHovered(true)}
-        onMouseLeave={() => setIsBannerHovered(false)}
-        onTouchStart={() => setIsBannerHovered(true)}
-        onTouchEnd={() => setIsBannerHovered(false)}
-      >
-        {isLoading ? (
-          <div className="w-full flex gap-4 overflow-x-auto pb-3 no-scrollbar px-2 justify-center">
-            {Array(3).fill(0).map((_, i) => (
-              <Skeleton key={`banner-skele-${i}`} className="w-[82%] sm:w-[75%] md:w-[60%] lg:w-[45%] h-56 md:h-80 rounded-[2rem]" />
-            ))}
-          </div>
-        ) : banners.length === 0 ? null : (
-          <>
-            {/* Modern Fluid Banner Carousel Container */}
-            <div 
-              ref={bannerScrollRef}
-              className="relative w-full h-[220px] xs:h-[250px] sm:h-[310px] md:h-[370px] lg:h-[400px] flex items-center justify-center overflow-hidden"
-            >
-              {banners.map((banner, idx) => {
-                if (!banner.img) return null;
-
-                // Calculate circular offset
-                const count = banners.length;
-                let diff = idx - activeBannerIdx;
-                if (diff < -count / 2) diff += count;
-                if (diff > count / 2) diff -= count;
-
-                const isActive = diff === 0;
-                const isLeft = diff === -1;
-                const isRight = diff === 1;
-
-                // Smooth position & scaling without 3D rotation distortion
-                let xOffset = "0%";
-                let scaleVal = 1;
-                let zIndexVal = 10;
-                let opacityVal = 1;
-
-                if (isActive) {
-                  xOffset = "0%";
-                  scaleVal = 1.0;
-                  zIndexVal = 30;
-                  opacityVal = 1;
-                } else if (isLeft) {
-                  xOffset = "-97%"; // Positioned cleanly to the left without covering text
-                  scaleVal = 0.88;
-                  zIndexVal = 20;
-                  opacityVal = 0.65;
-                } else if (isRight) {
-                  xOffset = "97%"; // Positioned cleanly to the right without covering text
-                  scaleVal = 0.88;
-                  zIndexVal = 20;
-                  opacityVal = 0.65;
-                } else {
-                  // Hidden offscreen items
-                  xOffset = diff < 0 ? "-150%" : "150%";
-                  scaleVal = 0.7;
-                  zIndexVal = 10;
-                  opacityVal = 0;
-                }
-
-                return (
-                  <motion.div
-                    key={`promo-banner-${banner.id || idx}`}
-                    style={{
-                      zIndex: zIndexVal,
-                    }}
-                    animate={{
-                      x: xOffset,
-                      scale: scaleVal,
-                      opacity: opacityVal,
-                    }}
-                    transition={{
-                      type: "spring",
-                      stiffness: 260,
-                      damping: 26,
-                    }}
-                    drag="x"
-                    dragConstraints={{ left: 0, right: 0 }}
-                    dragElastic={0.4}
-                    onDragEnd={(e, info) => {
-                      const swipeThreshold = 50;
-                      if (info.offset.x < -swipeThreshold) {
-                        // Dragged left -> show next
-                        setActiveBannerIdx((prev) => (prev + 1) % banners.length);
-                      } else if (info.offset.x > swipeThreshold) {
-                        // Dragged right -> show prev
-                        setActiveBannerIdx((prev) => (prev - 1 + banners.length) % banners.length);
-                      }
-                    }}
-                    onClick={() => {
-                      if (isActive) {
-                        if (banner.category) {
-                          setSelectedCategory(banner.category);
-                          setTimeout(() => {
-                            storeScrollRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                          }, 100);
-                          toast.info(`Inatafuta maduka ya: ${banner.category.toUpperCase()} 🛒✨`);
-                        }
-                      } else {
-                        setActiveBannerIdx(idx);
-                      }
-                    }}
-                    className="absolute w-[86%] sm:w-[78%] md:w-[62%] lg:w-[50%] xl:w-[46%] h-full rounded-2xl sm:rounded-3xl md:rounded-[2.2rem] overflow-hidden shadow-2xl group cursor-pointer border border-white/20 select-none bg-black/40 origin-center"
-                  >
-                    {/* Background Image */}
-                    <img 
-                      src={banner.img} 
-                      alt={banner.title} 
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-1000 ease-out pointer-events-none" 
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=1200&q=80';
-                      }}
-                    />
-
-                    {/* Smooth dimmed backdrop for ambient background cards */}
-                    {!isActive && (
-                      <div className="absolute inset-0 bg-black/40 backdrop-blur-[0.5px] transition-all duration-300 group-hover:bg-black/25" />
-                    )}
-
-                    {/* Content Gradient Overlay */}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent flex flex-col justify-end p-5 sm:p-8 md:p-10 text-white">
-                      <div className="absolute top-4 left-4 sm:top-6 sm:left-6 flex items-center gap-1.5 px-2.5 py-1 bg-white/10 backdrop-blur-md rounded-full border border-white/15">
-                         <Sparkles className="w-3 h-3 text-orange-400" />
-                         <span className="text-[7px] sm:text-[8px] font-black uppercase tracking-widest">Ofa Maalum</span>
-                      </div>
-                      
-                      <motion.h3 
-                        initial={{ y: 15, opacity: 0 }}
-                        animate={{ y: 0, opacity: 1 }}
-                        transition={{ delay: 0.1 }}
-                        className="text-lg sm:text-2xl md:text-3xl font-black tracking-tight font-display mb-0.5 sm:mb-1 leading-tight text-white drop-shadow-md"
-                      >
-                        {banner.title}
-                      </motion.h3>
-                      
-                      <p className="text-[10px] sm:text-sm opacity-90 font-medium leading-relaxed max-w-[240px] sm:max-w-xs drop-shadow-sm line-clamp-2">
-                        {banner.sub}
-                      </p>
-                      
-                      {isActive && (
-                        <motion.div 
-                          whileHover={{ x: 5 }}
-                          className="mt-3 sm:mt-5 flex items-center gap-2 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-orange-400"
-                        >
-                          <span>{t('order_now') || 'Agiza Sasa'}</span>
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </motion.div>
-                      )}
-                    </div>
-                  </motion.div>
-                );
-              })}
-
-              {/* Side Prev / Next Navigation Arrows */}
-              {banners.length > 1 && (
-                <>
-                  <button
-                    onClick={() => setActiveBannerIdx((prev) => (prev - 1 + banners.length) % banners.length)}
-                    className="absolute left-2 sm:left-4 z-40 p-2.5 sm:p-3 rounded-full bg-black/50 hover:bg-black/80 text-white backdrop-blur-md border border-white/20 transition-all active:scale-95 shadow-xl hover:scale-105"
-                    title="Bango la Nyuma (Prev)"
-                    aria-label="Previous Slide"
-                  >
-                    <ChevronLeft className="w-4 h-4 sm:w-5 sm:h-5" />
-                  </button>
-                  <button
-                    onClick={() => setActiveBannerIdx((prev) => (prev + 1) % banners.length)}
-                    className="absolute right-2 sm:right-4 z-40 p-2.5 sm:p-3 rounded-full bg-black/50 hover:bg-black/80 text-white backdrop-blur-md border border-white/20 transition-all active:scale-95 shadow-xl hover:scale-105"
-                    title="Bango Linalofuata (Next)"
-                    aria-label="Next Slide"
-                  >
-                    <ChevronRight className="w-4 h-4 sm:w-5 sm:h-5" />
-                  </button>
-                </>
-              )}
-            </div>
-
-            {/* Pagination Indicators (Dots) */}
-            {banners.length > 1 && (
-              <div className="flex gap-1.5 items-center justify-center mt-1">
-                {banners.map((_, i) => (
-                  <button
-                    key={`dot-${i}`}
-                    onClick={() => setActiveBannerIdx(i)}
-                    className={`transition-all duration-300 ease-out h-2 rounded-full ${
-                      i === activeBannerIdx 
-                        ? 'w-6 bg-orange-600 shadow-md shadow-orange-600/30 dark:bg-orange-500' 
-                        : 'w-2 bg-neutral-300 hover:bg-neutral-400 dark:bg-neutral-700 dark:hover:bg-neutral-600'
-                    }`}
-                    aria-label={`Nenda kwenye bango la ${i + 1}`}
-                  />
-                ))}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      {/* Nearby Stores / Official & Partner Directory (Hidden in strict Single Vendor mode) */}
+      {/* 4. Nearby Stores (Clean horizontal scroll with styled category fallbacks) */}
       {(vendorModeState.isMultiVendor
         ? vendorModeState.multiVendor.showAllVendorsSection
         : vendorModeState.isHybrid
         ? vendorModeState.hybrid.showAllVendorsSection || Boolean(primarySingleVendor)
         : !(vendorModeState.singleVendor.restrictCatalogToPrimary && primarySingleVendor)) && (
-      <section className="mt-1 md:mt-2">
-        <div className="flex items-center justify-between mb-2.5 px-2">
-          <div className="flex flex-col gap-1.5">
-            <h3 className="text-lg md:text-2xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none">
-               {vendorModeState.isHybrid
-                 ? `${vendorModeState.hybrid.officialBadgeText} & Washirika`
-                 : t('nearby_stores') || 'Nearby Stores'} 
-               <span className="text-orange-600 ml-2">📍</span>
-            </h3>
-            <div className="h-1 w-10 md:w-16 bg-orange-600 rounded-full" />
-          </div>
-        </div>
-        
-        {/* Category Filters for Nearby Stores */}
-        <div className="flex gap-2 overflow-x-auto pb-2 no-scrollbar px-2">
-          <button
-            onClick={() => setSelectedCategory(null)}
-            className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap ${
-              selectedCategory === null ? 'bg-orange-600 text-white shadow-lg' : 'bg-neutral-100 text-neutral-500 hover:bg-neutral-200'
-            }`}
-          >
-            Yote (All)
-          </button>
-          {services
-            .filter((s) => {
-              if (s.id === 'ramani') return false;
-              return isServiceVisibleInMode(s.id, businessConfig);
-            })
-            .map((s) => (
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[17px] sm:text-xl font-bold text-neutral-900 dark:text-white tracking-tight">
+            {vendorModeState.isHybrid
+              ? `${vendorModeState.hybrid.officialBadgeText} & Washirika`
+              : t('nearby_stores')}
+          </h3>
+          {selectedCategory && (
             <button
-              key={`filter-${s.id}`}
-              onClick={() => setSelectedCategory(s.category === selectedCategory ? null : s.category)}
-              className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all whitespace-nowrap flex items-center gap-2 ${
-                selectedCategory === s.category ? 'bg-orange-600 text-white shadow-lg' : 'bg-neutral-100 text-neutral-500 hover:bg-neutral-200'
-              }`}
+              type="button"
+              onClick={() => setSelectedCategory(null)}
+              className="text-xs font-semibold text-orange-600 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <s.icon className="w-3 h-3" />
-              {s.label}
+              {t('see_all')}
             </button>
-          ))}
+          )}
         </div>
 
-        <div 
+        {/* Clean Category Filter Chips */}
+        <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar -mx-3 px-3 sm:mx-0 sm:px-0">
+          <button
+            type="button"
+            onClick={() => setSelectedCategory(null)}
+            className={`h-8 px-3.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              selectedCategory === null
+                ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
+                : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border border-neutral-200/80 dark:border-white/10 hover:border-neutral-300'
+            }`}
+          >
+            Zote
+          </button>
+          {visibleServices
+            .filter((s) => s.id !== 'ramani' && s.id !== 'papopay' && s.id !== 'supersplat')
+            .map((s) => (
+              <button
+                key={`filter-${s.id}`}
+                type="button"
+                onClick={() => setSelectedCategory(s.category === selectedCategory ? null : s.category)}
+                className={`h-8 px-3.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 cursor-pointer ${
+                  selectedCategory === s.category
+                    ? 'bg-orange-600 text-white'
+                    : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border border-neutral-200/80 dark:border-white/10 hover:border-neutral-300'
+                }`}
+              >
+                <s.icon className="w-3.5 h-3.5" />
+                <span>{s.label}</span>
+              </button>
+            ))}
+        </div>
+
+        <div
           ref={storeScrollRef}
-          className="flex flex-nowrap overflow-x-auto gap-4 sm:gap-6 md:gap-8 pb-2 no-scrollbar -mx-4 px-4 snap-x snap-mandatory"
+          className="flex flex-nowrap overflow-x-auto gap-3 pb-1 no-scrollbar -mx-3 px-3 sm:mx-0 sm:px-0 snap-x snap-mandatory"
         >
           {isLoading ? (
-            Array(4).fill(0).map((_, i) => (
-              <div key={`store-skele-${i}`} className="min-w-[48%] sm:min-w-[280px] md:min-w-[320px] lg:min-w-[350px] flex-shrink-0 space-y-4">
-                <Skeleton className="h-40 sm:h-48 rounded-[2.5rem]" />
-                <div className="p-4 space-y-2">
-                  <Skeleton className="h-6 w-3/4 rounded-lg" />
-                  <Skeleton className="h-4 w-1/2 rounded-lg" />
-                </div>
+            Array(3).fill(0).map((_, i) => (
+              <div key={`store-skele-${i}`} className="w-[210px] sm:w-[250px] shrink-0 space-y-2">
+                <Skeleton className="h-[112px] rounded-2xl" />
+                <Skeleton className="h-4 w-3/4 rounded-md" />
+                <Skeleton className="h-3 w-1/2 rounded-md" />
               </div>
             ))
-          ) : (
-            vendors
+          ) : (() => {
+            const visibleStores = vendors
               .filter(
                 (v) =>
                   v.status === 'active' &&
                   shouldShowVendorInDiscovery(v, businessConfig) &&
-                  (!selectedCategory || v.category === selectedCategory)
+                  (!selectedCategory || v.category === selectedCategory) &&
+                  (!effectiveSearchQuery.trim() ||
+                    v.businessName?.toLowerCase().includes(effectiveSearchQuery.toLowerCase()) ||
+                    v.category?.toLowerCase().includes(effectiveSearchQuery.toLowerCase()))
               )
-              .map(vendor => {
-                const distance = vendor.location 
+              .map((vendor) => {
+                const distance = vendor.location
                   ? calculateDistance(location.lat, location.lng, vendor.location.lat, vendor.location.lng)
                   : 9999;
                 return { ...vendor, distance };
@@ -1636,134 +1482,113 @@ export default function CustomerDashboard() {
                   if (aPin !== bPin) return aPin - bPin;
                 }
                 return a.distance - b.distance;
-              })
-              .map((vendor, idx) => (
-                <motion.div
-                  key={`nearby-vendor-${vendor.id || `vendor-${idx}`}`}
-                  initial={{ opacity: 0, x: 50, scale: 0.95 }}
-                  whileInView={{ opacity: 1, x: 0, scale: 1 }}
-                  viewport={{ once: true }}
-                  transition={{ delay: 0.05 * idx, type: "spring", stiffness: 100 }}
-                  whileHover={{ y: -10 }}
-                  whileTap={{ scale: 0.98 }}
-                  className="min-w-[48%] sm:min-w-[280px] md:min-w-[320px] lg:min-w-[350px] flex-shrink-0 group cursor-pointer snap-start"
-                  onClick={() => navigate(`/vendor/${vendor.id}`)}
-                >
-                <div className="relative h-full bg-white dark:bg-neutral-900 rounded-[1.5rem] sm:rounded-[2.5rem] border border-neutral-200/60 dark:border-white/5 shadow-[0_10px_30px_rgba(0,0,0,0.06)] sm:shadow-[0_20px_50px_rgba(0,0,0,0.06)] group-hover:shadow-[0_40px_80px_rgba(234,88,12,0.15)] transition-all duration-500 overflow-hidden group/card border-b-2 sm:border-b-4 border-b-neutral-100 active:scale-[0.98]">
-                <div className="h-20 sm:h-40 md:h-48 relative overflow-hidden">
+              });
 
-                  <img 
-                    src={vendor.arImageUrl || vendor.bannerUrl || 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=600&q=80'} 
-                    alt={vendor.businessName} 
-                    className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-1000 ease-out"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).src = 'https://images.unsplash.com/photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=600&q=80';
-                    }}
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent" />
-                  
-                  {/* Official Flagship Badge (Hybrid mode) */}
-                  {vendorModeState.isHybrid && vendor.id === vendorModeState.hybrid.primaryVendorId && (
-                    <div className="absolute top-2 sm:top-5 left-2 sm:left-5">
-                      <Badge className="bg-indigo-600 text-white font-bold px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[7px] sm:text-[9px] uppercase border-none shadow-lg tracking-wider">
-                        {vendorModeState.hybrid.officialBadgeText}
-                      </Badge>
-                    </div>
+            if (visibleStores.length === 0) {
+              return (
+                <div className="w-full py-8 px-5 text-center bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] flex flex-col items-center justify-center gap-3">
+                  <p className="text-neutral-500 dark:text-neutral-400 text-sm">
+                    {selectedCategory || effectiveSearchQuery
+                      ? 'Hakuna duka linalolingana na chaguo hili.'
+                      : 'Hakuna maduka yaliyosajiliwa karibu nawe.'}
+                  </p>
+                  {!selectedCategory && !effectiveSearchQuery && (
+                    <button
+                      onClick={seedDemoStoresAndProducts}
+                      disabled={isSeeding}
+                      className="bg-orange-600 hover:bg-orange-700 text-white font-semibold text-xs px-4 py-2.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{isSeeding ? 'Inasakinisha...' : 'Sakinisha Maduka ya Mfano'}</span>
+                    </button>
                   )}
-
-                  {/* Category Badge */}
-                  <div className="absolute top-2 sm:top-5 right-2 sm:right-5">
-                     <Badge className="bg-orange-600 text-white font-black px-2 sm:px-4 py-0.5 sm:py-1.5 rounded-full text-[7px] sm:text-[9px] uppercase border-none shadow-xl shadow-orange-600/30 tracking-widest">
-                        {vendor.category}
-                     </Badge>
-                  </div>
                 </div>
+              );
+            }
 
-                {/* Logo Overlap - Moved out of overflow-hidden div with better positioning */}
-                <div className="absolute top-[4rem] sm:top-[7.5rem] left-3 sm:left-6 z-20">
-                  <div className="w-10 h-10 sm:w-20 md:w-20 rounded-xl sm:rounded-3xl bg-white dark:bg-neutral-800 p-1 sm:p-1.5 shadow-[0_15px_35px_rgba(0,0,0,0.2)] border-2 border-white dark:border-neutral-800">
-                    <img 
-                      key={vendor.logoUrl || `dicebear-${vendor.businessName}`}
-                      src={vendor.logoUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(vendor.businessName || 'vendor')}`} 
-                      alt="Logo" 
-                      className="w-full h-full object-contain rounded-lg sm:rounded-2xl"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(vendor.businessName || 'vendor')}`;
-                      }}
-                      referrerPolicy="no-referrer"
-                    />
-                  </div>
-                </div>
+            return visibleStores.map((vendor, idx) => {
+              const visual = getCategoryVisualStyle(vendor.category);
+              const FallbackIcon = getCategoryIcon(vendor.category);
+              const coverSrc = vendor.arImageUrl || vendor.bannerUrl || '';
+              const coverKey = vendor.id || String(idx);
+              const showCoverFallback = !coverSrc || failedVendorCovers[coverKey];
+              const showLogoFallback = !vendor.logoUrl || failedVendorLogos[coverKey];
+              const ratingCount = Number(vendor.ratingCount || 0);
+              const ratingVal = ratingCount > 0 ? Number(vendor.rating || 0).toFixed(1) : '';
+              const distLabel = formatDistanceLabel(vendor.distance, Boolean(vendor.location), t('very_close'));
+              const catLabel = formatCategoryLabel(vendor.category, language);
 
-                <div className="pt-6 sm:pt-14 p-3 sm:p-8 space-y-2 sm:space-y-4">
-                  <div>
-                    <h4 className="font-black text-xs sm:text-2xl text-neutral-900 dark:text-white group-hover:text-orange-600 transition-colors uppercase italic tracking-tighter leading-none truncate mb-1 sm:mb-2">{vendor.businessName}</h4>
-                    <div className="flex items-center gap-1.5 sm:gap-3">
-                      <div className="flex items-center gap-0.5 sm:gap-1.5 bg-orange-50 dark:bg-orange-950/30 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-md sm:rounded-lg">
-                        <Star className="w-2.5 sm:w-3.5 h-2.5 sm:h-3.5 text-orange-600 fill-current" />
-                        <span className="text-[9px] sm:text-[11px] font-black text-orange-600">
-                          {Number(vendor.ratingCount || 0) > 0 ? Number(vendor.rating || 0).toFixed(1) : '0.0'}
-                        </span>
-                        <span className="text-[7px] sm:text-[9px] text-orange-400 font-bold ml-0.5">({Number(vendor.ratingCount || 0)})</span>
+              return (
+                <div
+                  key={`nearby-vendor-${coverKey}`}
+                  onClick={() => navigate(`/vendor/${vendor.id}`)}
+                  className="w-[215px] sm:w-[255px] shrink-0 snap-start bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:shadow-[0_8px_24px_rgba(0,0,0,0.07)] transition-all overflow-hidden cursor-pointer group active:scale-[0.98]"
+                >
+                  <div className="h-[104px] sm:h-[120px] relative overflow-hidden">
+                    {showCoverFallback ? (
+                      <div className={`w-full h-full bg-gradient-to-br ${visual.coverGradient} flex items-center justify-center`}>
+                        <FallbackIcon className="w-10 h-10 text-white/40" strokeWidth={1.6} />
                       </div>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (vendor.location) {
-                            const originStr = location ? `&origin=${location.lat},${location.lng}` : '';
-                            window.open(`https://www.google.com/maps/dir/?api=1${originStr}&destination=${vendor.location.lat},${vendor.location.lng}`, '_blank');
-                          }
-                        }}
-                        className="flex items-center gap-0.5 sm:gap-1.5 bg-green-50 dark:bg-green-950/30 px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-md sm:rounded-lg hover:bg-green-100 dark:hover:bg-green-900/40 transition-colors"
-                        title="Get directions"
-                      >
-                        <MapPin className="w-2.5 sm:w-3.5 h-2.5 sm:h-3.5 text-green-600" />
-                        <span className="text-[9px] sm:text-[11px] font-black text-green-600 uppercase tracking-tighter">
-                          {!vendor.location ? 'N/A' : vendor.distance < 0.5 
-                            ? `${(vendor.distance * 1000).toFixed(0)}m` 
-                            : `${vendor.distance.toFixed(1)}km`}
-                        </span>
-                      </button>
-                    </div>
+                    ) : (
+                      <img
+                        src={coverSrc}
+                        alt={vendor.businessName}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        referrerPolicy="no-referrer"
+                        onError={() => setFailedVendorCovers((prev) => ({ ...prev, [coverKey]: true }))}
+                      />
+                    )}
+                    {vendorModeState.isHybrid && vendor.id === vendorModeState.hybrid.primaryVendorId && (
+                      <span className="absolute top-2.5 left-2.5 bg-indigo-600 text-white font-semibold px-2 py-0.5 rounded-md text-[10px]">
+                        {vendorModeState.hybrid.officialBadgeText}
+                      </span>
+                    )}
                   </div>
-                  
-                  <div className="pt-1.5 sm:pt-2 border-t border-neutral-100 dark:border-white/5 flex items-center justify-between">
-                    <p className="text-[8px] sm:text-[10px] text-neutral-400 font-bold uppercase tracking-widest hidden min-[400px]:block">{t('open_now') || 'Open Now'}</p>
-                    <div className="flex items-center gap-1 sm:gap-2 text-orange-600 group-hover:translate-x-2 transition-transform ml-auto">
-                      <span className="text-[8px] sm:text-[10px] font-black uppercase tracking-widest">{t('visit') || 'Visit'}</span>
-                      <ChevronRight className="w-3 sm:w-4 h-3 sm:h-4" />
+
+                  <div className="px-3 pb-3 pt-0">
+                    <div className="flex items-end justify-between -mt-6 mb-2 relative z-10">
+                      <div className="w-11 h-11 rounded-xl bg-white dark:bg-neutral-800 border-2 border-white dark:border-neutral-900 shadow-sm overflow-hidden flex items-center justify-center shrink-0">
+                        {showLogoFallback ? (
+                          <div className={`w-full h-full ${visual.softBg} ${visual.accentText} font-bold text-xs flex items-center justify-center`}>
+                            {getVendorInitials(vendor.businessName)}
+                          </div>
+                        ) : (
+                          <img
+                            src={vendor.logoUrl}
+                            alt={vendor.businessName}
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                            onError={() => setFailedVendorLogos((prev) => ({ ...prev, [coverKey]: true }))}
+                          />
+                        )}
+                      </div>
+                      {distLabel && (
+                        <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 tabular-nums whitespace-nowrap pb-0.5">
+                          {distLabel}
+                        </span>
+                      )}
+                    </div>
+
+                    <h4 className="font-bold text-[14.5px] text-neutral-900 dark:text-white leading-snug truncate group-hover:text-orange-600 transition-colors">
+                      {formatVendorTitle(vendor.businessName)}
+                    </h4>
+                    <div className="flex items-center gap-1.5 mt-0.5 text-xs text-neutral-500 dark:text-neutral-400 min-w-0">
+                      {catLabel && <span className="truncate">{catLabel}</span>}
+                      {ratingVal && (
+                        <>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-0.5 text-neutral-700 dark:text-neutral-200 font-semibold tabular-nums shrink-0">
+                            <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
+                            {ratingVal}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
-              </div>
-            </motion.div>
-          )))}
-          {vendors.filter(v => v.status === 'active' && shouldShowVendorInDiscovery(v, businessConfig)).length === 0 && (
-            <div className="w-full py-12 px-6 text-center bg-neutral-50 dark:bg-neutral-900/50 rounded-[2.5rem] border border-dashed border-neutral-200/80 dark:border-neutral-800 mx-4 flex flex-col items-center justify-center gap-4">
-              <div>
-                <p className="text-neutral-400 text-sm font-bold">Hakuna maduka yaliyosajiliwa karibu nawe.</p>
-                <p className="text-neutral-500 text-xs mt-1">Database haina maduka ya majaribio bado.</p>
-              </div>
-              <button
-                onClick={seedDemoStoresAndProducts}
-                disabled={isSeeding}
-                className="bg-orange-600 hover:bg-orange-700 active:scale-95 text-white font-black text-[10px] sm:text-[11px] uppercase tracking-widest px-6 py-3 rounded-2xl shadow-lg shadow-orange-600/30 flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
-              >
-                {isSeeding ? (
-                  <>
-                    <span className="animate-spin inline-block">🔄</span>
-                    Inasakinisha...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4 text-white" />
-                    Sakinisha Maduka & Bidhaa za Mfano
-                  </>
-                )}
-              </button>
-            </div>
-          )}
+              );
+            });
+          })()}
         </div>
       </section>
       )}
@@ -1820,39 +1645,50 @@ export default function CustomerDashboard() {
         </section>
       )}
 
-      {/* 4. Bidhaa Maarufu (Popular Products) */}
-      <section className="px-2 mt-1 md:mt-2">
-        <div className="flex items-center justify-between mb-2">
-          <h3 className="text-xl md:text-2xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none">
+      {/* 5. Popular Products (Clean balanced cards, zero giant AR overlay, no awkward white voids) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-[17px] sm:text-xl font-bold text-neutral-900 dark:text-white tracking-tight">
             {vendorModeState.isSingleVendor && primarySingleVendor
               ? vendorModeState.singleVendor.storefrontTitle.trim() || primarySingleVendor.businessName
-              : t('popular_products') || 'Bidhaa Maarufu'}
+              : t('popular_products')}
           </h3>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-8 [@media(min-width:1800px)]:grid-cols-10 gap-3 md:gap-8 lg:gap-10">
+        <div className={
+          filteredProducts.length === 1
+            ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4'
+            : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4'
+        }>
           {isLoading ? (
-            Array(6).fill(0).map((_, i) => (
-              <div key={`prod-skele-${i}`} className="space-y-4">
-                <Skeleton className="h-44 rounded-[2.5rem]" />
-                <Skeleton className="h-4 w-3/4 rounded-lg" />
+            Array(4).fill(0).map((_, i) => (
+              <div key={`prod-skele-${i}`} className="space-y-2">
+                <Skeleton className="aspect-[4/3] rounded-2xl" />
+                <Skeleton className="h-4 w-3/4 rounded-md" />
+                <Skeleton className="h-3.5 w-1/2 rounded-md" />
               </div>
             ))
           ) : (
             filteredProducts.map((product, idx) => {
-              const isBusTicket = product.vendorCategory === 'bus_ticket' || 
-                                  product.category === 'bus_ticket' || 
-                                  product.name.toLowerCase().includes('bus ticket') ||
-                                  product.name.toLowerCase().includes('mwanza tu');
-              
+              const isBusTicket =
+                product.vendorCategory === 'bus_ticket' ||
+                product.category === 'bus_ticket' ||
+                product.name.toLowerCase().includes('bus ticket') ||
+                product.name.toLowerCase().includes('mwanza tu');
+
               const rawOrigin = (product as any).origin || 'Dar';
               const rawDestination = (product as any).destination || 'Mwanza';
+              const prodKey = product.id || String(idx);
+              const prodVendor = vendors.find((v) => v.id === product.vendorId);
+              const visual = getCategoryVisualStyle(prodVendor?.category || product.vendorCategory || product.category);
+              const FallbackIcon = getCategoryIcon(prodVendor?.category || product.vendorCategory || product.category);
+              const showImgFallback = !product.imageUrl || failedProductImages[prodKey];
+              const isSingleProductRow = filteredProducts.length === 1;
 
               const getStationCode = (city: string) => {
-                if (!city) return '???';
+                if (!city) return '---';
                 const c = city.trim().toUpperCase();
                 if (c.includes('DAR')) return 'DAR';
                 if (c.includes('MWANZA')) return 'MWZ';
-                if (c.includes('SHINYANGA')) return 'SHY';
                 if (c.includes('ARUSHA')) return 'ARU';
                 if (c.includes('DODOMA')) return 'DOM';
                 if (c.includes('MOSHI')) return 'MSH';
@@ -1862,213 +1698,179 @@ export default function CustomerDashboard() {
                 if (c.includes('MTWARA')) return 'MTW';
                 if (c.includes('TANGA')) return 'TGA';
                 if (c.includes('IRINGA')) return 'IRG';
-                if (c.includes('TABORA')) return 'TBR';
-                if (c.includes('SINGIDA')) return 'SGD';
-                if (c.includes('BUKOBA')) return 'BKU';
-                if (c.includes('MUSOMA')) return 'MSM';
-                if (c.includes('SONGEA')) return 'SNG';
-                if (c.includes('LINDI')) return 'LND';
-                if (c.includes('SUMBAWANGA')) return 'SBY';
                 return c.substring(0, 3);
               };
 
-              const originCode = getStationCode(rawOrigin);
-              const destinationCode = getStationCode(rawDestination);
+              if (isBusTicket) {
+                return (
+                  <Link
+                    key={`product-${prodKey}`}
+                    to={`/product/${product.id}?booking=true`}
+                    className="block group bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.03)] overflow-hidden active:scale-[0.98] transition-all"
+                  >
+                    <div className="h-28 bg-gradient-to-br from-indigo-700 to-blue-900 p-3.5 flex flex-col justify-between text-white">
+                      <div className="flex items-center justify-between text-[11px] text-indigo-200 font-medium">
+                        <span>Tiketi ya Basi</span>
+                        <Bus className="w-4 h-4 text-white/80" />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-bold">{getStationCode(rawOrigin)}</span>
+                        <div className="flex-1 border-t border-dashed border-white/40" />
+                        <span className="text-sm font-bold">{getStationCode(rawDestination)}</span>
+                      </div>
+                      <span className="text-[11px] text-indigo-100 truncate">
+                        {rawOrigin} → {rawDestination}
+                      </span>
+                    </div>
+                    <div className="p-3 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-sm text-neutral-900 dark:text-white truncate">{product.name}</h4>
+                        <p className="text-xs font-bold text-orange-600 tabular-nums mt-0.5">
+                          TZS {product.price.toLocaleString()}
+                        </p>
+                      </div>
+                      <span className="h-8 px-3 rounded-xl bg-indigo-600 text-white text-xs font-semibold flex items-center shrink-0">
+                        Kata
+                      </span>
+                    </div>
+                  </Link>
+                );
+              }
 
               return (
-                <motion.div
-                  key={`product-${product.id || `product-${idx}`}`}
-                  initial={{ opacity: 0, y: 30 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true }}
-                  transition={{ delay: 0.05 * idx }}
-                  whileHover={{ y: -5 }}
+                <Link
+                  key={`product-${prodKey}`}
+                  to={`/product/${product.id}`}
+                  className={`group bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:shadow-[0_8px_24px_rgba(0,0,0,0.07)] transition-all overflow-hidden active:scale-[0.98] ${
+                    isSingleProductRow ? 'flex sm:flex-col items-center sm:items-stretch' : 'flex flex-col'
+                  }`}
                 >
-                  <Link 
-                    to={isBusTicket ? `/product/${product.id}?booking=true` : `/product/${product.id}`}
-                    className="block group h-full"
-                  >
-                    <Card className="overflow-hidden rounded-[2.5rem] border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl shadow-neutral-900/5 hover:shadow-orange-900/10 transition-all h-full group/card border-2 hover:border-orange-500/10 active:scale-95 flex flex-col justify-between">
-                      {isBusTicket ? (
-                        <div className="flex flex-col h-full bg-neutral-950 text-white relative">
-                          {/* Inner custom ticket background & border */}
-                          <div className="h-44 bg-gradient-to-br from-indigo-800 via-blue-900 to-slate-950 p-4 flex flex-col justify-between relative overflow-hidden">
-                            {/* Barcode line on top */}
-                            <div className="flex justify-between items-center opacity-70">
-                              <span className="text-[9px] font-mono tracking-widest text-indigo-200 font-bold">#TK-{idx}N42</span>
-                              <span className="text-[10px] font-mono tracking-tighter text-indigo-300">||||| | ||| ||</span>
-                            </div>
+                  <div className={`relative overflow-hidden shrink-0 ${isSingleProductRow ? 'w-28 h-28 sm:w-full sm:h-36' : 'aspect-[4/3] w-full'}`}>
+                    {showImgFallback ? (
+                      <div className={`w-full h-full bg-gradient-to-br ${visual.coverGradient} flex items-center justify-center`}>
+                        <FallbackIcon className="w-8 h-8 text-white/45" strokeWidth={1.6} />
+                      </div>
+                    ) : (
+                      <img
+                        src={product.imageUrl}
+                        alt={product.name}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        referrerPolicy="no-referrer"
+                        onError={() => setFailedProductImages((prev) => ({ ...prev, [prodKey]: true }))}
+                      />
+                    )}
+                    {product?.model3dUrl && (
+                      <span
+                        className="absolute top-2 left-2 w-7 h-7 rounded-full bg-black/55 backdrop-blur-sm text-white flex items-center justify-center"
+                        title="Ina mwonekano wa 3D"
+                      >
+                        <Box className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                    {!isSingleProductRow && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const isFlagship =
+                            Boolean(vendorModeState.activePrimaryVendorId) &&
+                            product.vendorId === vendorModeState.activePrimaryVendorId;
+                          addItem({
+                            ...product,
+                            vendorName: prodVendor?.businessName || (product as any).vendorName || '',
+                            isFlagshipOrder: isFlagship,
+                          });
+                        }}
+                        className="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-white dark:bg-neutral-800 text-orange-600 shadow-md flex items-center justify-center hover:bg-orange-600 hover:text-white transition-colors cursor-pointer"
+                        aria-label={`Ongeza ${product.name}`}
+                      >
+                        <Plus className="w-5 h-5" strokeWidth={2.4} />
+                      </button>
+                    )}
+                  </div>
 
-                            {/* Center Route Graphics */}
-                            <div className="my-auto flex flex-col items-center">
-                              <div className="flex items-center gap-2 justify-center w-full">
-                                <span className="text-xs md:text-sm font-black uppercase tracking-wider text-white" title={rawOrigin}>{originCode}</span>
-                                <div className="flex-1 border-t-2 border-dashed border-indigo-400/40 relative flex justify-center items-center">
-                                  <Bus className="w-5 h-5 text-emerald-400 absolute bg-indigo-900 rounded-full p-1 border border-indigo-700" />
-                                </div>
-                                <span className="text-xs md:text-sm font-black uppercase tracking-wider text-white" title={rawDestination}>{destinationCode}</span>
-                              </div>
-                              <span className="text-[9px] uppercase tracking-wider text-indigo-200 font-black mt-2 text-center truncate max-w-full px-1">
-                                {rawOrigin} {rawOrigin && rawDestination ? '→' : ''} {rawDestination}
-                              </span>
-                            </div>
-
-                            {/* Floating Bus Service label */}
-                            <span className="absolute top-4 right-4 bg-emerald-500 font-black text-[8px] px-2 py-0.5 rounded-full uppercase tracking-wider text-neutral-900 shadow-sm animate-pulse">
-                              Active
-                            </span>
-
-                            {/* Half-circles on left and right borders of the ticket perforated line */}
-                            <div className="absolute left-[-8px] bottom-[-8px] w-4 h-4 rounded-full bg-white dark:bg-neutral-900 z-20 shadow-inner" />
-                            <div className="absolute right-[-8px] bottom-[-8px] w-4 h-4 rounded-full bg-white dark:bg-neutral-900 z-20 shadow-inner" />
-                          </div>
-
-                          {/* Perforated dashed line at the bottom of the image area */}
-                          <div className="relative flex justify-center items-center">
-                            <div className="w-full border-t-2 border-dashed border-neutral-100 dark:border-neutral-800 z-10" />
-                          </div>
-
-                          <CardContent className="p-5 bg-white dark:bg-neutral-900 flex-1 flex flex-col justify-between min-h-[140px]">
-                            <div>
-                              <h4 className="font-black text-sm text-neutral-900 dark:text-white truncate group-hover/card:text-blue-500 transition-colors uppercase tracking-tight">{product.name}</h4>
-                              <p className="text-[10px] font-black tracking-wider text-blue-500 mt-0.5 uppercase">TIKETI YA BASI / BUS TICKET</p>
-                            </div>
-                            <div className="flex items-end justify-between mt-4">
-                              <div>
-                                <p className="text-[9px] font-extrabold text-neutral-400 uppercase tracking-wider">Nauli/Fare</p>
-                                <p className="text-xs md:text-sm text-orange-600 font-black">
-                                  TZS {product.price.toLocaleString()}
-                                </p>
-                              </div>
-                              
-                              <div className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 font-black text-[10px] rounded-xl flex items-center gap-1 text-white shadow-lg shadow-indigo-600/20 active:scale-95 transition-all">
-                                <span className="uppercase tracking-wider">Kata</span>
-                                <ChevronRight className="w-3 h-3" />
-                              </div>
-                            </div>
-                          </CardContent>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="h-44 relative overflow-hidden">
-                            <img 
-                              src={product.imageUrl || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=400&q=80'} 
-                              alt={product.name} 
-                              className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700" 
-                              referrerPolicy="no-referrer"
-                            />
-                            {/* AR Badge & Direct Table View Trigger */}
-                            {product?.model3dUrl && (
-                              <button 
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  navigate(`/product/${product.id}`);
-                                }}
-                                className="absolute top-3 left-3 z-10 bg-gradient-to-r from-orange-600 to-amber-500 text-white px-2.5 py-1 rounded-xl text-[9px] font-black uppercase tracking-wider shadow-lg border border-white/20 flex items-center gap-1 hover:brightness-110 active:scale-95"
-                              >
-                                <Box className="w-3 h-3 text-amber-200 animate-bounce" />
-                                <span>📸 Onyesha Mezani</span>
-                              </button>
-                            )}
-                            <motion.button 
-                              whileHover={{ scale: 1.1 }}
-                              whileTap={{ scale: 0.9 }}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                const prodVendor = vendors.find((v) => v.id === product.vendorId);
-                                const isFlagship =
-                                  Boolean(vendorModeState.activePrimaryVendorId) &&
-                                  product.vendorId === vendorModeState.activePrimaryVendorId;
-                                addItem({
-                                  ...product,
-                                  vendorName: prodVendor?.businessName || (product as any).vendorName || '',
-                                  isFlagshipOrder: isFlagship,
-                                });
-                              }}
-                              className="absolute bottom-4 right-4 w-12 h-12 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl flex items-center justify-center text-orange-600 hover:bg-orange-600 hover:text-white transition-all transform overflow-hidden group/btn"
-                            >
-                              <div className="absolute inset-0 bg-orange-600 -translate-x-full group-hover/btn:translate-x-0 transition-transform" />
-                              <Plus className="w-6 h-6 relative z-10" />
-                            </motion.button>
-                          </div>
-                          <CardContent className="p-5">
-                            <h4 className="font-black text-sm text-neutral-900 dark:text-white truncate group-hover/card:text-orange-600 transition-colors uppercase tracking-tight">{product.name}</h4>
-                            {vendorModeState.isHybrid && (() => {
-                              const isFlagship =
-                                Boolean(vendorModeState.hybrid.primaryVendorId) &&
-                                product.vendorId === vendorModeState.hybrid.primaryVendorId;
-                              const prodVendor = vendors.find((v) => v.id === product.vendorId);
-                              return (
-                                <p className={`text-[10px] font-bold truncate mt-0.5 ${isFlagship ? 'text-indigo-600 dark:text-indigo-400' : 'text-neutral-400'}`}>
-                                  {isFlagship ? vendorModeState.hybrid.officialBadgeText : (prodVendor?.businessName || 'Mshirika')}
-                                </p>
-                              );
-                            })()}
-                            {vendorModeState.isMultiVendor && (() => {
-                              const prodVendor = vendors.find((v) => v.id === product.vendorId);
-                              return prodVendor?.businessName ? (
-                                <p className="text-[10px] font-semibold text-neutral-400 truncate mt-0.5">
-                                  {prodVendor.businessName}
-                                </p>
-                              ) : null;
-                            })()}
-                            <div className="flex items-center justify-between mt-2">
-                              <p className="text-xs text-orange-600 font-black">
-                                TZS {product.price.toLocaleString()}
-                              </p>
-                              <span className="text-[10px] text-neutral-400 font-bold">Qty: 1</span>
-                            </div>
-                          </CardContent>
-                        </>
+                  <div className={`p-3 flex-1 min-w-0 flex flex-col justify-between gap-2 ${isSingleProductRow ? 'sm:flex-col' : ''}`}>
+                    <div className="min-w-0">
+                      <h4 className="font-bold text-[14px] text-neutral-900 dark:text-white truncate group-hover:text-orange-600 transition-colors">
+                        {formatVendorTitle(product.name)}
+                      </h4>
+                      {prodVendor?.businessName && (
+                        <p className="text-[11.5px] text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
+                          {formatVendorTitle(prodVendor.businessName)}
+                        </p>
                       )}
-                    </Card>
-                  </Link>
-                </motion.div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[13.5px] font-bold text-orange-600 tabular-nums whitespace-nowrap">
+                        TZS {product.price.toLocaleString()}
+                      </p>
+                      {isSingleProductRow && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const isFlagship =
+                              Boolean(vendorModeState.activePrimaryVendorId) &&
+                              product.vendorId === vendorModeState.activePrimaryVendorId;
+                            addItem({
+                              ...product,
+                              vendorName: prodVendor?.businessName || (product as any).vendorName || '',
+                              isFlagshipOrder: isFlagship,
+                            });
+                          }}
+                          className="h-9 px-3.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Ongeza</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </Link>
               );
             })
           )}
-          {filteredProducts.length === 0 && (
-            <div className="min-w-full py-8 text-center bg-neutral-50 dark:bg-neutral-900/50 rounded-3xl border border-dashed border-neutral-200 dark:border-neutral-800 col-span-full">
-              <p className="text-neutral-400 text-xs italic">{t('no_products_found') || 'Hakuna bidhaa maarufu kwa sasa.'}</p>
+          {!isLoading && filteredProducts.length === 0 && (
+            <div className="col-span-full py-8 px-4 text-center bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06]">
+              <p className="text-neutral-500 dark:text-neutral-400 text-sm">{t('no_products_found')}</p>
             </div>
           )}
         </div>
       </section>
 
-      {/* 5. Huduma Maarufu (Popular Services) - Hidden cleanly when Single Vendor restricts catalog or Multi-Vendor hides directory */}
+      {/* 6. Popular Services (Clean compact horizontal rows, zero colliding badges) */}
       {(vendorModeState.isMultiVendor
         ? vendorModeState.multiVendor.showAllVendorsSection
         : vendorModeState.isHybrid
         ? vendorModeState.hybrid.showAllVendorsSection || Boolean(primarySingleVendor)
         : !(vendorModeState.singleVendor.restrictCatalogToPrimary && primarySingleVendor)) && (
-      <section className="px-2 mt-8 md:mt-16">
-        <div className="flex items-center justify-between mb-8 md:mb-12">
-          <div className="space-y-1">
-            <h3 className="text-xl md:text-3xl font-black text-neutral-900 dark:text-white uppercase italic tracking-tighter font-display leading-none">
-              {vendorModeState.isHybrid
-                ? `${vendorModeState.hybrid.officialBadgeText} & Washirika`
-                : t('popular_services') || 'Huduma Maarufu'}
-            </h3>
-            <div className="h-1 w-12 md:w-20 bg-orange-600 rounded-full" />
-          </div>
-          <button className="text-orange-600 text-[10px] md:text-xs font-black uppercase tracking-[0.2em] hover:translate-x-2 transition-transform flex items-center gap-2 group">
-            {t('view_all') || 'View All'}
-            <ChevronRight className="w-4 h-4" />
-          </button>
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[17px] sm:text-xl font-bold text-neutral-900 dark:text-white tracking-tight">
+            {vendorModeState.isHybrid
+              ? `${vendorModeState.hybrid.officialBadgeText} & Washirika`
+              : t('popular_services')}
+          </h3>
+          <Link
+            to="/services"
+            className="text-xs font-semibold text-orange-600 hover:text-orange-700 flex items-center gap-0.5 whitespace-nowrap shrink-0"
+          >
+            <span>{t('view_all')}</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </Link>
         </div>
-        <div 
-          className="flex sm:grid overflow-x-auto sm:overflow-visible gap-4 sm:gap-8 pb-4 sm:pb-0 no-scrollbar -mx-4 px-4 snap-x snap-mandatory sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5"
-        >
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
           {isLoading ? (
             Array(3).fill(0).map((_, i) => (
-              <Skeleton key={`pop-skele-${i}`} className="min-w-[85%] sm:min-w-0 h-40 rounded-[2.5rem]" />
+              <Skeleton key={`pop-skele-${i}`} className="h-[88px] rounded-2xl" />
             ))
           ) : (
             filteredVendors
-              .map(vendor => {
-                const distance = vendor.location 
+              .map((vendor) => {
+                const distance = vendor.location
                   ? calculateDistance(location.lat, location.lng, vendor.location.lat, vendor.location.lng)
                   : 9999;
                 return { ...vendor, distance };
@@ -2081,72 +1883,64 @@ export default function CustomerDashboard() {
                 }
                 return a.distance - b.distance;
               })
-              .map((vendor, idx) => (
-              <motion.div
-                key={`popular-restaurant-${vendor.id || `vendor-pop-${idx}`}`}
-                initial={{ opacity: 0, y: 50 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true }}
-                transition={{ delay: 0.1 * idx, duration: 0.6 }}
-                whileHover={{ scale: 1.02 }}
-                whileTap={{ scale: 0.98 }}
-                className="min-w-[85%] sm:min-w-0 snap-start"
-              >
-              <Link to={`/vendor/${vendor.id}`}>
-                <Card className="overflow-hidden rounded-[2.5rem] md:rounded-[3.5rem] border-neutral-100 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-[0_40px_80px_rgba(0,0,0,0.08)] hover:shadow-orange-600/20 transition-all duration-700 group border-2 hover:border-orange-500/10 h-full">
-                  <div className="flex p-4 sm:p-8 gap-4 sm:gap-8 items-center h-full">
-                    <div className="w-20 h-20 sm:w-40 sm:h-40 rounded-[1.5rem] sm:rounded-[3rem] overflow-hidden relative shrink-0 shadow-xl border-2 sm:border-4 border-white dark:border-neutral-800">
-                      <img 
-                        key={vendor.logoUrl || `dicebear-${vendor.businessName}`}
-                        src={vendor.logoUrl || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(vendor.businessName || 'vendor')}`} 
-                        alt={vendor.businessName} 
-                        className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-1000" 
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src = `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(vendor.businessName || 'vendor')}`;
-                        }}
-                      />
-                      <div className="absolute top-2 right-2 sm:top-4 sm:right-4 bg-white/95 dark:bg-neutral-900/95 backdrop-blur-md px-2 md:px-3 py-1 rounded-xl flex items-center gap-1.5 shadow-xl">
-                        <Star className="w-3 h-3 text-orange-500 fill-current" />
-                        <span className="text-[10px] md:text-sm font-black">{(vendor.rating || 0).toFixed(1)}</span>
-                      </div>
+              .map((vendor, idx) => {
+                const vKey = vendor.id || String(idx);
+                const visual = getCategoryVisualStyle(vendor.category);
+                const showLogoFallback = !vendor.logoUrl || failedVendorLogos[vKey];
+                const distLabel = formatDistanceLabel(vendor.distance, Boolean(vendor.location), t('very_close'));
+                const catLabel = formatCategoryLabel(vendor.category, language);
+                const ratingVal = Number(vendor.rating || 0).toFixed(1);
+
+                return (
+                  <Link
+                    key={`popular-service-${vKey}`}
+                    to={`/vendor/${vendor.id}`}
+                    className="flex items-center gap-3.5 p-3 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:shadow-[0_6px_18px_rgba(0,0,0,0.06)] hover:border-orange-500/25 active:scale-[0.99] transition-all group"
+                  >
+                    <div className={`w-14 h-14 rounded-2xl overflow-hidden shrink-0 flex items-center justify-center ${showLogoFallback ? visual.softBg : 'bg-neutral-100 dark:bg-neutral-800'}`}>
+                      {showLogoFallback ? (
+                        <span className={`font-bold text-base ${visual.accentText}`}>
+                          {getVendorInitials(vendor.businessName)}
+                        </span>
+                      ) : (
+                        <img
+                          src={vendor.logoUrl}
+                          alt={vendor.businessName}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                          onError={() => setFailedVendorLogos((prev) => ({ ...prev, [vKey]: true }))}
+                        />
+                      )}
                     </div>
-                    <div className="flex-1 flex flex-col justify-center min-w-0 space-y-3">
-                       <div className="flex flex-wrap items-center gap-2">
-                         <Badge className="w-fit bg-orange-50 dark:bg-orange-950/30 text-orange-600 border-none text-[8px] sm:text-[10px] font-black uppercase tracking-widest px-3 py-1 rounded-full">
-                           {vendor.category}
-                         </Badge>
-                         {vendorModeState.isHybrid && vendor.id === vendorModeState.hybrid.primaryVendorId && (
-                           <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
-                             {vendorModeState.hybrid.officialBadgeText}
-                           </span>
-                         )}
-                       </div>
-                      <h4 className="font-black text-lg sm:text-3xl text-neutral-900 dark:text-white group-hover:text-orange-600 transition-colors uppercase italic tracking-tighter leading-none truncate">
-                        {vendor.businessName}
+
+                    <div className="flex-1 min-w-0">
+                      <h4 className="font-bold text-[14.5px] text-neutral-900 dark:text-white truncate group-hover:text-orange-600 transition-colors leading-snug">
+                        {formatVendorTitle(vendor.businessName)}
                       </h4>
-                      <p className="text-[10px] sm:text-sm text-neutral-400 font-medium italic truncate">
-                         {vendor.address || 'Eneo Halikujulikana'}
+                      <p className="text-[12px] text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
+                        {catLabel || vendor.address || ''}
                       </p>
-                      <div className="flex items-center gap-4 pt-2">
-                        <div className="flex items-center gap-2 text-orange-600">
-                           <MapPin className="w-4 h-4" />
-                           <span className="text-[10px] font-black uppercase tracking-widest">
-                             {!vendor.location ? 'N/A' : vendor.distance < 0.5 ? t('very_close') : vendor.distance.toFixed(1) + 'km'}
-                           </span>
-                        </div>
-                        <motion.div 
-                          className="h-10 w-10 sm:h-12 sm:w-12 bg-neutral-900 group-hover:bg-orange-600 rounded-2xl flex items-center justify-center text-white transition-colors duration-500 ml-auto"
-                        >
-                           <ChevronRight className="w-5 h-5" />
-                        </motion.div>
+                      <div className="flex items-center gap-1.5 mt-1 text-[11.5px] text-neutral-600 dark:text-neutral-300">
+                        <span className="inline-flex items-center gap-0.5 font-semibold tabular-nums whitespace-nowrap">
+                          <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
+                          {ratingVal}
+                        </span>
+                        {distLabel && (
+                          <>
+                            <span className="text-neutral-300 dark:text-neutral-600">·</span>
+                            <span className="text-orange-600 font-semibold whitespace-nowrap">{distLabel}</span>
+                          </>
+                        )}
                       </div>
                     </div>
-                  </div>
-                </Card>
-              </Link>
-            </motion.div>
-          )))}
+
+                    <div className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-white/10 group-hover:bg-orange-600 text-neutral-600 dark:text-neutral-300 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+                      <ChevronRight className="w-4 h-4" />
+                    </div>
+                  </Link>
+                );
+              })
+          )}
         </div>
       </section>
       )}
@@ -2231,6 +2025,65 @@ export default function CustomerDashboard() {
           toast.success("Hongera! Uso wako umesajiliwa kikamilifu.", { icon: '🎉' });
         }}
       />
+
+      {/* All Services Bottom Sheet Modal */}
+      <AnimatePresence>
+        {isAllServicesOpen && (
+          <div className="fixed inset-0 z-[260] flex items-end sm:items-center justify-center">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsAllServicesOpen(false)}
+              className="absolute inset-0 bg-black/50 backdrop-blur-xs"
+            />
+            <motion.div
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ type: 'spring', damping: 28, stiffness: 280 }}
+              className="relative z-10 w-full sm:max-w-lg max-h-[82vh] bg-[#f6f7f9] dark:bg-neutral-950 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+              style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+            >
+              <div className="flex items-center justify-between px-4 py-3.5 bg-white dark:bg-neutral-900 border-b border-neutral-200/70 dark:border-white/10">
+                <h3 className="text-base font-bold text-neutral-900 dark:text-white">
+                  {t('all_services')}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setIsAllServicesOpen(false)}
+                  className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-white/10 flex items-center justify-center text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                  aria-label="Funga"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 overflow-y-auto space-y-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAllServicesOpen(false);
+                    setIsPersonalShopperOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <ShoppingBasket className="w-5 h-5" />
+                    <div className="text-left">
+                      <p className="text-sm font-bold leading-tight">Ninunulie Sokoni</p>
+                      <p className="text-[11px] text-emerald-100">Tuandikie orodha tukununulie</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {visibleServices.map((service, idx) => renderServiceTile(service, idx, true))}
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* App/Web Ninunulie Sokoni (Personal Shopper) Modal */}
       <PersonalShopperModal
