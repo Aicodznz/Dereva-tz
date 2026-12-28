@@ -41,6 +41,11 @@ import {
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
 import {
+  safishaSimu,
+  safishaNida,
+  KIZINGITI_USO,
+} from '../../lib/registrationValidation';
+import {
   loadRegisteredFaceCustomers,
   RegisteredFaceCustomer,
   saveEnrolledFaceCustomer
@@ -287,25 +292,59 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   const hasSavedPhone = Boolean(skipPhoneIfSet && normalizeTzPhone(initialPhone).length >= 9);
   const hasSavedNida = Boolean(initialNida && String(initialNida).replace(/\D/g, '').length === 20);
 
-  const handleProceedToCamera = () => {
+  const handleProceedToCamera = async () => {
     if (!fullName.trim() || fullName.trim().length < 2) {
       toast.error('Tafadhali weka jina lako kamili!');
       return;
     }
-    const normPhone = normalizeTzPhone(phone);
-    if (!normPhone || normPhone.length < 9) {
-      toast.error('Tafadhali weka namba sahihi ya simu (mfano: 0754 123 456)!');
+    let canonicalPhone = '';
+    try {
+      canonicalPhone = safishaSimu(phone);
+    } catch (err: any) {
+      toast.error(err?.message || 'Namba ya simu si sahihi');
       return;
     }
-    const cleanNida = nidaNumber.replace(/\D/g, '');
-    if (!hasSavedNida && cleanNida.length !== 20) {
-      toast.error('Weka Namba sahihi ya NIDA yenye tarakimu 20 kamili!');
-      return;
+    let cleanNida = '';
+    if (!hasSavedNida) {
+      try {
+        cleanNida = safishaNida(nidaNumber);
+      } catch (err: any) {
+        toast.error(err?.message || 'Namba ya NIDA lazima iwe na tarakimu 20');
+        return;
+      }
+    } else {
+      cleanNida = String(nidaNumber || initialNida).replace(/\D/g, '');
     }
     if (!hasPinSet && !/^\d{4}$/.test(pin.trim())) {
       toast.error('Tafadhali weka PIN ya tarakimu 4 ya siri kwa ajili ya miamala!');
       return;
     }
+
+    // Check phone & NIDA in DB BEFORE opening camera
+    try {
+      const checkRes = await fetch('/api/auth/check-registration', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: canonicalPhone,
+          nidaNumber: cleanNida.length === 20 ? cleanNida : undefined,
+          ...(uid ? { excludeUid: uid } : {}),
+        }),
+      });
+      const checkJson = await checkRes.json().catch(() => ({}));
+      if (!checkRes.ok) {
+        toast.error(String(checkJson?.message || checkJson?.error || 'Imeshindwa kukagua namba.'));
+        return;
+      }
+      if (checkJson?.phoneExists || checkJson?.nidaExists) {
+        toast.error(String(checkJson.message || 'Namba ya simu au NIDA imeshasajiliwa'), { duration: 7000 });
+        return;
+      }
+    } catch {
+      toast.error('Imeshindwa kukagua namba kwenye database. Hakikisha una mtandao kisha jaribu tena.');
+      return;
+    }
+
     setStageIndex(0);
     setCapturedTemplates([]);
     steadyFramesRef.current = 0;
@@ -344,8 +383,14 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       );
 
       setAnalysisProgress(65);
-      const dupCheck = matchFaceDescriptor(centroid, otherCustomers, 0.47);
-      if (dupCheck.matched && dupCheck.candidate) {
+      const dupCheck = matchFaceDescriptor(centroid, otherCustomers, KIZINGITI_USO);
+      console.log('Uso ulio karibu zaidi (modal local):', {
+        id: dupCheck.candidate?.id ?? null,
+        umbali: dupCheck.distance,
+        kizingiti: KIZINGITI_USO,
+        matched: dupCheck.matched,
+      });
+      if (dupCheck.matched && dupCheck.candidate && dupCheck.distance < KIZINGITI_USO) {
         setStep('camera_capture');
         setStageIndex(0);
         setCapturedTemplates([]);
@@ -370,6 +415,14 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
           }),
         });
         const srvDupJson = await srvDupRes.json().catch(() => null);
+        if (srvDupRes.ok && srvDupJson?.ok) {
+          console.log('Uso ulio karibu zaidi (modal server):', {
+            umbali: srvDupJson.closestDistance ?? Infinity,
+            kizingiti: srvDupJson.threshold ?? KIZINGITI_USO,
+            checkedCount: srvDupJson.checkedCount ?? 0,
+            biometricExists: Boolean(srvDupJson.biometricExists),
+          });
+        }
         if (!srvDupRes.ok || !srvDupJson?.ok) {
           setStep('camera_capture');
           setStageIndex(0);

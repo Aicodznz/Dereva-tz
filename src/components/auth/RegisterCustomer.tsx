@@ -52,6 +52,13 @@ import {
   prefetchPalmModels,
 } from '../../lib/biometricPreload';
 import { fetchWithRetry, formatNetworkErrorSw } from '../../lib/networkResilience';
+import {
+  safishaSimu,
+  safishaNida,
+  KIZINGITI_USO,
+  KIZINGITI_KIGANJA,
+  isValidDescriptorVector,
+} from '../../lib/registrationValidation';
 
 type BiometricEnrollMethod = 'face' | 'palm' | 'wakala_assist';
 type SignupFaceStageId = 'frontal' | 'blink' | 'smile' | 'turn_right' | 'turn_left';
@@ -121,12 +128,23 @@ export default function RegisterCustomer() {
   const [capturedFaceTemplates, setCapturedFaceTemplates] = useState<Array<{ label: string; descriptor: number[] }> | null>(null);
   const [capturedHandedness, setCapturedHandedness] = useState<'Left' | 'Right' | 'Any'>('Any');
   const [capturedMode, setCapturedMode] = useState<'face' | 'palm' | null>(null);
+  const [capturedFaceData, setCapturedFaceData] = useState<{
+    photoUrl: string;
+    descriptor: number[];
+    templates: Array<{ label: string; descriptor: number[] }>;
+  } | null>(null);
+  const [capturedPalmData, setCapturedPalmData] = useState<{
+    photoUrl: string;
+    descriptor: number[];
+    handedness: 'Left' | 'Right' | 'Any';
+  } | null>(null);
   const [wakalaAssistAck, setWakalaAssistAck] = useState(false);
 
   const [facePin, setFacePin] = useState<string>('');
   const [isExtractingBio, setIsExtractingBio] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [phoneCollisionMsg, setPhoneCollisionMsg] = useState<string | null>(null);
+  const [isCheckingPhoneNida, setIsCheckingPhoneNida] = useState(false);
   const [duplicateBioMsg, setDuplicateBioMsg] = useState<string | null>(null);
   const [duplicateBioHint, setDuplicateBioHint] = useState<string | null>(null);
   const [isCheckingDuplicateBio, setIsCheckingDuplicateBio] = useState(false);
@@ -262,6 +280,17 @@ export default function RegisterCustomer() {
       if (myEpoch !== bioCheckEpochRef.current) {
         return { exists: false, stale: true };
       }
+      if (json && res.ok) {
+        console.log(
+          mode === 'palm' ? 'Kiganja kilicho karibu zaidi:' : 'Uso ulio karibu zaidi:',
+          {
+            umbali: json.closestDistance ?? Infinity,
+            kizingiti: json.threshold ?? (mode === 'palm' ? KIZINGITI_KIGANJA : KIZINGITI_USO),
+            checkedCount: json.checkedCount ?? 0,
+            biometricExists: Boolean(json.biometricExists),
+          }
+        );
+      }
       if (json?.biometricExists) {
         const msg =
           String(json.message || '') ||
@@ -309,11 +338,12 @@ export default function RegisterCustomer() {
                   localPhotoDescCacheRef.current.set(cust.photoUrl, candDesc);
                 }
               }
-              if (!candDesc) continue;
+              if (!isValidDescriptorVector(candDesc, 128)) continue;
               const normCand = l2(candDesc);
               let bestDist = Infinity;
               let bestCos = -1;
               for (const p of probes) {
+                if (!isValidDescriptorVector(p, 128)) continue;
                 const d = euclideanDistance(p, normCand);
                 const c = cosineSimilarity(p, normCand);
                 if (d < bestDist) {
@@ -321,7 +351,13 @@ export default function RegisterCustomer() {
                   bestCos = c;
                 }
               }
-              if (bestDist <= 0.47 && bestCos >= 0.885) {
+              console.log('Uso ulio karibu zaidi (local):', {
+                id: cust.id,
+                umbali: Number(bestDist.toFixed(4)),
+                cosine: Number(bestCos.toFixed(4)),
+                kizingiti: KIZINGITI_USO,
+              });
+              if (bestDist < KIZINGITI_USO && bestCos >= 0.885) {
                 if (myEpoch !== bioCheckEpochRef.current) {
                   return { exists: false, stale: true };
                 }
@@ -442,7 +478,6 @@ export default function RegisterCustomer() {
       if (mode === 'face') {
         const { captureFrozenVideoCanvas, extractFaceBiometrics, euclideanDistance } = await import('../../lib/faceBiometrics');
         const primaryCanvas = captureFrozenVideoCanvas(videoRef.current, isMirrored, 640);
-        const altCanvas = captureFrozenVideoCanvas(videoRef.current, !isMirrored, 640);
         if (!primaryCanvas) return;
 
         // Require a clear, steady frontal frame before duplicate probing so blurry angles
@@ -459,7 +494,7 @@ export default function RegisterCustomer() {
         // skip re-hitting the server when the exact same face is still standing there.
         if (recheckAfterDuplicate && lastMatchedFaceDescRef.current) {
           const samePersonDist = euclideanDistance(lastMatchedFaceDescRef.current, res.descriptor);
-          if (samePersonDist <= 0.48) {
+          if (samePersonDist < KIZINGITI_USO) {
             return;
           }
           // A different face stepped in — clear previous person's lock immediately before checking!
@@ -474,21 +509,7 @@ export default function RegisterCustomer() {
           faceRegistryStatusRef.current = 'idle';
         }
 
-        const altRes = altCanvas
-          ? await extractFaceBiometrics(altCanvas, {
-              mirrored: false,
-              requireSingleFace: true,
-              allowAngledPose: false,
-              enforceQuality: true,
-            }).catch(() => null)
-          : null;
-
-        const dup = await checkSignupBiometricDuplicate(
-          'face',
-          res.descriptor,
-          undefined,
-          altRes?.ok ? altRes.descriptor : undefined
-        );
+        const dup = await checkSignupBiometricDuplicate('face', res.descriptor);
         if (dup.stale) return;
         if (dup.exists) {
           toast.error(dup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });
@@ -547,11 +568,87 @@ export default function RegisterCustomer() {
     };
   }, [isCameraActive, bioMethod, cameraFacing]);
 
+  // Step 1 Gate: ALWAYS validate and verify Phone + NIDA in DB BEFORE opening camera or file picker
+  const verifyPhoneAndNidaBeforeCamera = async (): Promise<boolean> => {
+    setPhoneCollisionMsg(null);
+    let canonicalPhone = '';
+    let cleanNida = '';
+    try {
+      canonicalPhone = safishaSimu(formData.phone);
+    } catch (err: any) {
+      const msg = err?.message || 'Namba ya simu si sahihi';
+      setPhoneCollisionMsg(msg);
+      toast.error(msg);
+      return false;
+    }
+    try {
+      cleanNida = safishaNida(formData.nidaNumber);
+    } catch (err: any) {
+      const msg = err?.message || 'Namba ya NIDA lazima iwe na tarakimu 20';
+      setPhoneCollisionMsg(msg);
+      toast.error(msg);
+      return false;
+    }
+
+    setIsCheckingPhoneNida(true);
+    try {
+      const checkRes = await fetchWithRetry(
+        '/api/auth/check-registration',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phone: canonicalPhone,
+            nidaNumber: cleanNida,
+          }),
+        },
+        { retries: 1, timeoutMs: 10000, retryUnsafe: true }
+      );
+      const checkJson = await checkRes.json().catch(() => ({}));
+      if (!checkRes.ok) {
+        const msg = String(checkJson?.message || checkJson?.error || 'Imeshindwa kukagua namba ya simu na NIDA.');
+        setPhoneCollisionMsg(msg);
+        toast.error(msg, { duration: 7000 });
+        return false;
+      }
+      if (checkJson?.phoneExists && checkJson?.nidaExists) {
+        const msg = 'Namba ya simu na namba ya NIDA zimeshasajiliwa';
+        setPhoneCollisionMsg(msg);
+        toast.error(msg, { duration: 7000 });
+        return false;
+      }
+      if (checkJson?.phoneExists) {
+        const msg = 'Namba ya simu imeshasajiliwa';
+        setPhoneCollisionMsg(msg);
+        toast.error(msg, { duration: 7000 });
+        return false;
+      }
+      if (checkJson?.nidaExists) {
+        const msg = 'Namba ya NIDA imeshasajiliwa';
+        setPhoneCollisionMsg(msg);
+        toast.error(msg, { duration: 7000 });
+        return false;
+      }
+      return true;
+    } catch (err: any) {
+      const msg = formatNetworkErrorSw(err, 'Imeshindwa kukagua namba ya simu na NIDA kwenye database.');
+      setPhoneCollisionMsg(msg);
+      toast.error(msg, { duration: 6000 });
+      return false;
+    } finally {
+      setIsCheckingPhoneNida(false);
+    }
+  };
+
   const startCamera = async (
     modeOverride?: BiometricEnrollMethod,
     facingOverride?: 'user' | 'environment'
   ) => {
     const activeMode = modeOverride || bioMethod;
+    if (activeMode !== 'wakala_assist') {
+      const allowed = await verifyPhoneAndNidaBeforeCamera();
+      if (!allowed) return;
+    }
     const desiredFacing = facingOverride || (activeMode === 'palm' ? 'environment' : 'user');
     setCameraFacing(desiredFacing);
     setCameraError(null);
@@ -751,15 +848,30 @@ export default function RegisterCustomer() {
         }
 
         const primaryPhoto = nextSamples[0]?.photoUrl || res.photoUrl;
+        const faceTemplates = nextSamples.map((s) => ({ label: s.label, descriptor: s.descriptor }));
+        setCapturedFaceData({
+          photoUrl: primaryPhoto,
+          descriptor: centroid,
+          templates: faceTemplates,
+        });
         setCapturedPhoto(primaryPhoto);
         setCapturedDescriptor(centroid);
-        setCapturedFaceTemplates(nextSamples.map((s) => ({ label: s.label, descriptor: s.descriptor })));
+        setCapturedFaceTemplates(faceTemplates);
         setCapturedMode('face');
         stopCamera();
         playPaymentChime();
         triggerHapticTap();
-        speakPrompt('Hongera! Uso na uhai wako vimethibitishwa kikamilifu.');
-        toast.success(`Uso na hatua 5 za uhai zimenasa kikamilifu (${res.confidence}% uhakika)!`, { icon: '📸' });
+        if (!capturedPalmData) {
+          setBioMethod('palm');
+          speakPrompt('Hongera! Uso umekamilika. Sasa skani kiganja chako.');
+          toast.success('Uso umekamilika ✓ Sasa endelea na usajili wa Kiganja (Palm Pay).', {
+            icon: '🖐️',
+            duration: 5000,
+          });
+        } else {
+          speakPrompt('Hongera! Uso na kiganja vimekamilika.');
+          toast.success('Uso na kiganja vimekamilika! Bonyeza Fungua Akaunti kuhifadhi.', { icon: '📸' });
+        }
       }
     } catch (err: any) {
       const msg = err?.message ? String(err.message) : 'Imeshindikana kuchambua hatua ya uso.';
@@ -830,7 +942,7 @@ export default function RegisterCustomer() {
     if (info.usingRealLandmarks) {
       liveFaceStableCountRef.current += 1;
       if (
-        liveFaceStableCountRef.current >= 2 &&
+        liveFaceStableCountRef.current >= 4 &&
         faceRegistryStatusRef.current === 'idle' &&
         !isBackgroundProbingRef.current
       ) {
@@ -1007,21 +1119,37 @@ export default function RegisterCustomer() {
         return;
       }
 
+      setCapturedPalmData({
+        photoUrl: res.photoUrl,
+        descriptor: res.descriptor,
+        handedness: detectedHand,
+      });
       setCapturedPhoto(res.photoUrl);
       setCapturedDescriptor(res.descriptor);
       setCapturedHandedness(detectedHand);
       setCapturedMode('palm');
       stopCamera();
       playPaymentChime();
-      toast.success('Kiganja kimenaswa kikamilifu!', { icon: '🖐️' });
+      toast.success(
+        capturedFaceData
+          ? 'Uso na Kiganja vimenaswa kikamilifu! Bonyeza Fungua Akaunti kuhifadhi.'
+          : 'Kiganja kimenaswa kikamilifu!',
+        { icon: '🖐️' }
+      );
     } finally {
       setIsExtractingBio(false);
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    const allowed = await verifyPhoneAndNidaBeforeCamera();
+    if (!allowed) {
+      e.target.value = '';
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = async (event) => {
@@ -1051,12 +1179,22 @@ export default function RegisterCustomer() {
             toast.error(dup.message || 'Kiganja hiki tayari kimesajiliwa kwenye PapoPay!', { duration: 7000 });
             return;
           }
+          setCapturedPalmData({
+            photoUrl: res.photoUrl,
+            descriptor: res.descriptor,
+            handedness: detectedHand,
+          });
           setCapturedPhoto(res.photoUrl);
           setCapturedDescriptor(res.descriptor);
           setCapturedHandedness(detectedHand);
           setCapturedMode('palm');
           stopCamera();
-          toast.success('Picha ya kiganja imehakikiwa kikamilifu!', { icon: '✅' });
+          toast.success(
+            capturedFaceData
+              ? 'Uso na Kiganja vimehakikiwa kikamilifu! Bonyeza Fungua Akaunti kuhifadhi.'
+              : 'Picha ya kiganja imehakikiwa kikamilifu!',
+            { icon: '✅' }
+          );
         } else {
           const { extractFaceBiometrics } = await import('../../lib/faceBiometrics');
           const res = await extractFaceBiometrics(result, { mirrored: false, requireSingleFace: true });
@@ -1065,27 +1203,31 @@ export default function RegisterCustomer() {
             toast.error(res.message, { icon: '⚠️' });
             return;
           }
-          const altRes = await extractFaceBiometrics(result, {
-            mirrored: true,
-            requireSingleFace: false,
-            enforceQuality: false,
-          }).catch(() => null);
-          const dup = await checkSignupBiometricDuplicate(
-            'face',
-            res.descriptor,
-            undefined,
-            altRes?.ok ? altRes.descriptor : undefined
-          );
+          const dup = await checkSignupBiometricDuplicate('face', res.descriptor);
           if (dup.exists) {
             toast.error(dup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });
             return;
           }
+          const faceTemplates = [{ label: 'uploaded_photo', descriptor: res.descriptor }];
+          setCapturedFaceData({
+            photoUrl: res.photoUrl,
+            descriptor: res.descriptor,
+            templates: faceTemplates,
+          });
           setCapturedPhoto(res.photoUrl);
           setCapturedDescriptor(res.descriptor);
-          setCapturedFaceTemplates([{ label: 'uploaded_photo', descriptor: res.descriptor }]);
+          setCapturedFaceTemplates(faceTemplates);
           setCapturedMode('face');
           stopCamera();
-          toast.success('Picha ya uso imehakikiwa na kunaswa kikamilifu!', { icon: '✅' });
+          if (!capturedPalmData) {
+            setBioMethod('palm');
+            toast.success('Picha ya uso imehakikiwa ✓ Sasa skani Kiganja (Palm Pay).', {
+              icon: '🖐️',
+              duration: 5000,
+            });
+          } else {
+            toast.success('Uso na kiganja vimehakikiwa! Bonyeza Fungua Akaunti kuhifadhi.', { icon: '✅' });
+          }
         }
       } finally {
         setIsExtractingBio(false);
@@ -1095,6 +1237,11 @@ export default function RegisterCustomer() {
   };
 
   const handleRetake = () => {
+    if (bioMethod === 'palm') {
+      setCapturedPalmData(null);
+    } else {
+      setCapturedFaceData(null);
+    }
     setCapturedPhoto(null);
     setCapturedDescriptor(null);
     setCapturedFaceTemplates(null);
@@ -1112,16 +1259,23 @@ export default function RegisterCustomer() {
       return;
     }
 
-    const cleanNida = formData.nidaNumber.replace(/\D/g, '');
-    if (cleanNida.length !== 20) {
-      toast.error('Namba ya NIDA ni lazima kwenye usajili wa kwanza (tarakimu 20 kamili).');
+    let canonicalPhone = '';
+    try {
+      canonicalPhone = safishaSimu(formData.phone);
+    } catch (err: any) {
+      const msg = err?.message || 'Namba ya simu si sahihi';
+      setPhoneCollisionMsg(msg);
+      toast.error(msg);
       return;
     }
 
-    const { normalizeTzPhone } = await import('../../lib/faceBiometrics');
-    const normPhone = normalizeTzPhone(formData.phone);
-    if (!normPhone || normPhone.length < 9) {
-      toast.error('Weka namba sahihi ya simu ya Tanzania (mf. 0754 123 456).');
+    let cleanNida = '';
+    try {
+      cleanNida = safishaNida(formData.nidaNumber);
+    } catch (err: any) {
+      const msg = err?.message || 'Namba ya NIDA lazima iwe na tarakimu 20';
+      setPhoneCollisionMsg(msg);
+      toast.error(msg);
       return;
     }
 
@@ -1140,14 +1294,20 @@ export default function RegisterCustomer() {
       return;
     }
 
-    const hasCapturedBio = Boolean(capturedPhoto && capturedDescriptor && (capturedMode === 'face' || capturedMode === 'palm'));
-    if (bioMethod !== 'wakala_assist' && !hasCapturedBio) {
-      toast.error(
-        bioMethod === 'face'
-          ? 'Tafadhali sajili Uso wako kwanza. Kama kamera ni hafifu, chagua "Kiganja (Palm Pay)" au "Kwa Wakala".'
-          : 'Tafadhali skani Kiganja chako kwanza au chagua kukamilisha "Kwa Wakala".'
-      );
-      return;
+    const hasFace = Boolean(capturedFaceData?.descriptor?.length === 128);
+    const hasPalm = Boolean(capturedPalmData?.descriptor?.length === 96);
+    const hasCapturedBio = hasFace || hasPalm;
+    if (bioMethod !== 'wakala_assist') {
+      if (!hasFace) {
+        setBioMethod('face');
+        toast.error('Tafadhali sajili Uso wako kwanza, kisha Kiganja.');
+        return;
+      }
+      if (!hasPalm) {
+        setBioMethod('palm');
+        toast.error('Uso umekamilika ✓ Sasa tafadhali skani Kiganja (Palm Pay) kukamilisha usajili.');
+        return;
+      }
     }
     if (bioMethod === 'wakala_assist' && !wakalaAssistAck) {
       toast.error('Thibitisha kuwa utatembelea Wakala wa PapoPay kusajili Uso/Kiganja kabla huduma zifunguke.');
@@ -1155,19 +1315,20 @@ export default function RegisterCustomer() {
     }
 
     setLoading(true);
+    let createdCred: any = null;
     try {
-      // Pre-check 1 Phone = 1 Account, Unique NIDA & Unique Face/Palm Biometrics
+      // Pre-check Phone + NIDA + Face + Palm BEFORE creating any account
       const checkRes = await fetchWithRetry(
         '/api/auth/check-registration',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            phone: formData.phone.trim(),
+            phone: canonicalPhone,
             nidaNumber: cleanNida,
-            ...(capturedMode === 'face' && capturedDescriptor ? { faceDescriptor: capturedDescriptor } : {}),
-            ...(capturedMode === 'palm' && capturedDescriptor
-              ? { palmDescriptor: capturedDescriptor, palmHandedness: capturedHandedness }
+            ...(hasFace && capturedFaceData ? { faceDescriptor: capturedFaceData.descriptor } : {}),
+            ...(hasPalm && capturedPalmData
+              ? { palmDescriptor: capturedPalmData.descriptor, palmHandedness: capturedPalmData.handedness }
               : {}),
           }),
         },
@@ -1185,16 +1346,31 @@ export default function RegisterCustomer() {
         throw new Error(formatNetworkErrorSw(err, 'Mtandao umekatika wakati wa kuhakiki usajili.'));
       });
       const checkJson = await checkRes.json().catch(() => ({}));
+      if (!checkRes.ok) {
+        const msg = String(checkJson?.message || checkJson?.error || 'Taarifa za usajili si sahihi.');
+        setPhoneCollisionMsg(msg);
+        toast.error(msg, { duration: 7000 });
+        setLoading(false);
+        return;
+      }
+      if (checkJson?.phoneExists && checkJson?.nidaExists) {
+        const msg = 'Namba ya simu na namba ya NIDA zimeshasajiliwa';
+        setPhoneCollisionMsg(msg);
+        toast.error(msg, { duration: 7000 });
+        setLoading(false);
+        return;
+      }
       if (checkJson?.phoneExists) {
-        const msg =
-          'Namba hii tayari imesajiliwa kwenye PapoPay, tafadhali ingia (Login) au weka namba nyingine.';
+        const msg = 'Namba ya simu imeshasajiliwa';
         setPhoneCollisionMsg(msg);
         toast.error(msg, { duration: 7000 });
         setLoading(false);
         return;
       }
       if (checkJson?.nidaExists) {
-        toast.error('Namba hii ya NIDA tayari imesajiliwa kwenye akaunti nyingine ya PapoPay.', { duration: 7000 });
+        const msg = 'Namba ya NIDA imeshasajiliwa';
+        setPhoneCollisionMsg(msg);
+        toast.error(msg, { duration: 7000 });
         setLoading(false);
         return;
       }
@@ -1209,117 +1385,120 @@ export default function RegisterCustomer() {
         return;
       }
 
-      const { saveEnrolledFaceCustomer, saveEnrolledPalmCustomer } = await import('../../lib/faceRegistry');
-      const hasFace = hasCapturedBio && capturedMode === 'face';
-      const hasPalm = hasCapturedBio && capturedMode === 'palm';
-      const embeddingId = hasFace ? `EMB-TZ-${Date.now()}` : '';
+      const faceEmbeddingId = hasFace ? `EMB-TZ-${Date.now()}` : '';
       const palmEmbeddingId = hasPalm ? `PALM-TZ-${Date.now()}` : '';
 
+      // Create Auth account ONLY at the very end, with minimal safe profile (NO protected biometric fields)
       const extraPayload: any = {
         fullName: formData.fullName.trim(),
-        phoneNumber: formData.phone.trim(),
-        phone: formData.phone.trim(),
-        normalizedPhone: normPhone,
+        phoneNumber: canonicalPhone,
+        phone: canonicalPhone,
+        normalizedPhone: canonicalPhone,
         nidaNumber: cleanNida,
         gender: formData.gender,
-        hasFaceEnrolled: hasFace,
-        facePhotoUrl: hasFace ? capturedPhoto : '',
-        faceEmbeddingId: embeddingId,
-        faceRegisteredAt: hasFace ? new Date().toISOString() : '',
-        hasPalmEnrolled: hasPalm,
-        palmPhotoUrl: hasPalm ? capturedPhoto : '',
-        palmEmbeddingId,
-        palmRegisteredAt: hasPalm ? new Date().toISOString() : '',
         walletActivated: false,
         activationDepositedTotalTzs: 0,
         walletBalance: 0,
       };
 
       const cred = await signUp(formData.email.trim(), formData.password, 'customer', extraPayload);
+      createdCred = cred;
       const idToken = cred?.user ? await cred.user.getIdToken().catch(() => '') : '';
 
-      // Persist hashed PIN + NIDA + canonical Wallet ID securely on server
-      if (cred?.user?.uid && idToken) {
-        await fetchWithRetry(
-          '/api/wallet/profile',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              uid: cred.user.uid,
-              phone: formData.phone.trim(),
-              displayName: formData.fullName.trim(),
-              nidaNumber: cleanNida,
-              newPin: facePin,
-            }),
-          },
-          { retries: 2, timeoutMs: 12000, retryUnsafe: true }
-        ).catch(() => {});
+      if (!cred?.user?.uid || !idToken) {
+        throw new Error('Imeshindwa kuthibitisha akaunti mpya. Tafadhali jaribu tena.');
       }
 
-      if (hasFace && capturedPhoto && capturedDescriptor) {
-        await saveEnrolledFaceCustomer({
-          uid: cred?.user?.uid,
-          name: formData.fullName.trim(),
-          phone: formData.phone.trim(),
-          embeddingId,
-          photoUrl: capturedPhoto,
-          faceDescriptor: capturedDescriptor,
-          faceTemplates: capturedFaceTemplates || undefined,
-          biometricProfile: {
-            qualityScore: 92,
-            livenessVerified: Boolean(capturedFaceTemplates && capturedFaceTemplates.length >= 4),
-            capturedStages: capturedFaceTemplates?.map((t) => t.label) || ['frontal'],
-            modelVersion: 'resnet34-68lm-v2',
+      // Single atomic server transaction: locks simu/{255...}, nida/{20-digits}, writes PIN hash + face + palm
+      const finalizeRes = await fetchWithRetry(
+        '/api/auth/finalize-registration',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
           },
-          dailyLimit: 500000,
-          nidaNumber: cleanNida,
-          pin: facePin,
-          setAsCurrentDeviceProfile: true,
-        });
-      } else if (hasPalm && capturedPhoto && capturedDescriptor) {
-        await saveEnrolledPalmCustomer({
-          uid: cred?.user?.uid,
-          name: formData.fullName.trim(),
-          phone: formData.phone.trim(),
-          palmEmbeddingId,
-          palmPhotoUrl: capturedPhoto,
-          palmDescriptor: capturedDescriptor,
-          palmHandedness: capturedHandedness,
-          dailyLimit: 500000,
-          nidaNumber: cleanNida,
-          pin: facePin,
-          setAsCurrentDeviceProfile: true,
-        });
-      } else {
+          body: JSON.stringify({
+            name: formData.fullName.trim(),
+            phone: canonicalPhone,
+            nidaNumber: cleanNida,
+            pin: facePin,
+            dailyLimit: 500000,
+            ...(hasFace && capturedFaceData
+              ? {
+                  faceEmbeddingId,
+                  facePhotoUrl: capturedFaceData.photoUrl,
+                  faceDescriptor: capturedFaceData.descriptor,
+                  faceTemplates: capturedFaceData.templates,
+                  biometricProfile: {
+                    qualityScore: 92,
+                    livenessVerified: Boolean(capturedFaceData.templates && capturedFaceData.templates.length >= 4),
+                    capturedStages: capturedFaceData.templates.map((t) => t.label),
+                    modelVersion: 'resnet34-68lm-v2',
+                  },
+                }
+              : {}),
+            ...(hasPalm && capturedPalmData
+              ? {
+                  palmEmbeddingId,
+                  palmPhotoUrl: capturedPalmData.photoUrl,
+                  palmDescriptor: capturedPalmData.descriptor,
+                  palmHandedness: capturedPalmData.handedness,
+                }
+              : {}),
+          }),
+        },
+        { retries: 1, timeoutMs: 15000, retryUnsafe: true }
+      );
+      const finalizeJson = await finalizeRes.json().catch(() => ({}));
+      if (!finalizeRes.ok || !finalizeJson?.ok) {
+        // Roll back freshly created Firebase Auth user so zero partial/orphan accounts remain
         try {
-          localStorage.setItem(
-            'papopay_registered_face',
-            JSON.stringify({
-              isEnrolled: false,
-              hasFaceEnrolled: false,
-              hasPalmEnrolled: false,
-              name: formData.fullName.trim(),
-              phone: formData.phone.trim(),
-              normalizedPhone: normPhone,
-              nidaNumber: cleanNida,
-            })
-          );
+          await cred.user.delete();
         } catch {}
+        createdCred = null;
+        const errMsg = String(
+          finalizeJson?.error || finalizeJson?.message || 'Imeshindwa kuhifadhi usajili kwa usalama (transaction imesimamishwa).'
+        );
+        if (finalizeJson?.phoneExists || finalizeJson?.nidaExists) {
+          setPhoneCollisionMsg(errMsg);
+        }
+        throw new Error(errMsg);
       }
+      createdCred = null;
+
+      try {
+        localStorage.setItem(
+          'papopay_registered_face',
+          JSON.stringify({
+            id: cred.user.uid,
+            uid: cred.user.uid,
+            isEnrolled: hasFace,
+            hasFaceEnrolled: hasFace,
+            hasPalmEnrolled: hasPalm,
+            name: formData.fullName.trim(),
+            phone: canonicalPhone,
+            normalizedPhone: canonicalPhone,
+            nidaNumber: cleanNida,
+          })
+        );
+      } catch {}
 
       toast.success(
         hasCapturedBio
-          ? 'Akaunti na bayometriki zimesajiliwa! Hatua ya mwisho: Weka TZS 10,500+ kuwasha pochi.'
+          ? 'Akaunti, Uso na Kiganja vimesajiliwa! Hatua ya mwisho: Weka TZS 10,500+ kuwasha pochi.'
           : 'Akaunti imefunguliwa! Tembelea Wakala kusajili Uso/Kiganja na uweke TZS 10,500+.',
         { duration: 6000 }
       );
 
       navigate('/papopay?activate=1');
     } catch (error: any) {
+      if (createdCred?.user) {
+        try {
+          await createdCred.user.delete();
+        } catch {}
+        createdCred = null;
+      }
       console.error('Registration error:', error);
       const errorCode = error.code || '';
       const errorMessage = error.message || '';

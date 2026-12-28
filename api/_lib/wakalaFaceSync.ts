@@ -27,6 +27,17 @@ import {
   computeWakalaCashInBreakdown,
   computeWakalaCashOutBreakdown,
 } from '../../src/lib/papopayFees.js';
+import {
+  FACE_DESCRIPTOR_LENGTH,
+  PALM_DESCRIPTOR_LENGTH,
+  KIZINGITI_USO,
+  KIZINGITI_KIGANJA,
+  trySafishaSimu,
+  getPhoneLookupVariants,
+  trySafishaNida,
+  getNidaLookupVariants,
+  isValidDescriptorVector,
+} from '../../src/lib/registrationValidation.js';
 
 export interface WakalaFaceCustomerDTO {
   id: string;
@@ -533,31 +544,22 @@ export function normalizeTzPhoneServer(raw: any): string {
 function sanitizeTemplatesServer(raw: any): Array<{ label: string; descriptor: number[] }> | undefined {
   if (!Array.isArray(raw)) return undefined;
   const cleaned = raw
-    .filter((t) => t && typeof t === 'object' && Array.isArray(t.descriptor) && t.descriptor.length === 128)
+    .filter((t) => t && typeof t === 'object' && isValidDescriptorVector(t.descriptor, FACE_DESCRIPTOR_LENGTH))
     .map((t) => ({
       label: String(t.label || 'frontal'),
-      descriptor: t.descriptor.map((v: any) => Number(v) || 0),
+      descriptor: t.descriptor.map((v: any) => Number(v)),
     }));
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function sanitizeDescriptorServer(raw: any): number[] | undefined {
-  if (!Array.isArray(raw) || raw.length !== 128) return undefined;
-  const nums: number[] = [];
-  let sumSq = 0;
-  for (let i = 0; i < raw.length; i++) {
-    const v = Number(raw[i]);
-    if (!Number.isFinite(v)) return undefined;
-    nums.push(v);
-    sumSq += v * v;
-  }
-  if (Math.sqrt(sumSq) < 1e-4) return undefined;
-  return nums;
+  if (!isValidDescriptorVector(raw, FACE_DESCRIPTOR_LENGTH)) return undefined;
+  return raw.map((v: any) => Number(v));
 }
 
 function sanitizePalmDescriptorServer(raw: any): number[] | undefined {
-  if (!Array.isArray(raw) || raw.length !== PALM_DESCRIPTOR_LEN) return undefined;
-  return raw.map((v: any) => Number(v) || 0);
+  if (!isValidDescriptorVector(raw, PALM_DESCRIPTOR_LENGTH)) return undefined;
+  return raw.map((v: any) => Number(v));
 }
 
 function sanitizePalmTemplatesServer(
@@ -565,10 +567,10 @@ function sanitizePalmTemplatesServer(
 ): Array<{ label: string; descriptor: number[]; handedness?: 'Left' | 'Right' | 'Any' }> | undefined {
   if (!Array.isArray(raw)) return undefined;
   const cleaned = raw
-    .filter((t) => t && typeof t === 'object' && Array.isArray(t.descriptor) && t.descriptor.length === PALM_DESCRIPTOR_LEN)
+    .filter((t) => t && typeof t === 'object' && isValidDescriptorVector(t.descriptor, PALM_DESCRIPTOR_LENGTH))
     .map((t) => ({
       label: String(t.label || 'open_palm'),
-      descriptor: t.descriptor.map((v: any) => Number(v) || 0),
+      descriptor: t.descriptor.map((v: any) => Number(v)),
       ...(t.handedness === 'Left' || t.handedness === 'Right' || t.handedness === 'Any'
         ? { handedness: t.handedness as 'Left' | 'Right' | 'Any' }
         : {}),
@@ -983,17 +985,27 @@ export async function getMyBiometricStatus(
 
 export function checkPhoneOrNidaInBioVault(
   rawPhone: string,
-  rawNida: string
+  rawNida: string,
+  excludeUid?: string
 ): { phoneExists: boolean; hasBiometric: boolean; nidaExists: boolean } {
   ensureBioVaultHydrated();
   const normPhone = normalizeTzPhoneServer(rawPhone);
+  const canonicalPhone = trySafishaSimu(rawPhone);
   const cleanNida = normalizeNidaDigits(rawNida);
+  const cleanExcludeUid = String(excludeUid || '').trim();
   let phoneExists = false;
   let hasBiometric = false;
   let nidaExists = false;
 
   for (const rec of serverInternalRecords.values()) {
-    if (normPhone && rec.dto.normalizedPhone === normPhone) {
+    if (cleanExcludeUid && (rec.dto.id === cleanExcludeUid || rec.dto.uid === cleanExcludeUid)) {
+      continue;
+    }
+    const recCanonical = trySafishaSimu(rec.dto.normalizedPhone || rec.dto.phone);
+    const samePhone =
+      (canonicalPhone && recCanonical && recCanonical === canonicalPhone) ||
+      (normPhone && rec.dto.normalizedPhone === normPhone);
+    if (samePhone) {
       phoneExists = true;
       if (rec.dto.hasFaceEnrolled || rec.dto.hasPalmEnrolled) {
         hasBiometric = true;
@@ -1005,6 +1017,150 @@ export function checkPhoneOrNidaInBioVault(
   }
 
   return { phoneExists, hasBiometric, nidaExists };
+}
+
+/**
+ * Checks phone (canonical `255` + `[67]\d{8}` plus legacy variants) and 20-digit NIDA (ignoring hyphens)
+ * across atomic lock docs (`simu/`, `nida/`), `users` collection, and the encrypted bio-vault.
+ */
+export async function checkPhoneAndNidaAvailableServer(
+  dbAdmin: any,
+  params: { phone?: string; nidaNumber?: string; excludeUid?: string }
+): Promise<{
+  ok: boolean;
+  invalidReason?: string;
+  canonicalPhone?: string;
+  cleanNida?: string;
+  phoneExists: boolean;
+  nidaExists: boolean;
+  hasBiometric: boolean;
+  message: string;
+}> {
+  const rawPhone = String(params.phone || '').trim();
+  const rawNida = String(params.nidaNumber || '').trim();
+  const excludeUid = String(params.excludeUid || '').trim();
+
+  const canonicalPhone = rawPhone ? trySafishaSimu(rawPhone) : null;
+  if (rawPhone && !canonicalPhone) {
+    return {
+      ok: false,
+      invalidReason: 'invalid_phone',
+      phoneExists: false,
+      nidaExists: false,
+      hasBiometric: false,
+      message: 'Namba ya simu si sahihi',
+    };
+  }
+
+  const cleanNida = rawNida ? trySafishaNida(rawNida) : null;
+  if (rawNida && !cleanNida) {
+    return {
+      ok: false,
+      invalidReason: 'invalid_nida',
+      canonicalPhone: canonicalPhone || undefined,
+      phoneExists: false,
+      nidaExists: false,
+      hasBiometric: false,
+      message: 'Namba ya NIDA lazima iwe na tarakimu 20',
+    };
+  }
+
+  let phoneExists = false;
+  let nidaExists = false;
+  let hasBiometric = false;
+
+  const isForeignDoc = (id: string, data?: any) => {
+    if (!id) return false;
+    if (excludeUid && (id === excludeUid || data?.uid === excludeUid)) return false;
+    return true;
+  };
+
+  if (dbAdmin) {
+    // 1. Check dedicated atomic lock docs first: simu/{255...} and nida/{20 digits}
+    const [simuLockSnap, nidaLockSnap] = await Promise.all([
+      canonicalPhone ? dbAdmin.collection('simu').doc(canonicalPhone).get().catch(() => null) : Promise.resolve(null),
+      cleanNida ? dbAdmin.collection('nida').doc(cleanNida).get().catch(() => null) : Promise.resolve(null),
+    ]);
+
+    if (simuLockSnap?.exists) {
+      const ownerId = String(simuLockSnap.data()?.id || '');
+      if (!excludeUid || ownerId !== excludeUid) {
+        phoneExists = true;
+      }
+    }
+    if (nidaLockSnap?.exists) {
+      const ownerId = String(nidaLockSnap.data()?.id || '');
+      if (!excludeUid || ownerId !== excludeUid) {
+        nidaExists = true;
+      }
+    }
+
+    // 2. Backwards-compatible lookup across legacy users docs (07..., 2557..., +2557..., and dashed NIDA)
+    if (canonicalPhone && !phoneExists) {
+      const variants = getPhoneLookupVariants(canonicalPhone);
+      const last9 = canonicalPhone.slice(3);
+      const [qNorm, qPhone, qPhoneNum] = await Promise.all([
+        dbAdmin.collection('users').where('normalizedPhone', 'in', [`0${last9}`, canonicalPhone]).limit(5).get().catch(() => null),
+        dbAdmin.collection('users').where('phone', 'in', variants).limit(5).get().catch(() => null),
+        dbAdmin.collection('users').where('phoneNumber', 'in', variants).limit(5).get().catch(() => null),
+      ]);
+      const matched = [...(qNorm?.docs || []), ...(qPhone?.docs || []), ...(qPhoneNum?.docs || [])].filter((d: any) =>
+        isForeignDoc(d.id, d.data?.())
+      );
+      if (matched.length > 0) {
+        phoneExists = true;
+        hasBiometric = matched.some((d: any) => {
+          const ud = d.data?.() || {};
+          return Boolean(ud.hasFaceEnrolled || ud.hasPalmEnrolled || ud.encryptedFaceBundle || ud.encryptedPalmBundle);
+        });
+      }
+    }
+
+    if (cleanNida && !nidaExists) {
+      const nidaVariants = getNidaLookupVariants(cleanNida);
+      const qNida = await dbAdmin
+        .collection('users')
+        .where('nidaNumber', 'in', nidaVariants.length > 0 ? nidaVariants : [cleanNida])
+        .limit(5)
+        .get()
+        .catch(() => null);
+      const foreignNidaDocs = (qNida?.docs || []).filter((d: any) => isForeignDoc(d.id, d.data?.()));
+      if (foreignNidaDocs.length > 0) {
+        nidaExists = true;
+      }
+    }
+  }
+
+  // 3. Also check encrypted bio-vault fallback (in case Admin SDK is absent)
+  if ((!phoneExists || !nidaExists) && (canonicalPhone || cleanNida)) {
+    const vaultCheck = checkPhoneOrNidaInBioVault(canonicalPhone || rawPhone, cleanNida || rawNida, excludeUid);
+    if (!phoneExists && vaultCheck.phoneExists) {
+      phoneExists = true;
+      hasBiometric = hasBiometric || vaultCheck.hasBiometric;
+    }
+    if (!nidaExists && vaultCheck.nidaExists) {
+      nidaExists = true;
+    }
+  }
+
+  const message =
+    phoneExists && nidaExists
+      ? 'Namba ya simu na namba ya NIDA zimeshasajiliwa'
+      : phoneExists
+      ? 'Namba ya simu imeshasajiliwa'
+      : nidaExists
+      ? 'Namba ya NIDA imeshasajiliwa'
+      : '';
+
+  return {
+    ok: true,
+    canonicalPhone: canonicalPhone || undefined,
+    cleanNida: cleanNida || undefined,
+    phoneExists,
+    nidaExists,
+    hasBiometric,
+    message,
+  };
 }
 
 function euclideanDistance(a: number[], b: number[]): number {
@@ -1184,20 +1340,31 @@ export async function verifyFaceProbeServer(
 
   const reqMax = Number(params.maxDistance);
   const isSignupDupCheck = params.purpose === 'signup_duplicate_check';
-  // Balanced ResNet-34 boundary: recognizes registered users across lighting/camera differences
-  // (up to 0.47, cosine >= 0.885) while keeping strangers rejected via centroid + template corroboration.
+  // Strict calibrated ResNet-34 boundary: smaller distance = closer match.
+  // For signup duplicate checks enforce KIZINGITI_USO (0.45) with strict `<`.
   const MAX_FACE_DIST = isSignupDupCheck
     ? Number.isFinite(reqMax)
-      ? Math.min(0.48, Math.max(0.38, reqMax))
-      : 0.47
+      ? Math.min(KIZINGITI_USO, Math.max(0.36, reqMax))
+      : KIZINGITI_USO
     : Number.isFinite(reqMax)
     ? Math.min(0.48, Math.max(0.36, reqMax))
-    : 0.47;
+    : KIZINGITI_USO;
   const minCosine = Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
-  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.045 : MAX_FACE_DIST + 0.065;
+  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.025 : MAX_FACE_DIST + 0.065;
   const MIN_AMBIGUITY_GAP = 0.045;
 
-  // For signup duplicate checks, verify centroid closeness OR matching at least 2 distinct
+  console.log('Uso ulio karibu zaidi:', {
+    id: top?.rec?.dto?.id ?? null,
+    umbali: top ? Number(top.bestDist.toFixed(4)) : Infinity,
+    centroidUmbali: top ? Number(top.centroidDist.toFixed(4)) : Infinity,
+    cosine: top ? Number(top.bestCos.toFixed(4)) : 0,
+    kizingiti: MAX_FACE_DIST,
+    minCosine: Number(minCosine.toFixed(4)),
+    checkedCount: candidates.length,
+    purpose: params.purpose || 'verify',
+  });
+
+  // For signup duplicate checks, verify centroid closeness (< MAX_FACE_DIST) OR matching at least 2 distinct
   // enrolled templates so a single noisy angled/blink template cannot falsely block a new user.
   let hasCorroboratedDupMatch = true;
   if (isSignupDupCheck && top) {
@@ -1207,19 +1374,20 @@ export async function verifyFaceProbeServer(
       .map(l2NormalizeServer);
     const matchingTplCount = tplVectors.reduce((count, tv) => {
       const hit = probeVectors.some(
-        (pv) => euclideanDistance(pv, tv) <= MAX_FACE_DIST + 0.015 && cosineSimilarity(pv, tv) >= minCosine - 0.01
+        (pv) => euclideanDistance(pv, tv) < MAX_FACE_DIST + 0.01 && cosineSimilarity(pv, tv) >= minCosine - 0.01
       );
       return count + (hit ? 1 : 0);
     }, 0);
-    const centroidStrong = top.centroidDist <= MAX_FACE_DIST + 0.025;
+    const centroidStrong = top.centroidDist < MAX_FACE_DIST;
     hasCorroboratedDupMatch = centroidStrong || (tplVectors.length >= 2 && matchingTplCount >= 2) || tplVectors.length < 2;
   }
 
   if (
     !top ||
-    top.bestDist > MAX_FACE_DIST ||
+    !Number.isFinite(top.bestDist) ||
+    top.bestDist >= MAX_FACE_DIST ||
     top.bestCos < minCosine ||
-    top.centroidDist > maxCentroidDist ||
+    top.centroidDist >= maxCentroidDist ||
     !hasCorroboratedDupMatch
   ) {
     return {
@@ -1228,9 +1396,9 @@ export async function verifyFaceProbeServer(
       unregistered: true,
       checkedCount: candidates.length,
       reasonCode: 'below_threshold',
-      distance: top?.bestDist,
+      distance: top ? Number(top.bestDist.toFixed(4)) : undefined,
       cosineSimilarity: top ? Number(top.bestCos.toFixed(4)) : 0,
-      secondBestDistance: second?.bestDist,
+      secondBestDistance: second ? Number(second.bestDist.toFixed(4)) : undefined,
       reason: 'Uso uliopigwa haukulingana na mteja yeyote aliyesajiliwa.',
     };
   }
@@ -1301,6 +1469,8 @@ export async function verifyPalmProbeServer(
     customerId?: string;
     targetUid?: string;
     targetPhone?: string;
+    excludeUid?: string;
+    excludePhone?: string;
     terminalId?: string;
     purpose?: string;
     maxDistance?: number;
@@ -1311,6 +1481,7 @@ export async function verifyPalmProbeServer(
   ok: boolean;
   matched: boolean;
   unregistered?: boolean;
+  checkedCount?: number;
   statusCode?: number;
   customer?: WakalaFaceCustomerDTO;
   confidencePct?: number;
@@ -1344,8 +1515,12 @@ export async function verifyPalmProbeServer(
   });
   const targetCustomerId = String(params.customerId || params.targetUid || '').trim();
   const targetNormPhone = normalizeTzPhoneServer(params.targetPhone);
+  const excludeUid = String(params.excludeUid || '').trim();
+  const excludeNormPhone = normalizeTzPhoneServer(params.excludePhone);
   const candidates = allRecords.filter((rec) => {
     if (!rec.dto.hasPalmEnrolled) return false;
+    if (excludeUid && (rec.dto.id === excludeUid || rec.dto.uid === excludeUid)) return false;
+    if (excludeNormPhone && rec.dto.normalizedPhone && rec.dto.normalizedPhone === excludeNormPhone) return false;
     if (targetCustomerId && rec.dto.id !== targetCustomerId && rec.dto.uid !== targetCustomerId) return false;
     if (targetNormPhone && rec.dto.normalizedPhone !== targetNormPhone) return false;
     return Boolean(rec.palmDescriptor || (rec.palmTemplates && rec.palmTemplates.length > 0));
@@ -1446,11 +1621,22 @@ export async function verifyPalmProbeServer(
   const second = perCandidateBest[1];
 
   const reqMaxPalm = Number(params.maxDistance);
-  const MAX_PALM_DIST = Number.isFinite(reqMaxPalm) ? Math.min(0.72, Math.max(0.45, reqMaxPalm)) : 0.70;
+  const MAX_PALM_DIST = Number.isFinite(reqMaxPalm) ? Math.min(0.72, Math.max(0.45, reqMaxPalm)) : KIZINGITI_KIGANJA;
   const MIN_PALM_COSINE = 0.72;
   const MIN_ANAT_COSINE = 0.56;
   const MIN_CREASE_COSINE = 0.62;
   const MIN_PALM_GAP = 0.065;
+
+  console.log('Kiganja kilicho karibu zaidi:', {
+    id: top?.rec?.dto?.id ?? null,
+    umbali: top ? Number(top.bestDist.toFixed(4)) : Infinity,
+    kizingiti: MAX_PALM_DIST,
+    cosine: top ? Number(top.bestCosine.toFixed(4)) : 0,
+    anatCosine: top ? Number(top.bestAnat.toFixed(4)) : 0,
+    creaseCosine: top ? Number(top.bestCrease.toFixed(4)) : 0,
+    checkedCount: v2Candidates.length,
+    purpose: params.purpose || 'verify',
+  });
 
   if (
     second &&
@@ -1463,19 +1649,21 @@ export async function verifyPalmProbeServer(
       ok: true,
       matched: false,
       unregistered: false,
+      checkedCount: v2Candidates.length,
       reasonCode: 'ambiguous_match',
-      distance: top.bestDist,
+      distance: Number(top.bestDist.toFixed(4)),
       cosineSimilarity: Number(top.bestCosine.toFixed(4)),
       anatomicalCosine: Number(top.bestAnat.toFixed(4)),
       creaseCosine: Number(top.bestCrease.toFixed(4)),
-      secondBestDistance: second.bestDist,
+      secondBestDistance: Number(second.bestDist.toFixed(4)),
       reason: 'Kiganja kimefanana na akaunti mbili kwa karibu. Onyesha kiganja wazi kwenye mwanga mzuri na skani tena.',
     };
   }
 
   if (
     !top ||
-    top.bestDist > MAX_PALM_DIST ||
+    !Number.isFinite(top.bestDist) ||
+    top.bestDist >= MAX_PALM_DIST ||
     top.bestCosine < MIN_PALM_COSINE ||
     top.bestAnat < MIN_ANAT_COSINE ||
     top.bestCrease < MIN_CREASE_COSINE
@@ -1484,12 +1672,13 @@ export async function verifyPalmProbeServer(
       ok: true,
       matched: false,
       unregistered: true,
+      checkedCount: v2Candidates.length,
       reasonCode: 'below_threshold',
-      distance: top?.bestDist,
+      distance: top ? Number(top.bestDist.toFixed(4)) : undefined,
       cosineSimilarity: top ? Number(top.bestCosine.toFixed(4)) : 0,
       anatomicalCosine: top ? Number(top.bestAnat.toFixed(4)) : 0,
       creaseCosine: top ? Number(top.bestCrease.toFixed(4)) : 0,
-      secondBestDistance: second?.bestDist,
+      secondBestDistance: second ? Number(second.bestDist.toFixed(4)) : undefined,
       reason: 'Kiganja hiki hakijatambuliwa kuwa cha mteja aliyesajiliwa.',
     };
   }
@@ -1693,58 +1882,40 @@ export async function upsertWakalaFaceCustomer(
     return { ok: false, error: 'Huruhusiwi kubadilisha uso au kiganja cha akaunti nyingine.' };
   }
 
-  // Enforce 1 Phone Number = 1 Account across non-identical users
-  if (normPhone && dbAdmin && isFirebaseAdminSdkReady()) {
-    try {
-      const last9 = normPhone.slice(-9);
-      const variants = Array.from(new Set([cleanPhone, normPhone, `+255${last9}`, `255${last9}`, `0${last9}`].filter(Boolean)));
-      const [qNorm, qPhone] = await Promise.all([
-        dbAdmin.collection('users').where('normalizedPhone', 'in', [`0${last9}`, `255${last9}`]).limit(4).get().catch(() => null),
-        variants.length > 0 ? dbAdmin.collection('users').where('phone', 'in', variants.slice(0, 10)).limit(4).get().catch(() => null) : Promise.resolve(null),
-      ]);
-      const allMatches = [...(qNorm?.docs || []), ...(qPhone?.docs || [])];
-      const foreignOwner = allMatches.find((d: any) => d.id && d.id !== docId && d.id !== `face_${normPhone}`);
-      if (foreignOwner) {
-        return {
-          ok: false,
-          statusCode: 409,
-          error: 'Namba hii tayari ina akaunti ya PapoPay, ingia (Login) au thibitisha kwa Uso/Kiganja chako.',
-        };
-      }
-    } catch {}
-  }
-
-  // Enforce unique NIDA number if provided
+  // Enforce unique phone & NIDA via shared checker (handles 07/2557/+2557, dashed NIDA, and simu/nida lock docs)
   const cleanNidaInput = normalizeNidaDigits(input.nidaNumber);
   if (input.nidaNumber && cleanNidaInput.length > 0 && cleanNidaInput.length !== 20) {
     return { ok: false, statusCode: 400, error: 'Namba ya NIDA lazima iwe na tarakimu 20 kamili.' };
   }
-  if (cleanNidaInput.length === 20 && dbAdmin && isFirebaseAdminSdkReady()) {
-    try {
-      const qNida = await dbAdmin.collection('users').where('nidaNumber', '==', cleanNidaInput).limit(3).get().catch(() => null);
-      const foreignNida = (qNida?.docs || []).find((d: any) => d.id && d.id !== docId);
-      if (foreignNida) {
-        return {
-          ok: false,
-          statusCode: 409,
-          error: 'Namba hii ya NIDA tayari imesajiliwa kwenye akaunti nyingine ya PapoPay.',
-        };
-      }
-    } catch {}
+  const canonicalSimu = trySafishaSimu(cleanPhone || normPhone);
+  if (dbAdmin && (canonicalSimu || cleanNidaInput.length === 20)) {
+    const avail = await checkPhoneAndNidaAvailableServer(dbAdmin, {
+      phone: canonicalSimu || undefined,
+      nidaNumber: cleanNidaInput.length === 20 ? cleanNidaInput : undefined,
+      excludeUid: docId,
+    });
+    if (!avail.ok) {
+      return { ok: false, statusCode: 400, error: avail.message };
+    }
+    if (avail.phoneExists || avail.nidaExists) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: avail.message || 'Namba ya simu au NIDA tayari imesajiliwa.',
+      };
+    }
   }
 
   // Enforce authoritative server-side duplicate face check (excludes this account's own docId/phone so re-enrollment works cleanly)
-  if (!isPalmMode && (descriptor || templates?.[0]?.descriptor)) {
+  if (descriptor || templates?.[0]?.descriptor) {
     const probeVec = descriptor || templates?.[0]?.descriptor;
-    const altVec = descriptor && templates?.[0]?.descriptor ? templates[0].descriptor : undefined;
     const dupFaceCheck = await verifyFaceProbeServer(dbAdmin, {
       descriptor: probeVec,
-      alternateDescriptor: altVec,
       excludeUid: docId,
       excludePhone: normPhone || undefined,
       terminalId: `enroll_dup_face_${callerUid || docId}`,
       purpose: 'signup_duplicate_check',
-      maxDistance: 0.47,
+      maxDistance: KIZINGITI_USO,
       callerUid,
       callerIdToken: _opts?.callerIdToken,
     });
@@ -1777,6 +1948,40 @@ export async function upsertWakalaFaceCustomer(
           ok: false,
           statusCode: 409,
           error: `Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay (${ownerHint}). Tafadhali ingia (Login) au tumia namba ya awali.`,
+        };
+      }
+    }
+  }
+
+  // Enforce authoritative server-side duplicate palm check as well
+  if (palmDescriptor || palmTemplates?.[0]?.descriptor) {
+    const palmProbeVec = palmDescriptor || palmTemplates?.[0]?.descriptor;
+    const dupPalmCheck = await verifyPalmProbeServer(dbAdmin, {
+      descriptor: palmProbeVec,
+      handedness: input.palmHandedness,
+      excludeUid: docId,
+      excludePhone: normPhone || undefined,
+      terminalId: `enroll_dup_palm_${callerUid || docId}`,
+      purpose: 'signup_duplicate_check',
+      maxDistance: KIZINGITI_KIGANJA,
+      callerUid,
+      callerIdToken: _opts?.callerIdToken,
+    });
+    if (dupPalmCheck.matched && dupPalmCheck.customer) {
+      const matchedId = String(dupPalmCheck.customer.id || dupPalmCheck.customer.uid || '');
+      const matchedPhone = normalizeTzPhoneServer(dupPalmCheck.customer.normalizedPhone || dupPalmCheck.customer.phone);
+      const isSameAccount =
+        (matchedId && matchedId === docId) ||
+        Boolean(normPhone && matchedPhone && matchedPhone === normPhone);
+      if (!isSameAccount) {
+        const rawOwnerName = String(dupPalmCheck.customer.name || '').trim();
+        const maskedName = rawOwnerName
+          ? `${rawOwnerName.slice(0, 1)}${'*'.repeat(Math.min(4, Math.max(2, rawOwnerName.length - 1)))}`
+          : 'Mteja';
+        return {
+          ok: false,
+          statusCode: 409,
+          error: `Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay (${maskedName}). Tafadhali ingia (Login).`,
         };
       }
     }
@@ -1988,13 +2193,90 @@ export async function upsertWakalaFaceCustomer(
     updatedAt: new Date(),
   });
 
+  const finalSimuLockKey = canonicalSimu || trySafishaSimu(firestorePayload.normalizedPhone || firestorePayload.phone);
+  const finalNidaLockKey = cleanNidaInput.length === 20 ? cleanNidaInput : trySafishaNida(firestorePayload.nidaNumber);
+
   if (dbAdmin && isFirebaseAdminSdkReady()) {
     try {
-      await dbAdmin.collection('users').doc(docId).set(firestorePayload, { merge: true });
-    } catch (err) {
-      console.error('[WakalaFaceSync] Firestore write warning:', err);
+      await dbAdmin.runTransaction(async (t: any) => {
+        const simuRef = finalSimuLockKey ? dbAdmin.collection('simu').doc(finalSimuLockKey) : null;
+        const nidaRef = finalNidaLockKey ? dbAdmin.collection('nida').doc(finalNidaLockKey) : null;
+        const userRef = dbAdmin.collection('users').doc(docId);
+
+        const [simuSnap, nidaSnap] = await Promise.all([
+          simuRef ? t.get(simuRef) : Promise.resolve(null),
+          nidaRef ? t.get(nidaRef) : Promise.resolve(null),
+        ]);
+
+        const simuTakenByOther = simuSnap?.exists && String(simuSnap.data()?.id || '') !== docId;
+        const nidaTakenByOther = nidaSnap?.exists && String(nidaSnap.data()?.id || '') !== docId;
+        if (simuTakenByOther && nidaTakenByOther) {
+          const err: any = new Error('Namba ya simu na namba ya NIDA zimeshasajiliwa');
+          err.statusCode = 409;
+          throw err;
+        }
+        if (simuTakenByOther) {
+          const err: any = new Error('Namba ya simu imeshasajiliwa');
+          err.statusCode = 409;
+          throw err;
+        }
+        if (nidaTakenByOther) {
+          const err: any = new Error('Namba ya NIDA imeshasajiliwa');
+          err.statusCode = 409;
+          throw err;
+        }
+
+        if (simuRef) t.set(simuRef, { id: docId, updatedAt: new Date() }, { merge: true });
+        if (nidaRef) t.set(nidaRef, { id: docId, updatedAt: new Date() }, { merge: true });
+        t.set(userRef, firestorePayload, { merge: true });
+      });
+    } catch (err: any) {
+      if (err?.statusCode === 409) {
+        return { ok: false, statusCode: 409, error: err.message };
+      }
+      console.error('[WakalaFaceSync] Atomic Firestore transaction failed:', err);
+      return {
+        ok: false,
+        statusCode: 500,
+        error: err?.message || 'Imeshindwa kuhifadhi usajili kwenye database (transaction error).',
+      };
     }
   } else {
+    // Also execute atomic lock checks in fallback dbAdmin (memory/disk ledger store)
+    if (dbAdmin && typeof dbAdmin.runTransaction === 'function') {
+      try {
+        await dbAdmin.runTransaction(async (t: any) => {
+          const simuRef = finalSimuLockKey ? dbAdmin.collection('simu').doc(finalSimuLockKey) : null;
+          const nidaRef = finalNidaLockKey ? dbAdmin.collection('nida').doc(finalNidaLockKey) : null;
+          const userRef = dbAdmin.collection('users').doc(docId);
+          const [simuSnap, nidaSnap] = await Promise.all([
+            simuRef ? t.get(simuRef) : Promise.resolve(null),
+            nidaRef ? t.get(nidaRef) : Promise.resolve(null),
+          ]);
+          const simuTakenByOther = simuSnap?.exists && String(simuSnap.data()?.id || '') !== docId;
+          const nidaTakenByOther = nidaSnap?.exists && String(nidaSnap.data()?.id || '') !== docId;
+          if (simuTakenByOther) {
+            const err: any = new Error('Namba ya simu imeshasajiliwa');
+            err.statusCode = 409;
+            throw err;
+          }
+          if (nidaTakenByOther) {
+            const err: any = new Error('Namba ya NIDA imeshasajiliwa');
+            err.statusCode = 409;
+            throw err;
+          }
+          if (simuRef) t.set(simuRef, { id: docId, updatedAt: new Date() }, { merge: true });
+          if (nidaRef) t.set(nidaRef, { id: docId, updatedAt: new Date() }, { merge: true });
+          t.set(userRef, firestorePayload, { merge: true });
+        });
+        flushPersistentLedgerStoreNow();
+      } catch (err: any) {
+        if (err?.statusCode === 409) {
+          return { ok: false, statusCode: 409, error: err.message };
+        }
+        console.warn('[WakalaFaceSync] Fallback transaction warning:', err);
+      }
+    }
     // Sync server memoryStore so subsequent in-process checks/transactions recognize this user immediately
     syncInMemoryFirestoreDoc('users', docId, firestorePayload, true);
     // When owner enrolls themselves without Admin SDK, persist non-protected encrypted biometric bundle

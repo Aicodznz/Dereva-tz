@@ -226,6 +226,14 @@ service cloud.firestore {
       allow create, update, delete: if isValidId(walletId) && isServerWorker();
     }
 
+    match /simu/{canonicalPhone} {
+      allow read, write: if isValidId(canonicalPhone) && isServerWorker();
+    }
+
+    match /nida/{cleanNida} {
+      allow read, write: if isValidId(cleanNida) && isServerWorker();
+    }
+
     match /payment_links/{refCode} {
       allow read: if isPrivileged() || isSignedIn();
       allow create, update, delete: if isValidId(refCode) && isServerWorker();

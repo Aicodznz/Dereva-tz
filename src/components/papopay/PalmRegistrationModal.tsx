@@ -24,6 +24,7 @@ import { playPaymentChime, triggerHapticTap } from '../../utils/nfcPayment';
 import { BiometricPalmCanvas, PalmTrackResult } from './BiometricPalmCanvas';
 import { toast } from 'sonner';
 import { normalizeTzPhone } from '../../lib/faceBiometrics';
+import { safishaSimu, safishaNida, KIZINGITI_KIGANJA } from '../../lib/registrationValidation';
 import {
   averagePalmDescriptors,
   ensurePalmModelsLoaded,
@@ -313,7 +314,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   const hasSavedPhone = Boolean(skipPhoneIfSet && normalizeTzPhone(initialPhone).length >= 9);
   const hasSavedNida = Boolean(initialNida && String(initialNida).replace(/\D/g, '').length === 20);
 
-  const handleProceedToCamera = () => {
+  const handleProceedToCamera = async () => {
     if (!fullName.trim() || !phone.trim()) {
       toast.error('Tafadhali jaza Jina Kamili na Namba ya Simu kwanza.');
       return;
@@ -322,15 +323,54 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
       toast.error('Tafadhali andika jina halisi la mteja (sio ujumbe wa mfumo).');
       return;
     }
-    const cleanNida = nidaNumber.replace(/\D/g, '');
-    if (!hasSavedNida && cleanNida.length !== 20) {
-      toast.error('Weka Namba sahihi ya NIDA yenye tarakimu 20 kamili.');
+    let canonicalPhone = '';
+    try {
+      canonicalPhone = safishaSimu(phone);
+    } catch (err: any) {
+      toast.error(err?.message || 'Namba ya simu si sahihi');
       return;
+    }
+    let cleanNida = '';
+    if (!hasSavedNida) {
+      try {
+        cleanNida = safishaNida(nidaNumber);
+      } catch (err: any) {
+        toast.error(err?.message || 'Namba ya NIDA lazima iwe na tarakimu 20');
+        return;
+      }
+    } else {
+      cleanNida = String(nidaNumber || initialNida).replace(/\D/g, '');
     }
     if (!hasPinSet && !/^\d{4,6}$/.test(pin.trim())) {
       toast.error('Weka PIN ya siri yenye tarakimu 4 hadi 6.');
       return;
     }
+
+    // Check phone & NIDA in DB BEFORE opening camera
+    try {
+      const checkRes = await fetch('/api/auth/check-registration', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: canonicalPhone,
+          nidaNumber: cleanNida.length === 20 ? cleanNida : undefined,
+          ...(uid ? { excludeUid: uid } : {}),
+        }),
+      });
+      const checkJson = await checkRes.json().catch(() => ({}));
+      if (!checkRes.ok) {
+        toast.error(String(checkJson?.message || checkJson?.error || 'Imeshindwa kukagua namba.'));
+        return;
+      }
+      if (checkJson?.phoneExists || checkJson?.nidaExists) {
+        toast.error(String(checkJson.message || 'Namba ya simu au NIDA imeshasajiliwa'), { duration: 7000 });
+        return;
+      }
+    } catch {
+      toast.error('Imeshindwa kukagua namba kwenye database. Hakikisha una mtandao kisha jaribu tena.');
+      return;
+    }
+
     triggerHapticTap();
     setStageIndex(0);
     setCapturedTemplates([]);
@@ -378,6 +418,46 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
         toast.error(`Tayari kimesajiliwa: ${existingMatch.candidate.name}`);
         return;
       }
+    }
+
+    // Authoritative server-side duplicate palm check before saving
+    try {
+      const srvDupRes = await fetch('/api/auth/check-biometric-duplicate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'palm',
+          descriptor: averagedDescriptor,
+          handedness: dominantHand,
+          ...(uid ? { excludeUid: uid } : {}),
+          ...(normPhone ? { excludePhone: normPhone } : {}),
+        }),
+      });
+      const srvDupJson = await srvDupRes.json().catch(() => null);
+      if (srvDupRes.ok && srvDupJson?.ok) {
+        console.log('Kiganja kilicho karibu zaidi (modal server):', {
+          umbali: srvDupJson.closestDistance ?? Infinity,
+          kizingiti: srvDupJson.threshold ?? KIZINGITI_KIGANJA,
+          checkedCount: srvDupJson.checkedCount ?? 0,
+          biometricExists: Boolean(srvDupJson.biometricExists),
+        });
+      }
+      if (srvDupJson?.biometricExists) {
+        setStep('camera_capture');
+        setStageIndex(0);
+        setCapturedTemplates([]);
+        const msg = String(
+          srvDupJson.message || 'Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay.'
+        );
+        setCaptureError(msg);
+        speak('Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine.');
+        toast.error(msg, { duration: 6000 });
+        return;
+      }
+    } catch {
+      setStep('camera_capture');
+      setCaptureError('Imeshindwa kukagua kiganja kwenye seva. Jaribu tena.');
+      return;
     }
 
     const newPalmId = `PALM-TZ-${Math.floor(1000 + Math.random() * 9000)}-${fullName

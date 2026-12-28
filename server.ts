@@ -39,12 +39,14 @@ import {
   listPortalTransactions,
   getMyBiometricStatus,
   checkPhoneOrNidaInBioVault,
+  checkPhoneAndNidaAvailableServer,
   verifyFaceProbeServer,
   verifyPalmProbeServer,
   upsertWakalaFaceCustomer,
   syncLocalFaceCustomersBatch,
   recordWakalaFaceTxServer,
 } from "./api/_lib/wakalaFaceSync";
+import { KIZINGITI_USO, KIZINGITI_KIGANJA } from "./src/lib/registrationValidation";
 import { findOrEnsureWalletUser, getPapoWalletSummaryAndStatement } from "./api/_lib/papoWalletSettlement";
 import {
   applyCorsHeaders,
@@ -1904,9 +1906,11 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
             body.handedness === "Left" || body.handedness === "Right" || body.handedness === "Any"
               ? body.handedness
               : undefined,
+          excludeUid: typeof body.excludeUid === "string" ? body.excludeUid : undefined,
+          excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : undefined,
           terminalId: `signup_dup_palm_${clientIp}`,
           purpose: "signup_duplicate_check",
-          maxDistance: 0.68,
+          maxDistance: KIZINGITI_KIGANJA,
         });
         if (result.statusCode === 429) {
           return res.status(429).json({ ok: false, biometricExists: false, error: result.reason });
@@ -1919,6 +1923,9 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
           ok: true,
           mode: "palm",
           biometricExists: matched,
+          checkedCount: Number(result.checkedCount ?? 0),
+          closestDistance: typeof result.distance === "number" ? result.distance : null,
+          threshold: KIZINGITI_KIGANJA,
           confidencePct: matched ? result.confidencePct : 0,
           maskedHint: matched ? maskBiometricOwnerHint(result.customer?.name, result.customer?.phone) : "",
           message: matched
@@ -1934,7 +1941,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : undefined,
         terminalId: `signup_dup_face_${clientIp}`,
         purpose: "signup_duplicate_check",
-        maxDistance: 0.47,
+        maxDistance: KIZINGITI_USO,
       });
       if (result.statusCode === 429) {
         return res.status(429).json({ ok: false, biometricExists: false, error: result.reason });
@@ -1948,6 +1955,8 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         mode: "face",
         biometricExists: matched,
         checkedCount: Number(result.checkedCount ?? 0),
+        closestDistance: typeof result.distance === "number" ? result.distance : null,
+        threshold: KIZINGITI_USO,
         confidencePct: matched ? result.confidencePct : 0,
         maskedHint: matched ? maskBiometricOwnerHint(result.customer?.name, result.customer?.phone) : "",
         message: matched
@@ -1969,112 +1978,175 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const body = req.body || {};
       const rawPhone = String(body.phone || "").trim();
       const rawNida = String(body.nidaNumber || "").trim();
-      const digits = rawPhone.replace(/\D/g, "");
-      const cleanNida = normalizeNidaDigits(rawNida);
+      const excludeUid = typeof body.excludeUid === "string" ? body.excludeUid.trim() : undefined;
       const clientIp =
         String(req.headers["x-forwarded-for"] || req.ip || "signup")
           .split(",")[0]
           .trim() || "signup";
 
-      let phoneExists = false;
-      let hasBiometric = false;
-      let nidaExists = false;
+      const avail = await checkPhoneAndNidaAvailableServer(dbAdmin, {
+        phone: rawPhone,
+        nidaNumber: rawNida,
+        excludeUid,
+      });
+
+      if (!avail.ok) {
+        return res.status(400).json({
+          ok: false,
+          invalidReason: avail.invalidReason,
+          phoneExists: false,
+          nidaExists: false,
+          biometricExists: false,
+          error: avail.message,
+          message: avail.message,
+        });
+      }
+
+      const { phoneExists, nidaExists, hasBiometric, canonicalPhone, cleanNida } = avail;
       let biometricExists = false;
       let biometricMode: "face" | "palm" | null = null;
       let biometricMessage = "";
       let maskedHint = "";
 
-      if (dbAdmin && digits.length >= 9) {
-        const last9 = digits.slice(-9);
-        const variants = [`+255${last9}`, `255${last9}`, `0${last9}`];
-        const [qNorm, qPhone, qPhoneNum] = await Promise.all([
-          dbAdmin.collection("users").where("normalizedPhone", "in", [`0${last9}`, `255${last9}`]).limit(3).get().catch(() => null),
-          dbAdmin.collection("users").where("phone", "in", variants).limit(3).get().catch(() => null),
-          dbAdmin.collection("users").where("phoneNumber", "in", variants).limit(3).get().catch(() => null),
-        ]);
-        const matched = [...(qNorm?.docs || []), ...(qPhone?.docs || []), ...(qPhoneNum?.docs || [])];
-        if (matched.length > 0) {
-          phoneExists = true;
-          hasBiometric = matched.some((d: any) => {
-            const ud = d.data() || {};
-            return Boolean(ud.hasFaceEnrolled || ud.hasPalmEnrolled || ud.encryptedFaceBundle || ud.encryptedPalmBundle);
-          });
+      // Only check biometrics if phone & NIDA are both free
+      if (!phoneExists && !nidaExists) {
+        if (Array.isArray(body.faceDescriptor) && body.faceDescriptor.length === 128) {
+          const faceRes = await verifyFaceProbeServer(dbAdmin, {
+            descriptor: body.faceDescriptor,
+            excludeUid,
+            excludePhone: canonicalPhone || (typeof body.excludePhone === "string" ? body.excludePhone : undefined),
+            terminalId: `signup_reg_face_${clientIp}`,
+            purpose: "signup_duplicate_check",
+            maxDistance: KIZINGITI_USO,
+          }).catch(() => null);
+          if (faceRes?.matched && faceRes.customer) {
+            biometricExists = true;
+            biometricMode = "face";
+            maskedHint = maskBiometricOwnerHint(faceRes.customer.name, faceRes.customer.phone);
+            biometricMessage =
+              "Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) kwenye akaunti yako.";
+          }
         }
-      }
-
-      if (dbAdmin && cleanNida.length === 20) {
-        const qNida = await dbAdmin.collection("users").where("nidaNumber", "==", cleanNida).limit(2).get().catch(() => null);
-        if (qNida && !qNida.empty) {
-          nidaExists = true;
-        }
-      }
-
-      if ((!phoneExists || !nidaExists) && (digits.length >= 9 || cleanNida.length === 20)) {
-        const vaultCheck = checkPhoneOrNidaInBioVault(rawPhone, cleanNida);
-        if (!phoneExists && vaultCheck.phoneExists) {
-          phoneExists = true;
-          hasBiometric = hasBiometric || vaultCheck.hasBiometric;
-        }
-        if (!nidaExists && vaultCheck.nidaExists) {
-          nidaExists = true;
-        }
-      }
-
-      if (Array.isArray(body.faceDescriptor) && body.faceDescriptor.length === 128) {
-        const faceRes = await verifyFaceProbeServer(dbAdmin, {
-          descriptor: body.faceDescriptor,
-          alternateDescriptor: body.alternateFaceDescriptor,
-          excludeUid: typeof body.excludeUid === "string" ? body.excludeUid : undefined,
-          excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : rawPhone || undefined,
-          terminalId: `signup_reg_face_${clientIp}`,
-          purpose: "signup_duplicate_check",
-          maxDistance: 0.47,
-        }).catch(() => null);
-        if (faceRes?.matched && faceRes.customer) {
-          biometricExists = true;
-          biometricMode = "face";
-          maskedHint = maskBiometricOwnerHint(faceRes.customer.name, faceRes.customer.phone);
-          biometricMessage =
-            "Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) kwenye akaunti yako.";
-        }
-      } else if (Array.isArray(body.palmDescriptor) && body.palmDescriptor.length === 96) {
-        const palmRes = await verifyPalmProbeServer(dbAdmin, {
-          descriptor: body.palmDescriptor,
-          handedness:
-            body.palmHandedness === "Left" || body.palmHandedness === "Right" || body.palmHandedness === "Any"
-              ? body.palmHandedness
-              : undefined,
-          terminalId: `signup_reg_palm_${clientIp}`,
-          purpose: "signup_duplicate_check",
-          maxDistance: 0.68,
-        }).catch(() => null);
-        if (palmRes?.matched && palmRes.customer) {
-          biometricExists = true;
-          biometricMode = "palm";
-          maskedHint = maskBiometricOwnerHint(palmRes.customer.name, palmRes.customer.phone);
-          biometricMessage =
-            "Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) kwenye akaunti yako.";
+        if (!biometricExists && Array.isArray(body.palmDescriptor) && body.palmDescriptor.length === 96) {
+          const palmRes = await verifyPalmProbeServer(dbAdmin, {
+            descriptor: body.palmDescriptor,
+            handedness:
+              body.palmHandedness === "Left" || body.palmHandedness === "Right" || body.palmHandedness === "Any"
+                ? body.palmHandedness
+                : undefined,
+            excludeUid,
+            excludePhone: canonicalPhone || (typeof body.excludePhone === "string" ? body.excludePhone : undefined),
+            terminalId: `signup_reg_palm_${clientIp}`,
+            purpose: "signup_duplicate_check",
+            maxDistance: KIZINGITI_KIGANJA,
+          }).catch(() => null);
+          if (palmRes?.matched && palmRes.customer) {
+            biometricExists = true;
+            biometricMode = "palm";
+            maskedHint = maskBiometricOwnerHint(palmRes.customer.name, palmRes.customer.phone);
+            biometricMessage =
+              "Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay! Tafadhali ingia (Login) kwenye akaunti yako.";
+          }
         }
       }
 
       return res.json({
         ok: true,
+        canonicalPhone,
+        cleanNida,
         phoneExists,
         nidaExists,
         hasBiometric,
         biometricExists,
         biometricMode,
         maskedHint,
-        message: phoneExists
-          ? "Namba hii tayari imesajiliwa kwenye PapoPay, tafadhali ingia (Login) au weka namba nyingine."
-          : nidaExists
-          ? "Namba hii ya NIDA tayari imesajiliwa kwenye akaunti nyingine ya PapoPay."
-          : biometricExists
-          ? biometricMessage
-          : "",
+        message: phoneExists || nidaExists ? avail.message : biometricExists ? biometricMessage : "",
       });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhakiki usajili." });
+    }
+  });
+
+  // Atomic Final Registration Save (saves phone lock, NIDA lock, PIN hash, face & palm in ONE transaction)
+  app.post("/api/auth/finalize-registration", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const authRes = await verifyUserBearerToken(authHeader);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const callerUid = authRes.user.uid;
+      const callerIdToken = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+      const body = req.body || {};
+
+      const avail = await checkPhoneAndNidaAvailableServer(dbAdmin, {
+        phone: String(body.phone || ""),
+        nidaNumber: String(body.nidaNumber || ""),
+        excludeUid: callerUid,
+      });
+      if (!avail.ok) {
+        return res.status(400).json({ ok: false, error: avail.message });
+      }
+      if (avail.phoneExists || avail.nidaExists) {
+        return res.status(409).json({
+          ok: false,
+          phoneExists: avail.phoneExists,
+          nidaExists: avail.nidaExists,
+          error: avail.message,
+        });
+      }
+
+      const hasFace = Array.isArray(body.faceDescriptor) && body.faceDescriptor.length === 128;
+      const hasPalm = Array.isArray(body.palmDescriptor) && body.palmDescriptor.length === 96;
+      const enrollMode = hasFace && hasPalm ? "both" : hasPalm ? "palm" : hasFace ? "face" : "none";
+
+      const result = await upsertWakalaFaceCustomer(
+        dbAdmin,
+        {
+          uid: callerUid,
+          name: body.name || body.fullName,
+          phone: avail.canonicalPhone || body.phone,
+          normalizedPhone: avail.canonicalPhone || body.phone,
+          nidaNumber: avail.cleanNida || body.nidaNumber,
+          pin: body.pin,
+          dailyLimit: body.dailyLimit || 500000,
+          enrollMode,
+          ...(hasFace
+            ? {
+                embeddingId: body.faceEmbeddingId || `EMB-TZ-${Date.now()}`,
+                photoUrl: body.facePhotoUrl || body.photoUrl,
+                faceDescriptor: body.faceDescriptor,
+                faceTemplates: body.faceTemplates,
+                biometricProfile: body.biometricProfile,
+              }
+            : {}),
+          ...(hasPalm
+            ? {
+                palmEmbeddingId: body.palmEmbeddingId || `PALM-TZ-${Date.now()}`,
+                palmPhotoUrl: body.palmPhotoUrl,
+                palmDescriptor: body.palmDescriptor,
+                palmTemplates: body.palmTemplates,
+                palmHandedness: body.palmHandedness || "Any",
+                palmRegisteredAt: new Date().toISOString(),
+              }
+            : {}),
+        },
+        { callerUid, callerIdToken, isPrivilegedCaller: false }
+      );
+
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json(result);
+      }
+
+      return res.json({
+        ok: true,
+        canonicalPhone: avail.canonicalPhone,
+        cleanNida: avail.cleanNida,
+        customer: result.customer,
+      });
+    } catch (err: any) {
+      console.error("[Finalize Registration] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhifadhi usajili." });
     }
   });
 

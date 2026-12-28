@@ -56,6 +56,8 @@ const PERSISTENT_LEDGER_COLLECTIONS = new Set<string>([
   'float_requests',
   'student_cards',
   'virtual_cards',
+  'simu',
+  'nida',
 ]);
 
 let cachedFirebaseClientConfig: { projectId?: string; firestoreDatabaseId?: string } | null = null;
