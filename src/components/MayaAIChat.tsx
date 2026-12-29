@@ -20,7 +20,6 @@ import PapoHeroMascot from './PapoHeroMascot';
 import type { HeroPoseMode } from './robot3d/buildPapoRobot';
 import { emitHeroMood, getServiceMoodFromPath, type HeroMood, type HeroMoodEventDetail } from '../lib/heroMascotEvents';
 import { playHeroSound } from '../utils/heroSoundEffects';
-import TypewriterBubbleText from './maya/TypewriterBubbleText';
 import { useMayaVoice } from './maya/useMayaVoice';
 import { compressImageForMaya, matchDirectNavCommand, resolveServiceRoute } from './maya/mayaCommands';
 import {
@@ -55,6 +54,17 @@ import {
   executeWakalaVoiceAction,
 } from '../lib/voiceRoleActions';
 import HeroMemoryPanel from './maya/HeroMemoryPanel';
+import HeroQuickActionsBar from './maya/HeroQuickActionsBar';
+import HeroSpeechBubble from './maya/HeroSpeechBubble';
+import { useHeroEnvironment } from './maya/useHeroEnvironment';
+import {
+  buildOfflineHeroReply,
+  buildSmartQuickActions,
+  getPersonalWelcomeAddon,
+  getTimeAwareCallout,
+  getTimeOfDaySlot,
+  type SmartQuickAction,
+} from './maya/heroSmartActions';
 
 interface VoicePendingConfirmation {
   msgId: string;
@@ -78,7 +88,6 @@ import {
   isNightTimeNow,
   loadMessagesFromStorage,
   loadSavedPlacesFromStorage,
-  parseOfflineVoiceCommandText,
   resolveAIRole,
   saveMessagesToStorage,
   type AIRole,
@@ -363,6 +372,7 @@ export default function MayaAIChat() {
   const landTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prefersReducedMotion = useReducedMotion();
+  const { isPageHidden, isScrolling, isKeyboardOpen, isOverlayOpen } = useHeroEnvironment();
 
   const triggerLandingBounce = () => {
     if (landTimerRef.current) clearTimeout(landTimerRef.current);
@@ -492,7 +502,16 @@ export default function MayaAIChat() {
 
   // Smooth Eye Tracking following mouse or finger near Papo Hero
   useEffect(() => {
-    if (prefersReducedMotion || isOpen || isFabHidden || isFabDragging || isAsleep || heroPosture === 'sleep') {
+    if (
+      prefersReducedMotion ||
+      isPageHidden ||
+      isScrolling ||
+      isOpen ||
+      isFabHidden ||
+      isFabDragging ||
+      isAsleep ||
+      heroPosture === 'sleep'
+    ) {
       setEyeOffset({ x: 0, y: 0 });
       return;
     }
@@ -532,7 +551,7 @@ export default function MayaAIChat() {
       window.removeEventListener('pointermove', handleMove);
       document.removeEventListener('mouseleave', handleLeave);
     };
-  }, [prefersReducedMotion, isOpen, isFabHidden, isFabDragging, isAsleep, heroPosture, isDockedNavActive]);
+  }, [prefersReducedMotion, isPageHidden, isScrolling, isOpen, isFabHidden, isFabDragging, isAsleep, heroPosture, isDockedNavActive]);
 
   const computePlacement = (x: number, y: number, w = 74) => {
     if (typeof window === 'undefined') {
@@ -638,12 +657,31 @@ export default function MayaAIChat() {
   ]);
 
   useEffect(() => {
-    if (isOpen || isFabHidden) return;
+    if (isOpen || isFabHidden || isPageHidden || isScrolling || isOverlayOpen || isKeyboardOpen) return;
     const timer = setInterval(() => {
       setCalloutIndex((prev) => (prev + 1) % HERO_CALLOUTS.length);
-    }, 5000);
+    }, 12000);
     return () => clearInterval(timer);
-  }, [isOpen, isFabHidden]);
+  }, [isOpen, isFabHidden, isPageHidden, isScrolling, isOverlayOpen, isKeyboardOpen]);
+
+  // Auto-dismiss the floating speech bubble after ~4s so Home icons stay unobstructed
+  useEffect(() => {
+    if (!showFloatingCallout) return;
+    if (isOpen || isVoiceModeOpen || currentlySpeakingId || isLoading || isFabDragging || isFabHeld) return;
+    const dismissTimer = setTimeout(() => {
+      setShowFloatingCallout(false);
+    }, 4000);
+    return () => clearTimeout(dismissTimer);
+  }, [
+    showFloatingCallout,
+    overrideMood,
+    isOpen,
+    isVoiceModeOpen,
+    currentlySpeakingId,
+    isLoading,
+    isFabDragging,
+    isFabHeld,
+  ]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -1097,9 +1135,11 @@ export default function MayaAIChat() {
 
   useEffect(() => {
     if (isOpen && !hasGreeted) {
-      const userName = getUserFirstName();
+      const userName = heroMemoryRef.current.nickname || getUserFirstName();
       const currentLoc = userLocation;
-      const greetingText = buildWelcomeMessage(activeRole, userName, currentLoc);
+      const baseWelcome = buildWelcomeMessage(activeRole, userName, currentLoc);
+      const personalAddon = getPersonalWelcomeAddon(heroMemoryRef.current, getTimeOfDaySlot());
+      const greetingText = personalAddon ? `${personalAddon}\n\n${baseWelcome}` : baseWelcome;
 
       setMessages(prev => {
         if (prev.length === 1 && prev[0].id.startsWith('welcome-')) {
@@ -1123,9 +1163,15 @@ export default function MayaAIChat() {
     }
   }, [isOpen, user, profile, userLocation, hasGreeted, activeRole]);
 
-  // Offline Intelligence Engine based on Role
+  // Offline Intelligence Engine based on Role + Memory + Time of Day
   const parseOfflineVoiceCommand = (text: string) =>
-    parseOfflineVoiceCommandText(text, activeRole, getUserFirstName(), userLocation);
+    buildOfflineHeroReply({
+      text,
+      activeRole,
+      userName: heroMemoryRef.current.nickname || getUserFirstName(),
+      userLocation,
+      memory: heroMemoryRef.current,
+    });
 
   // Hands-free direct voice/text navigation commands
   const tryExecuteDirectVoiceCommand = (rawText: string): boolean => {
@@ -2098,19 +2144,23 @@ export default function MayaAIChat() {
   const getRoleTitle = () => getRoleTitleHelper(activeRole);
   const getRoleSubtitle = () => getRoleSubtitleHelper(activeRole);
 
-  // Check if body class or modal block event is active
+  // Check if body class, modal block event, arbitrary overlay/sheet, or mobile keyboard is active
   const isBodyBlocked = typeof document !== 'undefined' && document.body.classList.contains('whatsapp-ai-modal-open');
   const isHiddenByRouteOrModal =
     isModalBlocked ||
     isBodyBlocked ||
     location.pathname === '/profile' ||
-    location.pathname.startsWith('/profile/');
+    location.pathname.startsWith('/profile/') ||
+    (!isOpen && !isVoiceModeOpen && (isOverlayOpen || isKeyboardOpen));
 
-  // Live automatic cycle through all 4 signature poses while perched/idle
+  // Live automatic cycle through signature poses while perched/idle
+  // Pauses when hidden, scrolling, backgrounded, or under reduced motion to save battery.
   // (Must run unconditionally before any early return to satisfy Rules of Hooks)
   useEffect(() => {
     if (
       isHiddenByRouteOrModal ||
+      isPageHidden ||
+      isScrolling ||
       prefersReducedMotion ||
       isOpen ||
       isFabHidden ||
@@ -2125,9 +2175,20 @@ export default function MayaAIChat() {
       setShowcasePoseIndex((prev) => (prev + 1) % SHOWCASE_POSES.length);
     }, 3600);
     return () => clearInterval(timer);
-  }, [isHiddenByRouteOrModal, prefersReducedMotion, isOpen, isFabHidden, isFabDragging, isFabHeld, isAsleep, heroPosture]);
+  }, [
+    isHiddenByRouteOrModal,
+    isPageHidden,
+    isScrolling,
+    prefersReducedMotion,
+    isOpen,
+    isFabHidden,
+    isFabDragging,
+    isFabHeld,
+    isAsleep,
+    heroPosture,
+  ]);
 
-  // Hide floating Maya AI FAB when WhatsApp AI modal is open or on profile routes
+  // Hide floating Maya AI FAB when blocked by route, modal/bottom sheet, or mobile keyboard
   if (isHiddenByRouteOrModal) {
     return null;
   }
@@ -2145,8 +2206,27 @@ export default function MayaAIChat() {
   const isWakalaRoute = location.pathname.toLowerCase().includes('/wakala');
   const mascotRole = isWakalaRoute ? 'wakala' : activeRole;
 
-  const getMoodSpeechText = (): string =>
-    getMoodSpeechTextForState({
+  const getMoodSpeechText = (): string => {
+    if (
+      !isFabDragging &&
+      !isFabHeld &&
+      !currentlySpeakingId &&
+      !isLoading &&
+      !overrideMood?.message &&
+      !activeNavTabTip &&
+      effectiveMood === 'idle' &&
+      !isAsleep &&
+      heroPosture !== 'sleep' &&
+      calloutIndex % 2 === 0
+    ) {
+      return getTimeAwareCallout({
+        nickname: heroMemory.nickname || undefined,
+        favoriteFood: heroMemory.favoriteFoods?.[0],
+        homePlace: savedPlaces.home || heroMemory.favoritePlaces?.nyumbani || heroMemory.favoritePlaces?.home,
+        activeRole,
+      });
+    }
+    return getMoodSpeechTextForState({
       isFabDragging,
       isFabHeld,
       currentlySpeakingId,
@@ -2163,6 +2243,7 @@ export default function MayaAIChat() {
       isWakalaRoute,
       calloutIndex,
     });
+  };
 
   const activeShowcasePose: HeroPoseMode | null =
     heroPosture === 'sleep' ||
@@ -2399,53 +2480,17 @@ export default function MayaAIChat() {
               })()}
             </AnimatePresence>
 
-            {/* Compact, Close-Anchored & Animated Comic Speech Banner */}
+            {/* Compact, Quiet & Auto-Dismissing Speech Banner */}
             <AnimatePresence mode="wait">
               {!isVoiceModeOpen &&
+                !isScrolling &&
                 (isFabDragging ||
                   (isFabHeld && !isHeroQuickMenuOpen) ||
-                  (!isHeroQuickMenuOpen && !isOpen && (currentlySpeakingId || overrideMood || isLoading || isAsleep || showFloatingCallout))) && (() => {
-                const bubbleBorderClass =
-                  effectiveMood === 'payment_failed'
-                    ? 'from-rose-500 via-red-400 to-orange-400'
-                    : effectiveMood === 'payment_success' || effectiveMood === 'celebration'
-                    ? 'from-emerald-400 via-teal-300 to-amber-300'
-                    : currentlySpeakingId || isLoading
-                    ? 'from-cyan-400 via-sky-300 to-orange-400'
-                    : 'from-orange-400 via-amber-300 to-cyan-400';
-                const tailColorClass =
-                  effectiveMood === 'payment_failed'
-                    ? 'border-rose-400/80'
-                    : effectiveMood === 'payment_success' || effectiveMood === 'celebration'
-                    ? 'border-emerald-400/80'
-                    : 'border-amber-300/75';
-                const viewportW = typeof window !== 'undefined' ? window.innerWidth : 390;
-                const centerX = fabPos.x + (isDockedNavActive ? 26 : 36);
-                const bubbleEdge: 'left' | 'right' | 'center' =
-                  centerX < 92 ? 'left' : centerX > viewportW - 92 ? 'right' : 'center';
-                const alignPosClass =
-                  bubbleEdge === 'left'
-                    ? 'left-0'
-                    : bubbleEdge === 'right'
-                    ? 'right-0'
-                    : 'left-1/2 -translate-x-1/2';
-                const tailPosClass =
-                  bubbleEdge === 'left'
-                    ? 'left-5'
-                    : bubbleEdge === 'right'
-                    ? 'right-5'
-                    : 'left-1/2 -translate-x-1/2';
-                const verticalPosClass = fabPlacement.badgeBelow
-                  ? 'top-full mt-1'
-                  : isDockedNavActive
-                  ? isSittingActive
-                    ? 'bottom-full -mb-2'
-                    : 'bottom-full -mb-0.5'
-                  : 'bottom-full mb-0.5';
-
-                return (
-                  <motion.div
-                    key={
+                  (!isHeroQuickMenuOpen &&
+                    !isOpen &&
+                    (currentlySpeakingId || overrideMood || isLoading || isAsleep || showFloatingCallout))) && (
+                  <HeroSpeechBubble
+                    bubbleKey={
                       isFabDragging
                         ? 'drag'
                         : isFabHeld
@@ -2458,107 +2503,24 @@ export default function MayaAIChat() {
                         ? 'sleep'
                         : `tip-${effectiveMood}-${calloutIndex}`
                     }
-                    initial={{ opacity: 0, scale: 0.4, y: fabPlacement.badgeBelow ? -8 : 10, rotate: -5 }}
-                    animate={{ opacity: 1, scale: 1, y: 0, rotate: 0 }}
-                    exit={{ opacity: 0, scale: 0.45, y: fabPlacement.badgeBelow ? -6 : 8, rotate: 4 }}
-                    transition={{ type: 'spring', stiffness: 430, damping: 24 }}
-                    style={{ transformOrigin: fabPlacement.badgeBelow ? 'top center' : 'bottom center' }}
-                    className={`absolute ${verticalPosClass} ${alignPosClass} z-30 pointer-events-auto`}
-                  >
-                    <motion.div
-                      animate={
-                        !prefersReducedMotion
-                          ? { y: [0, -2.5, 0], rotate: [-0.9, 0.9, -0.9] }
-                          : undefined
-                      }
-                      transition={
-                        !prefersReducedMotion
-                          ? { duration: 2.8, repeat: Infinity, ease: 'easeInOut' }
-                          : undefined
-                      }
-                      className={`relative rounded-[14px] p-[1.25px] bg-gradient-to-br ${bubbleBorderClass} shadow-[0_8px_18px_rgba(15,23,42,0.42)]`}
-                    >
-                      <div className="relative overflow-hidden rounded-[13px] bg-[#11182C]/95 backdrop-blur-md px-2.5 py-1.5 w-max min-w-[76px] max-w-[156px] sm:max-w-[180px]">
-                        {/* Subtle diagonal sheen sweep */}
-                        {!prefersReducedMotion && (
-                          <motion.span
-                            aria-hidden="true"
-                            initial={{ x: '-140%' }}
-                            animate={{ x: '220%' }}
-                            transition={{ duration: 1.15, repeat: Infinity, repeatDelay: 3.4, ease: 'easeInOut' }}
-                            className="pointer-events-none absolute inset-y-0 w-10 bg-gradient-to-r from-transparent via-white/20 to-transparent skew-x-[-20deg]"
-                          />
-                        )}
-                        <button
-                          type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setIsOpen(true);
-                          }}
-                          className="relative flex items-center gap-1.5 text-left cursor-pointer group/bubble"
-                        >
-                          {currentlySpeakingId && !prefersReducedMotion && (
-                            <span className="inline-flex items-end gap-[2px] h-2.5 shrink-0" aria-hidden="true">
-                              {[0, 0.14, 0.28].map((delay, idx) => (
-                                <motion.span
-                                  key={idx}
-                                  animate={{ scaleY: [0.35, 1, 0.4] }}
-                                  transition={{ duration: 0.55, repeat: Infinity, delay }}
-                                  className="w-[2px] h-full rounded-full bg-amber-300 origin-bottom"
-                                />
-                              ))}
-                            </span>
-                          )}
-                          {isLoading && !currentlySpeakingId && !prefersReducedMotion && (
-                            <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
-                              {[0, 0.15, 0.3].map((delay, idx) => (
-                                <motion.span
-                                  key={idx}
-                                  animate={{ opacity: [0.3, 1, 0.3], y: [0, -1.5, 0] }}
-                                  transition={{ duration: 0.7, repeat: Infinity, delay }}
-                                  className="w-1 h-1 rounded-full bg-cyan-300"
-                                />
-                              ))}
-                            </span>
-                          )}
-                          <TypewriterBubbleText
-                            text={getMoodSpeechText()}
-                            instant={Boolean(prefersReducedMotion || isFabDragging || isFabHeld || currentlySpeakingId)}
-                          />
-                        </button>
-                      </div>
-
-                      {/* Tiny comic corner close dot (keeps banner super compact) */}
-                      {!isFabDragging && !isFabHeld && !currentlySpeakingId && (
-                        <button
-                          type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setOverrideMood(null);
-                            setShowFloatingCallout(false);
-                          }}
-                          aria-label="Funga ujumbe"
-                          className="absolute -top-1.5 -right-1.5 z-10 w-4 h-4 rounded-full bg-[#1E293B] hover:bg-rose-500 text-white/80 hover:text-white border border-white/25 shadow flex items-center justify-center cursor-pointer transition-colors"
-                        >
-                          <X className="w-2.5 h-2.5" />
-                        </button>
-                      )}
-
-                      {/* Speech pointer tail pointing directly at Papo Hero's star antenna */}
-                      <span
-                        aria-hidden="true"
-                        className={`pointer-events-none absolute w-2.5 h-2.5 rotate-45 bg-[#11182C] ${tailPosClass} ${
-                          fabPlacement.badgeBelow
-                            ? `-top-1 border-t border-l ${tailColorClass}`
-                            : `-bottom-1 border-b border-r ${tailColorClass}`
-                        }`}
-                      />
-                    </motion.div>
-                  </motion.div>
-                );
-              })()}
+                    text={getMoodSpeechText()}
+                    effectiveMood={effectiveMood}
+                    fabPosX={fabPos.x}
+                    isDockedNavActive={isDockedNavActive}
+                    isSittingActive={isSittingActive}
+                    badgeBelow={fabPlacement.badgeBelow}
+                    prefersReducedMotion={Boolean(prefersReducedMotion)}
+                    isFabDragging={isFabDragging}
+                    isFabHeld={isFabHeld}
+                    isSpeaking={Boolean(currentlySpeakingId)}
+                    isLoading={isLoading}
+                    onOpenChat={() => setIsOpen(true)}
+                    onDismiss={() => {
+                      setOverrideMood(null);
+                      setShowFloatingCallout(false);
+                    }}
+                  />
+                )}
             </AnimatePresence>
 
             {/* Long-Press Quick Hero Action Menu */}
@@ -3076,7 +3038,10 @@ export default function MayaAIChat() {
       {/* DRAWER / MODAL CHAT UI */}
       <AnimatePresence>
         {isOpen && (
-          <div className="fixed inset-0 z-[250] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-md">
+          <div
+            data-maya-drawer="true"
+            className="fixed inset-0 z-[250] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-md"
+          >
             <motion.div
               initial={{ y: '100%', opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
@@ -3511,77 +3476,39 @@ export default function MayaAIChat() {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* SAVED PLACES + CONTEXT-AWARE QUICK PROMPT CHIPS */}
-              <div className={`px-4 py-2 border-t flex items-center gap-2 overflow-x-auto no-scrollbar ${
-                themeMode === 'dark' ? 'bg-[#0f0f16] border-white/5' : 'bg-slate-100/80 border-slate-200/80'
-              }`}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (savedPlaces.home) {
-                      handleSendMessage(`Ita usafiri au chakula kwenda Nyumbani (${savedPlaces.home})`);
-                    } else {
-                      updateSavedPlace('home', userLocation);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    updateSavedPlace('home', userLocation);
-                  }}
-                  title={savedPlaces.home ? `Nyumbani: ${savedPlaces.home} (Right-click kuhifadhi eneo jipya)` : 'Bofya kuhifadhi eneo la sasa kama Nyumbani'}
-                  className={`shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-full border flex items-center gap-1 transition-all active:scale-95 ${
-                    savedPlaces.home
-                      ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/25'
-                      : themeMode === 'dark'
-                        ? 'bg-[#1c1c28] text-amber-300 border-amber-500/30 hover:bg-[#28283a]'
-                        : 'bg-amber-50 text-amber-700 border-amber-300'
-                  }`}
-                >
-                  <Home className="w-3 h-3" />
-                  <span>{savedPlaces.home ? 'Nyumbani' : '+ Nyumbani'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (savedPlaces.work) {
-                      handleSendMessage(`Ita usafiri au chakula kwenda Kazini (${savedPlaces.work})`);
-                    } else {
-                      updateSavedPlace('work', userLocation);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    updateSavedPlace('work', userLocation);
-                  }}
-                  title={savedPlaces.work ? `Kazini: ${savedPlaces.work} (Right-click kuhifadhi eneo jipya)` : 'Bofya kuhifadhi eneo la sasa kama Kazini'}
-                  className={`shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-full border flex items-center gap-1 transition-all active:scale-95 ${
-                    savedPlaces.work
-                      ? 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30 hover:bg-cyan-500/25'
-                      : themeMode === 'dark'
-                        ? 'bg-[#1c1c28] text-cyan-300 border-cyan-500/30 hover:bg-[#28283a]'
-                        : 'bg-cyan-50 text-cyan-700 border-cyan-300'
-                  }`}
-                >
-                  <Briefcase className="w-3 h-3" />
-                  <span>{savedPlaces.work ? 'Kazini' : '+ Kazini'}</span>
-                </button>
-
-                {getQuickPrompts().map((qp, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => handleSendMessage(qp.prompt)}
-                    className={`shrink-0 text-[11px] font-medium px-3 py-1.5 rounded-full border transition-all active:scale-95 ${
-                      themeMode === 'dark'
-                        ? 'bg-[#1c1c28] hover:bg-[#28283a] text-neutral-300 border-white/10'
-                        : 'bg-white hover:bg-slate-200/60 text-slate-700 border-slate-200 shadow-xs'
-                    }`}
-                  >
-                    {qp.label}
-                  </button>
-                ))}
-              </div>
+              {/* 1-TAP SMART ACTIONS + SAVED PLACES + CONTEXT PROMPTS */}
+              <HeroQuickActionsBar
+                themeMode={themeMode}
+                savedPlaces={savedPlaces}
+                smartActions={buildSmartQuickActions({
+                  activeRole,
+                  pathname: location.pathname,
+                  routeMood,
+                  memory: heroMemory,
+                  savedPlaces,
+                })}
+                quickPrompts={getQuickPrompts()}
+                onSelectSmartAction={(action: SmartQuickAction) => {
+                  if (action.route) {
+                    setIsOpen(false);
+                    navigate(action.route);
+                    return;
+                  }
+                  handleSendMessage(action.prompt);
+                }}
+                onSelectPrompt={(prompt) => handleSendMessage(prompt)}
+                onPlaceClick={(key) => {
+                  const addr = savedPlaces[key];
+                  if (addr) {
+                    handleSendMessage(
+                      `Ita usafiri au chakula kwenda ${key === 'home' ? 'Nyumbani' : 'Kazini'} (${addr})`
+                    );
+                  } else {
+                    updateSavedPlace(key, userLocation);
+                  }
+                }}
+                onPlaceSave={(key) => updateSavedPlace(key, userLocation)}
+              />
 
               {/* PENDING IMAGE PREVIEW BAR */}
               {pendingImage && (

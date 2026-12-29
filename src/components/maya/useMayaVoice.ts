@@ -4,6 +4,7 @@ import { getAuthHeaders } from '../../lib/authHeaders';
 import { playHeroSound } from '../../utils/heroSoundEffects';
 import { detectSpeechLang } from '../../lib/voiceRoleActions';
 import type { AIRole } from './mayaHelpers';
+import { normalizeSwahiliTranscript } from './heroSmartActions';
 
 interface SpeechRecognitionInstance {
   continuous: boolean;
@@ -103,6 +104,7 @@ export function useMayaVoice({
   const cancelRecordingRef = useRef(false);
   const isListeningRef = useRef(false);
   const latestTranscriptRef = useRef('');
+  const preferredLangRef = useRef<'sw-TZ' | 'sw-KE'>('sw-TZ');
   const currentlySpeakingIdRef = useRef<string | null>(null);
   const activeRoleRef = useRef(activeRole);
   const userIdRef = useRef(userId);
@@ -242,11 +244,16 @@ export function useMayaVoice({
       utterance.pitch = activeRoleRef.current === 'dereva' ? 0.95 : 1.05;
       utterance.rate = 0.98;
 
-      const voices = window.speechSynthesis.getVoices();
+      const voices = window.speechSynthesis.getVoices() || [];
       const matchedVoice =
         targetLang === 'en-US'
-          ? voices.find((v) => v.lang.toLowerCase().startsWith('en-ke') || v.lang.toLowerCase().startsWith('en-tz') || v.lang.toLowerCase().startsWith('en-gb') || v.lang.toLowerCase().startsWith('en'))
-          : voices.find((v) => v.lang.startsWith('sw') || v.lang.includes('sw-TZ') || v.lang.includes('sw-KE'));
+          ? voices.find((v) => v.lang.toLowerCase().startsWith('en-tz')) ||
+            voices.find((v) => v.lang.toLowerCase().startsWith('en-ke')) ||
+            voices.find((v) => v.lang.toLowerCase().startsWith('en-gb') || v.lang.toLowerCase().startsWith('en'))
+          : voices.find((v) => v.lang.toLowerCase() === 'sw-tz') ||
+            voices.find((v) => v.lang.toLowerCase().startsWith('sw-tz')) ||
+            voices.find((v) => v.lang.toLowerCase().startsWith('sw-ke')) ||
+            voices.find((v) => v.lang.toLowerCase().startsWith('sw'));
       const chosenVoice =
         matchedVoice ||
         voices.find((v) => {
@@ -425,7 +432,7 @@ export function useMayaVoice({
         return;
       }
 
-      const transcript = String(data?.transcript || '').trim();
+      const transcript = normalizeSwahiliTranscript(String(data?.transcript || ''));
       if (!transcript) {
         const msg = 'Sikusikia vizuri — gusa mic na sema tena.';
         onVoiceErrorRef.current?.(msg);
@@ -607,7 +614,7 @@ export function useMayaVoice({
         recognitionRef.current = recognition;
         recognition.continuous = false;
         recognition.interimResults = true;
-        recognition.lang = 'sw-TZ';
+        recognition.lang = preferredLangRef.current;
         latestTranscriptRef.current = '';
         cancelRecordingRef.current = false;
 
@@ -622,9 +629,10 @@ export function useMayaVoice({
           const transcriptText = Array.from(event.results)
             .map((result) => result[0]?.transcript || '')
             .join('');
-          latestTranscriptRef.current = transcriptText;
-          setLiveTranscript(transcriptText);
-          onTranscriptChangeRef.current(transcriptText);
+          const normalized = normalizeSwahiliTranscript(transcriptText);
+          latestTranscriptRef.current = normalized;
+          setLiveTranscript(normalized);
+          onTranscriptChangeRef.current(normalized);
         };
 
         recognition.onerror = (ev) => {
@@ -636,8 +644,28 @@ export function useMayaVoice({
             const msg = 'Ruhusu maikrofoni kwenye kivinjari ili uongee na Papo Hero.';
             toast.error(msg);
             onVoiceErrorRef.current?.(msg);
-          } else if (code === 'network' || code === 'language-not-supported') {
+          } else if (code === 'audio-capture') {
+            const msg = 'Hakuna maikrofoni iliyopatikana kwenye kifaa hiki.';
+            toast.error(msg);
+            onVoiceErrorRef.current?.(msg);
+          } else if (code === 'no-speech') {
+            const msg = 'Sikusikia sauti — jaribu kusema karibu na mic.';
+            onVoiceErrorRef.current?.(msg);
+          } else if (code === 'language-not-supported') {
+            if (preferredLangRef.current === 'sw-TZ') {
+              preferredLangRef.current = 'sw-KE';
+              latestTranscriptRef.current = '';
+              setTimeout(() => startListening(false), 60);
+              return;
+            }
             void startMediaRecorderListening();
+          } else if (code === 'network') {
+            if (navigator.onLine) {
+              void startMediaRecorderListening();
+            } else {
+              const msg = 'Uko nje ya mtandao — andika amri fupi kama "Ita boda" au "Salio".';
+              onVoiceErrorRef.current?.(msg);
+            }
           }
           latestTranscriptRef.current = '';
         };
@@ -650,7 +678,7 @@ export function useMayaVoice({
             latestTranscriptRef.current = '';
             return;
           }
-          const finalTranscript = latestTranscriptRef.current.trim();
+          const finalTranscript = normalizeSwahiliTranscript(latestTranscriptRef.current);
           latestTranscriptRef.current = '';
           if (finalTranscript) {
             setTimeout(() => onFinalTranscriptRef.current(finalTranscript), 80);
