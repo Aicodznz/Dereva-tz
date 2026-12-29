@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../AuthContext';
 import { getAuthHeaders } from '../lib/authHeaders';
 import { Button } from '@/components/ui/button';
@@ -94,6 +95,7 @@ export default function Profile() {
   const [claimingCoins, setClaimingCoins] = useState(false);
   const [activeModal, setActiveModal] = useState<ActiveModal>({ type: null });
   const [copiedCoupon, setCopiedCoupon] = useState<string | null>(null);
+  const [selectedWalletProvider, setSelectedWalletProvider] = useState<'mpesa' | 'tigo' | 'airtel'>('mpesa');
 
   // Biometric Face ID Status & Enrollment (checks profile, owner-scoped local cache, and server status)
   const [isFaceModalOpen, setIsFaceModalOpen] = useState(false);
@@ -410,6 +412,28 @@ export default function Profile() {
     toast.success(language === 'sw' ? `Kuponi ${code} imenakiliwa!` : `Coupon ${code} copied!`);
     setTimeout(() => setCopiedCoupon(null), 2500);
   };
+
+  // Close active modal on Escape & lock background scroll while any sheet/subview is open
+  useEffect(() => {
+    const isOverlayOpen = activeModal.type !== null || view === 'edit' || view === 'password';
+    if (!isOverlayOpen) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (activeModal.type !== null) setActiveModal({ type: null });
+        else if (view === 'edit' || view === 'password') setView('menu');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeModal.type, view]);
 
   // Subview routing
   if (view === 'orders') return <MyOrders onBack={() => setView('menu')} />;
@@ -1225,802 +1249,973 @@ export default function Profile() {
       />
 
       {/* ========================================================================= */}
-      {/* MODALS & BOTTOM SHEETS */}
+      {/* MODALS, BOTTOM SHEETS & SUBVIEWS (portaled above Header & Mobile Nav)     */}
       {/* ========================================================================= */}
-
-      {/* 1. SETTINGS / EDIT PROFILE MODAL */}
-      <AnimatePresence>
-        {activeModal.type === 'settings' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <motion.div 
-              initial={{ opacity: 0, y: 100 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 100 }}
-              className="w-full max-w-lg bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
-            >
-              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <Settings className="w-5 h-5 text-orange-600" />
-                  <h3 className="font-black text-base text-neutral-900 dark:text-white">
-                    {language === 'sw' ? 'Mipangilio ya Akaunti' : 'Account Settings'}
-                  </h3>
-                </div>
-                <button 
-                  onClick={() => setActiveModal({ type: null })}
-                  className="p-1 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-500"
+      {typeof document !== 'undefined' && createPortal(
+        <>
+          {/* 1. SETTINGS / EDIT PROFILE MODAL */}
+          <AnimatePresence>
+            {activeModal.type === 'settings' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+              >
+                <motion.div 
+                  initial={{ opacity: 0, y: 64 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 64 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                  className="w-full max-w-lg bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl max-h-[85vh] overflow-y-auto no-scrollbar px-4 sm:px-5 pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:py-5 space-y-4 shadow-2xl border-t sm:border border-neutral-200/70 dark:border-neutral-800"
                 >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
+                  <div className="w-10 h-1 rounded-full bg-neutral-300 dark:bg-neutral-700 mx-auto sm:hidden" />
 
-              {/* Photo & Basic Details */}
-              <div className="flex items-center gap-4 py-2">
-                <div className="relative">
-                  <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-orange-500 bg-neutral-100 dark:bg-neutral-800">
-                    <img 
-                      src={formData.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`} 
-                      alt="Avatar" 
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <button 
-                    onClick={handleImageClick}
-                    className="absolute -bottom-1 -right-1 w-6 h-6 bg-orange-600 text-white rounded-full flex items-center justify-center shadow"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="space-y-1">
-                  <p className="font-black text-sm text-neutral-900 dark:text-white">{userDisplayName}</p>
-                  <p className="text-xs text-neutral-500">{profile.email}</p>
-                  <button 
-                    onClick={handleImageClick}
-                    className="text-xs text-orange-600 font-bold hover:underline"
-                  >
-                    {language === 'sw' ? 'Badili Picha' : 'Change Photo'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="space-y-2 pt-1">
-                
-                {/* Edit Profile Form Trigger */}
-                <button
-                  onClick={() => {
-                    setActiveModal({ type: null });
-                    setView('edit');
-                  }}
-                  className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 hover:bg-neutral-100 flex items-center justify-between transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <User className="w-5 h-5 text-blue-600" />
-                    <span className="font-bold text-xs">{language === 'sw' ? 'Badili Wasifu & Maelezo' : 'Edit Profile Info'}</span>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-neutral-400" />
-                </button>
-
-                {/* Change Password */}
-                <button
-                  onClick={() => {
-                    setActiveModal({ type: null });
-                    setView('password');
-                  }}
-                  className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 hover:bg-neutral-100 flex items-center justify-between transition-colors"
-                >
-                  <div className="flex items-center gap-3">
-                    <Lock className="w-5 h-5 text-amber-600" />
-                    <span className="font-bold text-xs">{language === 'sw' ? 'Badili Nenosiri' : 'Change Password'}</span>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-neutral-400" />
-                </button>
-
-                {/* Dark/Light Mode */}
-                <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    {theme === 'dark' ? <Moon className="w-5 h-5 text-indigo-400" /> : <Sun className="w-5 h-5 text-amber-500" />}
-                    <span className="font-bold text-xs">{language === 'sw' ? 'Muonekano (Theme)' : 'Theme Mode'}</span>
-                  </div>
-                  <button 
-                    onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                    className="text-xs font-black uppercase text-orange-600 bg-orange-50 dark:bg-orange-950/40 px-3 py-1 rounded-lg"
-                  >
-                    {theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
-                  </button>
-                </div>
-
-                {/* Language Switch */}
-                <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <Globe className="w-5 h-5 text-teal-600" />
-                    <span className="font-bold text-xs">{language === 'sw' ? 'Lugha (Language)' : 'Language'}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button 
-                      onClick={() => {
-                        setLanguage('sw');
-                        toast.success("Lugha imewekwa Kiswahili");
-                      }}
-                      className={`text-xs font-black px-2.5 py-1 rounded-lg ${language === 'sw' ? 'bg-orange-600 text-white' : 'bg-neutral-200 dark:bg-neutral-700'}`}
-                    >
-                      Swahili
-                    </button>
-                    <button 
-                      onClick={() => {
-                        setLanguage('en');
-                        toast.success("Language set to English");
-                      }}
-                      className={`text-xs font-black px-2.5 py-1 rounded-lg ${language === 'en' ? 'bg-orange-600 text-white' : 'bg-neutral-200 dark:bg-neutral-700'}`}
-                    >
-                      English
-                    </button>
-                  </div>
-                </div>
-
-                {/* Sign Out */}
-                <Button 
-                  variant="ghost" 
-                  onClick={logout}
-                  className="w-full h-11 text-red-600 hover:bg-red-50 hover:text-red-700 font-bold text-xs rounded-xl justify-center gap-2 mt-2"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>{language === 'sw' ? 'Ondoka (Sign Out)' : 'Sign Out'}</span>
-                </Button>
-
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* 2. COUPONS MODAL */}
-      <AnimatePresence>
-        {activeModal.type === 'coupons' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <motion.div 
-              initial={{ opacity: 0, y: 100 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 100 }}
-              className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl"
-            >
-              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <Ticket className="w-5 h-5 text-orange-600" />
-                  <h3 className="font-black text-base text-neutral-900 dark:text-white">
-                    {language === 'sw' ? 'Vocha na Kuponi za Papo Hapo' : 'Papo Hapo Vouchers'}
-                  </h3>
-                </div>
-                <button 
-                  onClick={() => setActiveModal({ type: null })}
-                  className="p-1 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-500"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {[
-                  { code: 'PAPO20', desc: 'Punguzo la 20% kwenye Safari ya Teksi au Boda', tag: 'Usafiri' },
-                  { code: 'CHAKULA5K', desc: 'Punguzo la TZS 5,000 unapoagiza chakula kuanzia TZS 20,000', tag: 'Chakula' },
-                  { code: 'BODABODA', desc: 'Delivery ya bure kwa agizo la kwanza la vifurushi', tag: 'Vifurushi' },
-                  { code: 'SUPERDISCOUNT', desc: 'Punguzo la 15% kwenye Supermarket na Dawa', tag: 'Manunuzi' }
-                ].map(coupon => (
-                  <div 
-                    key={coupon.code}
-                    className="p-3.5 rounded-2xl border border-dashed border-orange-300 dark:border-orange-800/80 bg-orange-50/40 dark:bg-orange-950/20 flex items-center justify-between gap-2"
-                  >
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-black text-sm text-orange-600 dark:text-orange-400 font-mono tracking-wider">{coupon.code}</span>
-                        <span className="text-[9px] font-bold bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300 px-1.5 py-0.2 rounded">
-                          {coupon.tag}
-                        </span>
+                  <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <Settings className="w-4 h-4" />
                       </div>
-                      <p className="text-xs text-neutral-600 dark:text-neutral-300">{coupon.desc}</p>
+                      <h3 className="font-black text-[15px] text-neutral-900 dark:text-white">
+                        {language === 'sw' ? 'Mipangilio ya Akaunti' : 'Account Settings'}
+                      </h3>
+                    </div>
+                    <button 
+                      onClick={() => setActiveModal({ type: null })}
+                      aria-label="Funga"
+                      className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 flex items-center justify-center transition-colors"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Photo & Basic Details */}
+                  <div className="flex items-center gap-3.5 py-1">
+                    <div className="relative shrink-0">
+                      <div className="w-15 h-15 rounded-full overflow-hidden border-2 border-orange-500 bg-neutral-100 dark:bg-neutral-800">
+                        <img 
+                          src={formData.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`} 
+                          alt="Avatar" 
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <button 
+                        onClick={handleImageClick}
+                        className="absolute -bottom-0.5 -right-0.5 w-6 h-6 bg-orange-600 text-white rounded-full flex items-center justify-center shadow ring-2 ring-white dark:ring-neutral-900"
+                      >
+                        <Camera className="w-3 h-3" />
+                      </button>
                     </div>
 
-                    <Button
-                      size="sm"
-                      onClick={() => copyCouponCode(coupon.code)}
-                      className="h-8 bg-orange-600 hover:bg-orange-700 text-white font-black text-xs rounded-xl shrink-0"
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="font-black text-sm text-neutral-900 dark:text-white truncate">{userDisplayName}</p>
+                      <p className="text-xs text-neutral-500 truncate">{profile.email}</p>
+                      <button 
+                        onClick={handleImageClick}
+                        className="text-xs text-orange-600 font-bold hover:underline"
+                      >
+                        {language === 'sw' ? 'Badili Picha' : 'Change Photo'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="space-y-2">
+                    <button
+                      onClick={() => {
+                        setActiveModal({ type: null });
+                        setView('edit');
+                      }}
+                      className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between transition-colors"
                     >
-                      {copiedCoupon === coupon.code ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      <div className="flex items-center gap-3">
+                        <User className="w-4 h-4 text-blue-600" />
+                        <span className="font-bold text-xs text-neutral-900 dark:text-white">{language === 'sw' ? 'Badili Wasifu & Maelezo' : 'Edit Profile Info'}</span>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-neutral-400" />
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setActiveModal({ type: null });
+                        setView('password');
+                      }}
+                      className="w-full p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center justify-between transition-colors"
+                    >
+                      <div className="flex items-center gap-3">
+                        <Lock className="w-4 h-4 text-amber-600" />
+                        <span className="font-bold text-xs text-neutral-900 dark:text-white">{language === 'sw' ? 'Badili Nenosiri' : 'Change Password'}</span>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-neutral-400" />
+                    </button>
+
+                    <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-3">
+                        {theme === 'dark' ? <Moon className="w-4 h-4 text-indigo-400" /> : <Sun className="w-4 h-4 text-amber-500" />}
+                        <span className="font-bold text-xs text-neutral-900 dark:text-white">{language === 'sw' ? 'Muonekano (Theme)' : 'Theme Mode'}</span>
+                      </div>
+                      <button 
+                        onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                        className="text-[11px] font-black uppercase text-orange-600 bg-orange-50 dark:bg-orange-950/40 px-3 py-1.5 rounded-lg border border-orange-200/60 dark:border-orange-900/40"
+                      >
+                        {theme === 'dark' ? 'Dark' : 'Light'}
+                      </button>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-3">
+                        <Globe className="w-4 h-4 text-teal-600" />
+                        <span className="font-bold text-xs text-neutral-900 dark:text-white">{language === 'sw' ? 'Lugha (Language)' : 'Language'}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button 
+                          onClick={() => {
+                            setLanguage('sw');
+                            toast.success("Lugha imewekwa Kiswahili");
+                          }}
+                          className={`text-[11px] font-black px-2.5 py-1.5 rounded-lg transition-colors ${language === 'sw' ? 'bg-orange-600 text-white' : 'bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200'}`}
+                        >
+                          Swahili
+                        </button>
+                        <button 
+                          onClick={() => {
+                            setLanguage('en');
+                            toast.success("Language set to English");
+                          }}
+                          className={`text-[11px] font-black px-2.5 py-1.5 rounded-lg transition-colors ${language === 'en' ? 'bg-orange-600 text-white' : 'bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200'}`}
+                        >
+                          English
+                        </button>
+                      </div>
+                    </div>
+
+                    <Button 
+                      variant="ghost" 
+                      onClick={logout}
+                      className="w-full h-11 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-700 font-bold text-xs rounded-xl justify-center gap-2 mt-1"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>{language === 'sw' ? 'Ondoka (Sign Out)' : 'Sign Out'}</span>
                     </Button>
                   </div>
-                ))}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-      {/* 3. DAILY COINS / REWARDS MODAL */}
-      <AnimatePresence>
-        {activeModal.type === 'daily_coins' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-6 text-center space-y-4 shadow-2xl"
-            >
-              <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-300 mx-auto flex items-center justify-center shadow-lg text-amber-950">
-                <Coins className="w-10 h-10" />
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="text-xl font-black text-neutral-900 dark:text-white tracking-tight">
-                  {language === 'sw' ? 'Kusanya Sarafu za Bure!' : 'Daily Free Coins!'}
-                </h3>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                  {language === 'sw' 
-                    ? 'Kila siku unapofungua Papo Hapo Super App unapata sarafu za kubadilisha na punguzo.' 
-                    : 'Claim coins every day to convert into discount vouchers on rides and foods.'}
-                </p>
-              </div>
-
-              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 font-bold text-xs">
-                Salio lako sasa: <strong>{profile.points || 0} Coins</strong>
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <Button 
-                  variant="outline"
-                  onClick={() => setActiveModal({ type: null })}
-                  className="flex-1 h-11 rounded-xl"
+          {/* 2. COUPONS / VOUCHERS BOTTOM SHEET */}
+          <AnimatePresence>
+            {activeModal.type === 'coupons' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+              >
+                <motion.div 
+                  initial={{ opacity: 0, y: 64 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 64 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                  className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl max-h-[85vh] overflow-y-auto no-scrollbar px-4 sm:px-5 pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:py-5 space-y-3.5 shadow-2xl border-t sm:border border-neutral-200/70 dark:border-neutral-800"
                 >
-                  Funga
-                </Button>
-                <Button 
-                  onClick={handleClaimDailyCoins}
-                  disabled={claimingCoins}
-                  className="flex-1 h-11 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl"
+                  <div className="w-10 h-1 rounded-full bg-neutral-300 dark:bg-neutral-700 mx-auto sm:hidden" />
+
+                  <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <Ticket className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="font-black text-[15px] text-neutral-900 dark:text-white truncate">
+                          {language === 'sw' ? 'Vocha na Kuponi' : 'Papo Hapo Vouchers'}
+                        </h3>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          {language === 'sw' ? 'Vocha 4 tayari kutumika' : '4 vouchers ready to use'}
+                        </p>
+                      </div>
+                    </div>
+                    <button 
+                      onClick={() => setActiveModal({ type: null })}
+                      aria-label="Funga"
+                      className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 flex items-center justify-center transition-colors shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {[
+                      { code: 'PAPO20', discount: '20% OFF', desc: 'Punguzo la 20% kwenye Safari ya Teksi au Boda', tag: 'Usafiri', accent: 'bg-orange-500', soft: 'bg-orange-50 dark:bg-orange-950/30 text-orange-700 dark:text-orange-300' },
+                      { code: 'CHAKULA5K', discount: 'TZS 5,000', desc: 'Punguzo la chakula kuanzia TZS 20,000', tag: 'Chakula', accent: 'bg-amber-500', soft: 'bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300' },
+                      { code: 'BODABODA', discount: 'BURE', desc: 'Delivery ya bure kwa agizo la kwanza la vifurushi', tag: 'Vifurushi', accent: 'bg-blue-500', soft: 'bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300' },
+                      { code: 'SUPERDISCOUNT', discount: '15% OFF', desc: 'Punguzo la 15% kwenye Supermarket na Dawa', tag: 'Manunuzi', accent: 'bg-emerald-500', soft: 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300' }
+                    ].map(coupon => {
+                      const isCopied = copiedCoupon === coupon.code;
+                      return (
+                        <div 
+                          key={coupon.code}
+                          className="relative overflow-hidden rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-800/40 flex items-stretch shadow-xs"
+                        >
+                          <div className={`w-1.5 shrink-0 ${coupon.accent}`} />
+                          <div className="flex-1 p-3 flex items-center justify-between gap-2.5 min-w-0">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-black text-[13px] text-neutral-900 dark:text-white tracking-wide">
+                                  {coupon.discount}
+                                </span>
+                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${coupon.soft}`}>
+                                  {coupon.tag}
+                                </span>
+                              </div>
+                              <p className="text-[11.5px] leading-snug text-neutral-600 dark:text-neutral-300">
+                                {coupon.desc}
+                              </p>
+                              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-orange-300 dark:border-orange-700/70 bg-white dark:bg-neutral-900">
+                                <span className="font-mono font-bold text-[10.5px] text-orange-600 dark:text-orange-400 tracking-wider">
+                                  {coupon.code}
+                                </span>
+                              </div>
+                            </div>
+
+                            <Button
+                              size="sm"
+                              onClick={() => copyCouponCode(coupon.code)}
+                              className={`h-9 px-3 rounded-xl font-bold text-[11px] shrink-0 transition-all flex items-center gap-1 ${
+                                isCopied
+                                  ? 'bg-emerald-600 hover:bg-emerald-600 text-white'
+                                  : 'bg-orange-600 hover:bg-orange-700 text-white'
+                              }`}
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{language === 'sw' ? 'Sawa' : 'Done'}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>{language === 'sw' ? 'Nakili' : 'Copy'}</span>
+                                </>
+                              )}
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 3. DAILY COINS / REWARDS MODAL */}
+          <AnimatePresence>
+            {activeModal.type === 'daily_coins' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+              >
+                <motion.div 
+                  initial={{ scale: 0.92, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.92, opacity: 0 }}
+                  className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-5 sm:p-6 text-center space-y-4 shadow-2xl border border-neutral-200/70 dark:border-neutral-800"
                 >
-                  {claimingCoins ? <Loader2 className="w-4 h-4 animate-spin" /> : '+15 Coins'}
-                </Button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+                  <div className="w-18 h-18 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-300 mx-auto flex items-center justify-center shadow-lg text-amber-950">
+                    <Coins className="w-9 h-9" />
+                  </div>
 
-      {/* 4. GAME TRIVIA MODAL (Play & Earn) */}
-      <AnimatePresence>
-        {activeModal.type === 'game_trivia' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-6 space-y-4 shadow-2xl text-center"
-            >
-              <div className="w-14 h-14 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center mx-auto">
-                <Zap className="w-8 h-8" />
-              </div>
+                  <div className="space-y-1">
+                    <h3 className="text-lg font-black text-neutral-900 dark:text-white tracking-tight">
+                      {language === 'sw' ? 'Kusanya Sarafu za Bure!' : 'Daily Free Coins!'}
+                    </h3>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      {language === 'sw' 
+                        ? 'Kila siku unapofungua Papo Hapo unapata sarafu za kubadilisha na punguzo.' 
+                        : 'Claim coins every day to convert into discount vouchers on rides and food.'}
+                    </p>
+                  </div>
 
-              <div className="space-y-1">
-                <h3 className="font-black text-base text-neutral-900 dark:text-white">
-                  {language === 'sw' ? 'Swali la Papo Hapo' : 'Papo Hapo Quick Trivia'}
-                </h3>
-                <p className="text-xs text-neutral-600 dark:text-neutral-300">
-                  {language === 'sw' 
-                    ? 'Jibu kwa usahihi ujishindie kuponi ya punguzo ya TZS 2,000 ya chakula au usafiri!' 
-                    : 'Answer correctly to win an instant TZS 2,000 coupon!'}
-                </p>
-              </div>
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-900/40 text-amber-800 dark:text-amber-200 font-bold text-xs tabular-nums">
+                    {language === 'sw' ? 'Salio lako sasa:' : 'Current balance:'} <strong>{profile.points || 0} Coins</strong>
+                  </div>
 
-              <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800 text-left font-bold text-xs">
-                {language === 'sw' 
-                  ? 'Swali: Papo Hapo Super App inakuruhusu kuagiza huduma gani?' 
-                  : 'Question: Which services can you request on Papo Hapo?'}
-              </div>
+                  <div className="flex gap-2 pt-1">
+                    <Button 
+                      variant="outline"
+                      onClick={() => setActiveModal({ type: null })}
+                      className="flex-1 h-11 rounded-xl font-bold text-xs"
+                    >
+                      {language === 'sw' ? 'Funga' : 'Close'}
+                    </Button>
+                    <Button 
+                      onClick={handleClaimDailyCoins}
+                      disabled={claimingCoins}
+                      className="flex-1 h-11 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs"
+                    >
+                      {claimingCoins ? <Loader2 className="w-4 h-4 animate-spin" /> : '+15 Coins'}
+                    </Button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-              <div className="space-y-2">
-                {[
-                  { id: 1, label: language === 'sw' ? 'Teksi na Bodaboda pekee' : 'Taxi only', correct: false },
-                  { id: 2, label: language === 'sw' ? 'Teksi, Chakula, Supermarket, Vifurushi & Dawa' : 'Taxi, Food, Groceries, Courier & Pharmacy', correct: true },
-                  { id: 3, label: language === 'sw' ? 'Hakuna huduma' : 'None of the above', correct: false }
-                ].map(opt => (
-                  <button
-                    key={opt.id}
+          {/* 4. GAME TRIVIA MODAL (Play & Earn) */}
+          <AnimatePresence>
+            {activeModal.type === 'game_trivia' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+              >
+                <motion.div 
+                  initial={{ scale: 0.92, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.92, opacity: 0 }}
+                  className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl text-center border border-neutral-200/70 dark:border-neutral-800"
+                >
+                  <div className="w-14 h-14 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center mx-auto">
+                    <Zap className="w-7 h-7" />
+                  </div>
+
+                  <div className="space-y-1">
+                    <h3 className="font-black text-base text-neutral-900 dark:text-white">
+                      {language === 'sw' ? 'Swali la Papo Hapo' : 'Papo Hapo Quick Trivia'}
+                    </h3>
+                    <p className="text-xs text-neutral-600 dark:text-neutral-300">
+                      {language === 'sw' 
+                        ? 'Jibu kwa usahihi ujishindie kuponi ya TZS 2,000!' 
+                        : 'Answer correctly to win an instant TZS 2,000 coupon!'}
+                    </p>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800 text-left font-bold text-xs">
+                    {language === 'sw' 
+                      ? 'Swali: Papo Hapo Super App inakuruhusu kuagiza huduma gani?' 
+                      : 'Question: Which services can you request on Papo Hapo?'}
+                  </div>
+
+                  <div className="space-y-2">
+                    {[
+                      { id: 1, label: language === 'sw' ? 'Teksi na Bodaboda pekee' : 'Taxi only', correct: false },
+                      { id: 2, label: language === 'sw' ? 'Teksi, Chakula, Supermarket, Vifurushi & Dawa' : 'Taxi, Food, Groceries, Courier & Pharmacy', correct: true },
+                      { id: 3, label: language === 'sw' ? 'Hakuna huduma' : 'None of the above', correct: false }
+                    ].map(opt => (
+                      <button
+                        key={opt.id}
+                        onClick={() => {
+                          setSelectedTriviaAnswer(opt.id);
+                          if (opt.correct) {
+                            setTriviaWon(true);
+                            toast.success("Hongera! Jibu lako ni sahihi! Tumekupa kuponi: PAPOWIN");
+                          } else {
+                            toast.error("Jaribu tena!");
+                          }
+                        }}
+                        className={`w-full p-3 rounded-xl border text-xs font-bold text-left transition-all ${
+                          selectedTriviaAnswer === opt.id 
+                            ? (opt.correct ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-red-50 border-red-500 text-red-700')
+                            : 'border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <Button 
                     onClick={() => {
-                      setSelectedTriviaAnswer(opt.id);
-                      if (opt.correct) {
-                        setTriviaWon(true);
-                        toast.success("Hongera! Jibu lako ni sahihi! Tumekupa kuponi: PAPOWIN");
-                      } else {
-                        toast.error("Jaribu tena!");
-                      }
+                      setActiveModal({ type: null });
+                      setSelectedTriviaAnswer(null);
+                      setTriviaWon(false);
                     }}
-                    className={`w-full p-3 rounded-xl border text-xs font-bold text-left transition-all ${
-                      selectedTriviaAnswer === opt.id 
-                        ? (opt.correct ? 'bg-emerald-50 border-emerald-500 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-red-50 border-red-500 text-red-700')
-                        : 'border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800'
-                    }`}
+                    className="w-full h-10 bg-neutral-900 text-white dark:bg-neutral-800 rounded-xl font-bold text-xs"
                   >
-                    {opt.label}
+                    {language === 'sw' ? 'Funga' : 'Close'}
+                  </Button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 5. PRIZE LAND (Mystery Gift Box) */}
+          <AnimatePresence>
+            {activeModal.type === 'game_prize' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+              >
+                <motion.div 
+                  initial={{ scale: 0.92, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.92, opacity: 0 }}
+                  className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl text-center border border-neutral-200/70 dark:border-neutral-800"
+                >
+                  <div className="w-15 h-15 rounded-2xl bg-red-500/10 text-red-500 flex items-center justify-center mx-auto">
+                    <Gift className="w-8 h-8" />
+                  </div>
+
+                  <div className="space-y-1">
+                    <h3 className="font-black text-base text-neutral-900 dark:text-white">
+                      {language === 'sw' ? 'Sanduku la Zawadi' : 'Mystery Prize Box'}
+                    </h3>
+                    <p className="text-xs text-neutral-500">
+                      {language === 'sw' 
+                        ? 'Fungua sanduku la zawadi leo kupata punguzo la safari au chakula.' 
+                        : 'Open your daily lucky box for instant discounts.'}
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white shadow-md space-y-1">
+                    <span className="text-[10px] uppercase font-bold tracking-widest text-amber-100">Zawadi Yako</span>
+                    <p className="text-xl font-black">TZS 3,000 Vocha</p>
+                    <p className="text-[11px] font-mono font-bold text-white/90">Kuponi: PRIZE3K</p>
+                  </div>
+
+                  <Button 
+                    onClick={() => {
+                      copyCouponCode('PRIZE3K');
+                      setActiveModal({ type: null });
+                    }}
+                    className="w-full h-11 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs"
+                  >
+                    {language === 'sw' ? 'Nakili Kuponi & Tumia' : 'Copy Coupon & Use'}
+                  </Button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 6. WALLET / SALIO BOTTOM SHEET */}
+          <AnimatePresence>
+            {activeModal.type === 'wallet' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+              >
+                <motion.div 
+                  initial={{ opacity: 0, y: 64 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 64 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                  className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl max-h-[85vh] overflow-y-auto no-scrollbar px-4 sm:px-5 pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:py-5 space-y-4 shadow-2xl border-t sm:border border-neutral-200/70 dark:border-neutral-800"
+                >
+                  <div className="w-10 h-1 rounded-full bg-neutral-300 dark:bg-neutral-700 mx-auto sm:hidden" />
+
+                  <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <Wallet className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="font-black text-[15px] text-neutral-900 dark:text-white leading-tight">
+                          {language === 'sw' ? 'Pochi ya Papo Hapo' : 'Papo Hapo Wallet'}
+                        </h3>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          {language === 'sw' ? 'Malipo ya haraka na salama' : 'Fast & secure balance'}
+                        </p>
+                      </div>
+                    </div>
+                    <button 
+                      onClick={() => setActiveModal({ type: null })}
+                      aria-label="Funga"
+                      className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 flex items-center justify-center transition-colors shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Virtual Fintech Card */}
+                  <div className="relative overflow-hidden p-4 rounded-2xl bg-gradient-to-br from-neutral-950 via-neutral-900 to-neutral-800 text-white shadow-lg border border-white/10 space-y-4">
+                    <div className="absolute -top-10 -right-10 w-36 h-36 rounded-full bg-orange-500/25 blur-2xl pointer-events-none" />
+                    <div className="absolute -bottom-8 -left-8 w-28 h-28 rounded-full bg-amber-400/15 blur-2xl pointer-events-none" />
+
+                    <div className="relative z-10 flex justify-between items-center">
+                      <span className="text-xs font-bold tracking-wide text-white/90">Papo Hapo Card</span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/20 px-2 py-0.5 rounded-full">
+                        <ShieldCheck className="w-3 h-3" />
+                        <span>{language === 'sw' ? 'Salama' : 'Secured'}</span>
+                      </span>
+                    </div>
+
+                    <div className="relative z-10">
+                      <span className="text-[10px] uppercase font-bold tracking-widest text-neutral-400 block">
+                        {language === 'sw' ? 'Salio Lako' : 'Available Balance'}
+                      </span>
+                      <p className="text-[26px] font-black tracking-tight text-amber-400 tabular-nums mt-0.5">
+                        TZS {(profile.walletBalance || 0).toLocaleString()}
+                      </p>
+                    </div>
+
+                    <div className="relative z-10 flex justify-between items-center text-xs pt-2.5 border-t border-white/10">
+                      <span className="text-white/80 font-medium capitalize truncate pr-2">{userDisplayName}</span>
+                      <span className="text-amber-300 font-bold tabular-nums inline-flex items-center gap-1 shrink-0">
+                        <Coins className="w-3.5 h-3.5" />
+                        {profile.points || 0} Points
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Top Up Channels */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-black text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                      {language === 'sw' ? 'Chagua Njia ya Kuweka Salio' : 'Select Top Up Method'}
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {([
+                        { id: 'mpesa', label: 'M-Pesa', dot: 'bg-red-500' },
+                        { id: 'tigo', label: 'Tigo Pesa', dot: 'bg-blue-500' },
+                        { id: 'airtel', label: 'Airtel Money', dot: 'bg-rose-600' },
+                      ] as const).map((provider) => {
+                        const active = selectedWalletProvider === provider.id;
+                        return (
+                          <button
+                            key={provider.id}
+                            type="button"
+                            onClick={() => setSelectedWalletProvider(provider.id)}
+                            className={`py-2.5 px-2 rounded-xl border text-[11px] font-bold flex flex-col items-center gap-1.5 transition-all active:scale-95 ${
+                              active
+                                ? 'border-orange-500 bg-orange-50 dark:bg-orange-950/30 text-orange-700 dark:text-orange-300 ring-1 ring-orange-500/30'
+                                : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-800/40 text-neutral-700 dark:text-neutral-300 hover:border-neutral-300'
+                            }`}
+                          >
+                            <span className={`w-2.5 h-2.5 rounded-full ${provider.dot}`} />
+                            <span className="truncate w-full text-center">{provider.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <Button 
+                    onClick={() => {
+                      const label = selectedWalletProvider === 'mpesa' ? 'M-Pesa' : selectedWalletProvider === 'tigo' ? 'Tigo Pesa' : 'Airtel Money';
+                      toast.success(language === 'sw' ? `Lango la ${label} linafunguka...` : `Opening ${label} top up...`);
+                      setActiveModal({ type: null });
+                      navigate('/papopay');
+                    }}
+                    className="w-full h-11 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs shadow-sm"
+                  >
+                    {language === 'sw' ? 'Weka Salio Kwenye Pochi' : 'Top Up Wallet'}
+                  </Button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 7. HELP / CUSTOMER CARE BOTTOM SHEET */}
+          <AnimatePresence>
+            {activeModal.type === 'help' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+              >
+                <motion.div 
+                  initial={{ opacity: 0, y: 64 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 64 }}
+                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                  className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl max-h-[85vh] overflow-y-auto no-scrollbar px-4 sm:px-5 pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:py-5 space-y-3.5 shadow-2xl border-t sm:border border-neutral-200/70 dark:border-neutral-800"
+                >
+                  <div className="w-10 h-1 rounded-full bg-neutral-300 dark:bg-neutral-700 mx-auto sm:hidden" />
+
+                  <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                        <Headphones className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="font-black text-[15px] text-neutral-900 dark:text-white leading-tight">
+                          {language === 'sw' ? 'Kituo cha Msaada' : 'Customer Help Center'}
+                        </h3>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          {language === 'sw' ? 'Tunapatikana masaa 24/7' : 'Available 24 hours a day'}
+                        </p>
+                      </div>
+                    </div>
+                    <button 
+                      onClick={() => setActiveModal({ type: null })}
+                      aria-label="Funga"
+                      className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-500 flex items-center justify-center transition-colors shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <button
+                      onClick={() => {
+                        setActiveModal({ type: null });
+                        setView('chat');
+                      }}
+                      className="w-full p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/50 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center justify-between gap-3 text-left transition-colors active:scale-[0.99]"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                          <MessageCircle className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-bold text-[13px] text-neutral-900 dark:text-white truncate">Chat ya Moja kwa Moja</p>
+                            <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/50 px-1.5 py-0.5 rounded-full shrink-0">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                              24/7
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">Mhudumu anajibu ndani ya dakika chache</p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-emerald-600 shrink-0" />
+                    </button>
+
+                    <a
+                      href="https://wa.me/255712345678"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full p-3 rounded-2xl bg-green-50/70 dark:bg-green-950/25 border border-green-200/80 dark:border-green-800/50 hover:bg-green-50 dark:hover:bg-green-950/40 flex items-center justify-between gap-3 text-left transition-colors active:scale-[0.99]"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-green-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                          <MessageSquare className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-bold text-[13px] text-neutral-900 dark:text-white truncate">Msaada wa WhatsApp</p>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">Tuma ujumbe kwa msaada wa haraka</p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-green-600 shrink-0" />
+                    </a>
+
+                    <a
+                      href="tel:+255712345678"
+                      className="w-full p-3 rounded-2xl bg-blue-50/70 dark:bg-blue-950/25 border border-blue-200/80 dark:border-blue-800/50 hover:bg-blue-50 dark:hover:bg-blue-950/40 flex items-center justify-between gap-3 text-left transition-colors active:scale-[0.99]"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                          <Phone className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-bold text-[13px] text-neutral-900 dark:text-white truncate">Piga Simu Moja kwa Moja</p>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate tabular-nums">0712 345 678 (Bure / Toll Free)</p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-blue-600 shrink-0" />
+                    </a>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 8. WISHLIST MODAL */}
+          <AnimatePresence>
+            {activeModal.type === 'wishlist' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+              >
+                <motion.div 
+                  initial={{ scale: 0.92, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.92, opacity: 0 }}
+                  className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-5 sm:p-6 text-center space-y-4 shadow-2xl border border-neutral-200/70 dark:border-neutral-800"
+                >
+                  <div className="w-14 h-14 rounded-2xl bg-pink-500/10 text-pink-600 flex items-center justify-center mx-auto">
+                    <Heart className="w-7 h-7" />
+                  </div>
+
+                  <div className="space-y-1">
+                    <h3 className="font-black text-base text-neutral-900 dark:text-white">
+                      {language === 'sw' ? 'Vipendwa Vyako' : 'Your Wishlist'}
+                    </h3>
+                    <p className="text-xs text-neutral-500">
+                      {language === 'sw' 
+                        ? 'Migahawa na vyakula ulivyohifadhi viko salama hapa kwa kuagiza haraka.' 
+                        : 'Your saved favorite meals, drivers, and stores.'}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 text-xs font-bold text-neutral-600 dark:text-neutral-300">
+                    Migahawa 3 &amp; Madereva 2 wamehifadhiwa
+                  </div>
+
+                  <Button 
+                    onClick={() => {
+                      setActiveModal({ type: null });
+                      navigate('/');
+                    }}
+                    className="w-full h-10 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs"
+                  >
+                    {language === 'sw' ? 'Agiza Sasa' : 'Browse & Order'}
+                  </Button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 9. BONUS & CASHBACK MODAL */}
+          <AnimatePresence>
+            {activeModal.type === 'bonus' && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => { if (e.target === e.currentTarget) setActiveModal({ type: null }); }}
+                className="fixed inset-0 z-[300] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+              >
+                <motion.div 
+                  initial={{ scale: 0.92, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.92, opacity: 0 }}
+                  className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-5 sm:p-6 text-center space-y-4 shadow-2xl border border-neutral-200/70 dark:border-neutral-800"
+                >
+                  <div className="w-14 h-14 rounded-2xl bg-amber-500/10 text-amber-500 flex items-center justify-center mx-auto">
+                    <Coins className="w-7 h-7" />
+                  </div>
+
+                  <div className="space-y-1">
+                    <h3 className="font-black text-base text-neutral-900 dark:text-white">
+                      {language === 'sw' ? 'Bonasi & Mwaliko' : 'Bonus & Referral'}
+                    </h3>
+                    <p className="text-xs text-neutral-500">
+                      {language === 'sw' 
+                        ? 'Mwalike rafiki yako ajiunge na Papo Hapo na ujishindie TZS 2,500 kwa kila mmoja!' 
+                        : 'Invite friends to Papo Hapo and earn TZS 2,500 on their first trip or order!'}
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-dashed border-amber-300 dark:border-amber-800 font-mono text-sm font-black text-amber-700 dark:text-amber-300">
+                    PAPO-{user?.uid?.slice(0, 6)?.toUpperCase()}
+                  </div>
+
+                  <Button 
+                    onClick={() => {
+                      navigator.clipboard.writeText(`Jiunge na Papo Hapo Super App kwa msimbo: PAPO-${user?.uid?.slice(0, 6)?.toUpperCase()}`);
+                      toast.success("Msimbo wa mwaliko umenakiliwa!");
+                      setActiveModal({ type: null });
+                    }}
+                    className="w-full h-11 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs"
+                  >
+                    {language === 'sw' ? 'Nakili & Sambaza' : 'Copy & Share Code'}
+                  </Button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* EDIT PROFILE SUBVIEW */}
+          {view === 'edit' && (
+            <div className="fixed inset-0 z-[300] bg-white dark:bg-neutral-950 overflow-y-auto p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]">
+              <div className="max-w-xl mx-auto space-y-5">
+                <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
+                  <button 
+                    onClick={() => setView('menu')}
+                    className="flex items-center gap-1 text-xs font-black uppercase text-neutral-600 dark:text-neutral-300 hover:text-orange-600"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                    <span>Rudi</span>
                   </button>
-                ))}
-              </div>
-
-              <Button 
-                onClick={() => {
-                  setActiveModal({ type: null });
-                  setSelectedTriviaAnswer(null);
-                  setTriviaWon(false);
-                }}
-                className="w-full h-10 bg-neutral-900 text-white dark:bg-neutral-800 rounded-xl font-bold text-xs"
-              >
-                Funga
-              </Button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* 5. PRIZE LAND (Mystery Gift Box) */}
-      <AnimatePresence>
-        {activeModal.type === 'game_prize' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-6 space-y-4 shadow-2xl text-center"
-            >
-              <div className="w-16 h-16 rounded-2xl bg-red-500/10 text-red-500 flex items-center justify-center mx-auto">
-                <Gift className="w-9 h-9" />
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="font-black text-base text-neutral-900 dark:text-white">
-                  {language === 'sw' ? 'Sanduku la Zawadi' : 'Mystery Prize Box'}
-                </h3>
-                <p className="text-xs text-neutral-500">
-                  {language === 'sw' 
-                    ? 'Fungua sanduku la zawadi leo kupata punguzo la safari au chakula.' 
-                    : 'Open your daily lucky box for instant discounts.'}
-                </p>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-gradient-to-tr from-amber-500 to-orange-500 text-white shadow-md space-y-1">
-                <span className="text-xs uppercase font-bold tracking-widest text-amber-100">Zawadi Yako</span>
-                <p className="text-xl font-black">🎁 TZS 3,000 Vocha</p>
-                <p className="text-[10px] text-white/80">Kuponi: PRIZE3K</p>
-              </div>
-
-              <Button 
-                onClick={() => {
-                  copyCouponCode('PRIZE3K');
-                  setActiveModal({ type: null });
-                }}
-                className="w-full h-11 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs"
-              >
-                {language === 'sw' ? 'Nakili Kuponi & Tumia' : 'Copy Coupon & Use'}
-              </Button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* 6. WALLET / SALIO MODAL */}
-      <AnimatePresence>
-        {activeModal.type === 'wallet' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <motion.div 
-              initial={{ opacity: 0, y: 100 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 100 }}
-              className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl"
-            >
-              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <Wallet className="w-5 h-5 text-orange-600" />
-                  <h3 className="font-black text-base text-neutral-900 dark:text-white">
-                    {language === 'sw' ? 'Pochi ya Papo Hapo' : 'Papo Hapo Wallet'}
-                  </h3>
+                  <h2 className="font-black text-base text-neutral-900 dark:text-white">{language === 'sw' ? 'Badili Wasifu' : 'Edit Profile'}</h2>
+                  <div className="w-6" />
                 </div>
-                <button 
-                  onClick={() => setActiveModal({ type: null })}
-                  className="p-1 rounded-full hover:bg-neutral-100 text-neutral-500"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
 
-              <div className="p-4 rounded-2xl bg-neutral-900 text-white space-y-3">
-                <div className="flex justify-between items-center text-xs opacity-70 font-mono">
-                  <span>Papo Hapo Card</span>
-                  <span>M-Pesa / TigoPesa</span>
-                </div>
-                <div>
-                  <span className="text-[10px] uppercase font-bold tracking-widest opacity-60">Salio Lako</span>
-                  <p className="text-2xl font-black tracking-tight text-amber-400 font-mono">
-                    TZS {(profile.walletBalance || 0).toLocaleString()}
-                  </p>
-                </div>
-                <div className="flex justify-between items-center text-xs pt-1 border-t border-white/10">
-                  <span className="opacity-80">{userDisplayName}</span>
-                  <span className="text-amber-400 font-bold">{profile.points || 0} Points</span>
-                </div>
-              </div>
-
-              <div className="space-y-2 pt-1">
-                <p className="text-xs font-bold text-neutral-500 uppercase tracking-wider">
-                  {language === 'sw' ? 'Njia za Kuweka Salio' : 'Top Up Options'}
-                </p>
-                <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
-                  <div className="p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-orange-500 cursor-pointer">
-                    M-Pesa
+                <div className="text-center space-y-3">
+                  <div className="relative inline-block">
+                    <div 
+                      onClick={handleImageClick}
+                      className="w-24 h-24 rounded-full overflow-hidden border-4 border-orange-500 mx-auto cursor-pointer shadow-md group relative"
+                    >
+                      <img 
+                        src={formData.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`} 
+                        alt="Avatar" 
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                        <Camera className="w-6 h-6 text-white" />
+                      </div>
+                    </div>
+                    {formData.photoURL && (
+                      <button
+                        onClick={handleRemovePhoto}
+                        className="absolute bottom-0 right-0 w-8 h-8 bg-red-600 text-white rounded-full flex items-center justify-center border-2 border-white shadow"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
-                  <div className="p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-orange-500 cursor-pointer">
-                    Tigo Pesa
-                  </div>
-                  <div className="p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 hover:border-orange-500 cursor-pointer">
-                    Airtel Money
-                  </div>
+                  <p className="text-xs text-neutral-500">{language === 'sw' ? 'Bonyeza picha kubadilisha' : 'Tap photo to change'}</p>
                 </div>
-              </div>
 
-              <Button 
-                onClick={() => {
-                  toast.success(language === 'sw' ? "Lango la malipo linafunguka..." : "Opening payment gateway...");
-                  setActiveModal({ type: null });
-                }}
-                className="w-full h-11 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs"
-              >
-                {language === 'sw' ? 'Weka Salio Kwenye Pochi' : 'Top Up Wallet'}
-              </Button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Jina Kamili' : 'Full Name'}</label>
+                    <Input 
+                      value={formData.displayName} 
+                      onChange={e => setFormData({...formData, displayName: e.target.value})}
+                      className="h-11 rounded-xl bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800"
+                    />
+                  </div>
 
-      {/* 7. HELP / CUSTOMER CARE MODAL */}
-      <AnimatePresence>
-        {activeModal.type === 'help' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <motion.div 
-              initial={{ opacity: 0, y: 100 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 100 }}
-              className="w-full max-w-md bg-white dark:bg-neutral-900 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl"
-            >
-              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <Headphones className="w-5 h-5 text-orange-600" />
-                  <h3 className="font-black text-base text-neutral-900 dark:text-white">
-                    {language === 'sw' ? 'Kituo cha Msaada' : 'Customer Help Center'}
-                  </h3>
-                </div>
-                <button 
-                  onClick={() => setActiveModal({ type: null })}
-                  className="p-1 rounded-full hover:bg-neutral-100 text-neutral-500"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Barua Pepe' : 'Email'}</label>
+                    <Input 
+                      value={formData.email} 
+                      disabled
+                      className="h-11 rounded-xl bg-neutral-100 dark:bg-neutral-900/50 border-neutral-200 dark:border-neutral-800 text-neutral-500 cursor-not-allowed"
+                    />
+                  </div>
 
-              <div className="space-y-2.5">
-                <button
-                  onClick={() => {
-                    setActiveModal({ type: null });
-                    setView('chat');
-                  }}
-                  className="w-full p-3.5 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-between text-left"
-                >
-                  <div className="flex items-center gap-3">
-                    <MessageCircle className="w-5 h-5 text-emerald-600" />
-                    <div>
-                      <p className="font-bold text-xs text-neutral-900 dark:text-white">Chat ya Moja kwa Moja (Live Chat)</p>
-                      <p className="text-[11px] text-neutral-500">Mhudumu anapatikana masaa 24/7</p>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Namba ya Simu' : 'Phone Number'}</label>
+                    <Input 
+                      value={formData.phoneNumber} 
+                      onChange={e => setFormData({...formData, phoneNumber: e.target.value})}
+                      placeholder="0712 345 678"
+                      className="h-11 rounded-xl bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Jinsia' : 'Gender'}</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, gender: 'male' })}
+                        className={`h-11 rounded-xl border flex items-center justify-center gap-2 font-bold text-xs transition-all ${
+                          formData.gender === 'male'
+                            ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-500 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500'
+                            : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        <span>Mwanaume (Male)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setFormData({ ...formData, gender: 'female' })}
+                        className={`h-11 rounded-xl border flex items-center justify-center gap-2 font-bold text-xs transition-all ${
+                          formData.gender === 'female'
+                            ? 'bg-pink-50 dark:bg-pink-950/40 border-pink-500 text-pink-700 dark:text-pink-300 ring-1 ring-pink-500'
+                            : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800'
+                        }`}
+                      >
+                        <span>Mwanamke (Female)</span>
+                      </button>
                     </div>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-neutral-400" />
-                </button>
+                </div>
 
-                <a
-                  href="https://wa.me/255712345678"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-full p-3.5 rounded-2xl bg-green-50/60 dark:bg-green-950/20 border border-green-200 dark:border-green-800/60 flex items-center justify-between text-left"
-                >
-                  <div className="flex items-center gap-3">
-                    <Phone className="w-5 h-5 text-green-600" />
-                    <div>
-                      <p className="font-bold text-xs text-neutral-900 dark:text-white">Msaada wa WhatsApp</p>
-                      <p className="text-[11px] text-neutral-500">Tuma ujumbe haraka kwa msaada wa haraka</p>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-neutral-400" />
-                </a>
-
-                <a
-                  href="tel:+255712345678"
-                  className="w-full p-3.5 rounded-2xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/60 flex items-center justify-between text-left"
-                >
-                  <div className="flex items-center gap-3">
-                    <Phone className="w-5 h-5 text-blue-600" />
-                    <div>
-                      <p className="font-bold text-xs text-neutral-900 dark:text-white">Piga Simu Moja kwa Moja</p>
-                      <p className="text-[11px] text-neutral-500">0712 345 678 (Toll Free)</p>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-neutral-400" />
-                </a>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* 8. WISHLIST MODAL */}
-      <AnimatePresence>
-        {activeModal.type === 'wishlist' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-6 text-center space-y-4 shadow-2xl"
-            >
-              <div className="w-14 h-14 rounded-2xl bg-pink-500/10 text-pink-600 flex items-center justify-center mx-auto">
-                <Heart className="w-8 h-8" />
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="font-black text-base text-neutral-900 dark:text-white">
-                  {language === 'sw' ? 'Vipendwa Vyako' : 'Your Wishlist'}
-                </h3>
-                <p className="text-xs text-neutral-500">
-                  {language === 'sw' 
-                    ? 'Migahawa na vyakula ulivyohifadhi viko salama hapa kwa kuagiza haraka.' 
-                    : 'Your saved favorite meals, drivers, and stores.'}
-                </p>
-              </div>
-
-              <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800 text-xs font-bold text-neutral-600 dark:text-neutral-300">
-                ❤️ Migahawa 3 & Madereva 2 wamehifadhiwa
-              </div>
-
-              <Button 
-                onClick={() => {
-                  setActiveModal({ type: null });
-                  navigate('/');
-                }}
-                className="w-full h-10 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs"
-              >
-                {language === 'sw' ? 'Agiza Sasa' : 'Browse & Order'}
-              </Button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* 9. BONUS & CASHBACK MODAL */}
-      <AnimatePresence>
-        {activeModal.type === 'bonus' && (
-          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full max-w-sm bg-white dark:bg-neutral-900 rounded-3xl p-6 text-center space-y-4 shadow-2xl"
-            >
-              <div className="w-14 h-14 rounded-2xl bg-amber-500/10 text-amber-500 flex items-center justify-center mx-auto">
-                <Coins className="w-8 h-8" />
-              </div>
-
-              <div className="space-y-1">
-                <h3 className="font-black text-base text-neutral-900 dark:text-white">
-                  {language === 'sw' ? 'Bonasi & Mwaliko' : 'Bonus & Referral'}
-                </h3>
-                <p className="text-xs text-neutral-500">
-                  {language === 'sw' 
-                    ? 'Mwalike rafiki yako ajiunge na Papo Hapo Super App na ujishindie TZS 2,500 kwa kila mmoja!' 
-                    : 'Invite friends to Papo Hapo and earn TZS 2,500 on their first trip or order!'}
-                </p>
-              </div>
-
-              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 font-mono text-sm font-black text-amber-700 dark:text-amber-300">
-                Msimbo: PAPO-{user?.uid?.slice(0, 6)?.toUpperCase()}
-              </div>
-
-              <Button 
-                onClick={() => {
-                  navigator.clipboard.writeText(`Jiunge na Papo Hapo Super App kwa msimbo: PAPO-${user?.uid?.slice(0, 6)?.toUpperCase()}`);
-                  toast.success("Msimbo wa mwaliko umenakiliwa!");
-                  setActiveModal({ type: null });
-                }}
-                className="w-full h-11 bg-orange-600 hover:bg-orange-700 text-white font-black rounded-xl text-xs"
-              >
-                {language === 'sw' ? 'Nakili & Sambaza' : 'Copy & Share Code'}
-              </Button>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* ========================================================================= */}
-      {/* SUBVIEWS: EDIT PROFILE & PASSWORD */}
-      {/* ========================================================================= */}
-
-      {/* EDIT PROFILE SUBVIEW */}
-      {view === 'edit' && (
-        <div className="fixed inset-0 z-50 bg-white dark:bg-neutral-950 overflow-y-auto p-4 max-w-xl mx-auto space-y-5">
-          <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
-            <button 
-              onClick={() => setView('menu')}
-              className="flex items-center gap-1 text-xs font-black uppercase text-neutral-600 dark:text-neutral-300 hover:text-orange-600"
-            >
-              <ChevronLeft className="w-5 h-5" />
-              <span>Rudi</span>
-            </button>
-            <h2 className="font-black text-base">{language === 'sw' ? 'Badili Wasifu' : 'Edit Profile'}</h2>
-            <div className="w-6" />
-          </div>
-
-          <div className="text-center space-y-3">
-            <div className="relative inline-block">
-              <div 
-                onClick={handleImageClick}
-                className="w-24 h-24 rounded-full overflow-hidden border-4 border-orange-500 mx-auto cursor-pointer shadow-md group relative"
-              >
-                <img 
-                  src={formData.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user?.uid}`} 
-                  alt="Avatar" 
-                  className="w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                  <Camera className="w-6 h-6 text-white" />
+                <div className="flex gap-3 pt-3">
+                  <Button 
+                    variant="outline" 
+                    className="flex-1 h-11 rounded-xl"
+                    onClick={() => setView('menu')}
+                  >
+                    Ghairi
+                  </Button>
+                  <Button 
+                    className="flex-1 h-11 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold"
+                    onClick={handleSave}
+                    disabled={loading}
+                  >
+                    {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Hifadhi Wasifu'}
+                  </Button>
                 </div>
               </div>
-              {formData.photoURL && (
-                <button
-                  onClick={handleRemovePhoto}
-                  className="absolute bottom-0 right-0 w-8 h-8 bg-red-600 text-white rounded-full flex items-center justify-center border-2 border-white shadow"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
             </div>
-            <p className="text-xs text-neutral-500">{language === 'sw' ? 'Bonyeza picha kubadilisha' : 'Tap photo to change'}</p>
-          </div>
+          )}
 
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Jina Kamili' : 'Full Name'}</label>
-              <Input 
-                value={formData.displayName} 
-                onChange={e => setFormData({...formData, displayName: e.target.value})}
-                className="h-11 rounded-xl bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800"
-              />
-            </div>
+          {/* PASSWORD CHANGE SUBVIEW */}
+          {view === 'password' && (
+            <div className="fixed inset-0 z-[300] bg-white dark:bg-neutral-950 overflow-y-auto p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]">
+              <div className="max-w-xl mx-auto space-y-5">
+                <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
+                  <button 
+                    onClick={() => setView('menu')}
+                    className="flex items-center gap-1 text-xs font-black uppercase text-neutral-600 dark:text-neutral-300 hover:text-orange-600"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                    <span>Rudi</span>
+                  </button>
+                  <h2 className="font-black text-base text-neutral-900 dark:text-white">{language === 'sw' ? 'Badili Nenosiri' : 'Change Password'}</h2>
+                  <div className="w-6" />
+                </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Barua Pepe' : 'Email'}</label>
-              <Input 
-                value={formData.email} 
-                disabled
-                className="h-11 rounded-xl bg-neutral-100 dark:bg-neutral-900/50 border-neutral-200 dark:border-neutral-800 text-neutral-500 cursor-not-allowed"
-              />
-            </div>
+                <div className="space-y-4 pt-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Nenosiri Jipya' : 'New Password'}</label>
+                    <Input 
+                      type="password"
+                      value={passwordData.newPassword} 
+                      onChange={e => setPasswordData({...passwordData, newPassword: e.target.value})}
+                      className="h-11 rounded-xl bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800"
+                    />
+                  </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Namba ya Simu' : 'Phone Number'}</label>
-              <Input 
-                value={formData.phoneNumber} 
-                onChange={e => setFormData({...formData, phoneNumber: e.target.value})}
-                placeholder="0712 345 678"
-                className="h-11 rounded-xl bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800"
-              />
-            </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Thibitisha Nenosiri' : 'Confirm Password'}</label>
+                    <Input 
+                      type="password"
+                      value={passwordData.confirmPassword} 
+                      onChange={e => setPasswordData({...passwordData, confirmPassword: e.target.value})}
+                      className="h-11 rounded-xl bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800"
+                    />
+                  </div>
+                </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Jinsia' : 'Gender'}</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, gender: 'male' })}
-                  className={`h-11 rounded-xl border flex items-center justify-center gap-2 font-bold text-xs transition-all ${
-                    formData.gender === 'male'
-                      ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-500 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500'
-                      : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800'
-                  }`}
-                >
-                  <span>👨 Mwanaume (Male)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setFormData({ ...formData, gender: 'female' })}
-                  className={`h-11 rounded-xl border flex items-center justify-center gap-2 font-bold text-xs transition-all ${
-                    formData.gender === 'female'
-                      ? 'bg-pink-50 dark:bg-pink-950/40 border-pink-500 text-pink-700 dark:text-pink-300 ring-1 ring-pink-500'
-                      : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800'
-                  }`}
-                >
-                  <span>👩 Mwanamke (Female)</span>
-                </button>
+                <div className="flex gap-3 pt-4">
+                  <Button 
+                    variant="outline" 
+                    className="flex-1 h-11 rounded-xl"
+                    onClick={() => setView('menu')}
+                  >
+                    Ghairi
+                  </Button>
+                  <Button 
+                    className="flex-1 h-11 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold"
+                    onClick={handleChangePassword}
+                    disabled={loading}
+                  >
+                    {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Hifadhi Nenosiri'}
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-
-          <div className="flex gap-3 pt-3">
-            <Button 
-              variant="outline" 
-              className="flex-1 h-11 rounded-xl"
-              onClick={() => setView('menu')}
-            >
-              Ghairi
-            </Button>
-            <Button 
-              className="flex-1 h-11 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold"
-              onClick={handleSave}
-              disabled={loading}
-            >
-              {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Hifadhi Wasifu'}
-            </Button>
-          </div>
-        </div>
+          )}
+        </>,
+        document.body
       )}
 
-      {/* PASSWORD CHANGE SUBVIEW */}
-      {view === 'password' && (
-        <div className="fixed inset-0 z-50 bg-white dark:bg-neutral-950 overflow-y-auto p-4 max-w-xl mx-auto space-y-5">
-          <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
-            <button 
-              onClick={() => setView('menu')}
-              className="flex items-center gap-1 text-xs font-black uppercase text-neutral-600 dark:text-neutral-300 hover:text-orange-600"
-            >
-              <ChevronLeft className="w-5 h-5" />
-              <span>Rudi</span>
-            </button>
-            <h2 className="font-black text-base">{language === 'sw' ? 'Badili Nenosiri' : 'Change Password'}</h2>
-            <div className="w-6" />
-          </div>
-
-          <div className="space-y-4 pt-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Nenosiri Jipya' : 'New Password'}</label>
-              <Input 
-                type="password"
-                value={passwordData.newPassword} 
-                onChange={e => setPasswordData({...passwordData, newPassword: e.target.value})}
-                className="h-11 rounded-xl bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-neutral-500 uppercase tracking-wider">{language === 'sw' ? 'Thibitisha Nenosiri' : 'Confirm Password'}</label>
-              <Input 
-                type="password"
-                value={passwordData.confirmPassword} 
-                onChange={e => setPasswordData({...passwordData, confirmPassword: e.target.value})}
-                className="h-11 rounded-xl bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800"
-              />
-            </div>
-          </div>
-
-          <div className="flex gap-3 pt-4">
-            <Button 
-              variant="outline" 
-              className="flex-1 h-11 rounded-xl"
-              onClick={() => setView('menu')}
-            >
-              Ghairi
-            </Button>
-            <Button 
-              className="flex-1 h-11 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold"
-              onClick={handleChangePassword}
-              disabled={loading}
-            >
-              {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Hifadhi Nenosiri'}
-            </Button>
-          </div>
-        </div>
-      )}
 
       {/* PapoPay Biometric Face Registration Modal */}
       <FaceRegistrationModal
