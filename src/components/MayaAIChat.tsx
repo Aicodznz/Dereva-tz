@@ -2100,14 +2100,35 @@ export default function MayaAIChat() {
 
   // Check if body class or modal block event is active
   const isBodyBlocked = typeof document !== 'undefined' && document.body.classList.contains('whatsapp-ai-modal-open');
-
-  // Hide floating Maya AI FAB when WhatsApp AI modal is open or on profile routes
-  if (
+  const isHiddenByRouteOrModal =
     isModalBlocked ||
     isBodyBlocked ||
     location.pathname === '/profile' ||
-    location.pathname.startsWith('/profile/')
-  ) {
+    location.pathname.startsWith('/profile/');
+
+  // Live automatic cycle through all 4 signature poses while perched/idle
+  // (Must run unconditionally before any early return to satisfy Rules of Hooks)
+  useEffect(() => {
+    if (
+      isHiddenByRouteOrModal ||
+      prefersReducedMotion ||
+      isOpen ||
+      isFabHidden ||
+      isFabDragging ||
+      isFabHeld ||
+      isAsleep ||
+      heroPosture === 'sleep'
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setShowcasePoseIndex((prev) => (prev + 1) % SHOWCASE_POSES.length);
+    }, 3600);
+    return () => clearInterval(timer);
+  }, [isHiddenByRouteOrModal, prefersReducedMotion, isOpen, isFabHidden, isFabDragging, isFabHeld, isAsleep, heroPosture]);
+
+  // Hide floating Maya AI FAB when WhatsApp AI modal is open or on profile routes
+  if (isHiddenByRouteOrModal) {
     return null;
   }
 
@@ -2142,25 +2163,6 @@ export default function MayaAIChat() {
       isWakalaRoute,
       calloutIndex,
     });
-
-  // Live automatic cycle through all 4 signature poses while perched/idle
-  useEffect(() => {
-    if (
-      prefersReducedMotion ||
-      isOpen ||
-      isFabHidden ||
-      isFabDragging ||
-      isFabHeld ||
-      isAsleep ||
-      heroPosture === 'sleep'
-    ) {
-      return;
-    }
-    const timer = setInterval(() => {
-      setShowcasePoseIndex((prev) => (prev + 1) % SHOWCASE_POSES.length);
-    }, 3600);
-    return () => clearInterval(timer);
-  }, [prefersReducedMotion, isOpen, isFabHidden, isFabDragging, isFabHeld, isAsleep, heroPosture]);
 
   const activeShowcasePose: HeroPoseMode | null =
     heroPosture === 'sleep' ||

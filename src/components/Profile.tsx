@@ -420,11 +420,11 @@ export default function Profile() {
   const initialLetter = userDisplayName.charAt(0).toUpperCase();
 
   return (
-    <div className="max-w-2xl mx-auto min-h-screen bg-neutral-100/70 dark:bg-neutral-950 pb-36 sm:pb-28 text-neutral-900 dark:text-neutral-100 font-sans select-none">
+    <div className="max-w-2xl mx-auto pb-2 sm:pb-6 space-y-2.5 sm:space-y-3.5 text-neutral-900 dark:text-neutral-100 font-sans select-none">
       
       {/* 1. TOP USER HEADER */}
-      <div className="bg-white dark:bg-neutral-900 px-4 pt-4 pb-4 border-b border-neutral-200/70 dark:border-neutral-800 shadow-sm">
-        <div className="flex items-center justify-between gap-3">
+      <div className="bg-white dark:bg-neutral-900 rounded-2xl px-3.5 py-3 border border-neutral-200/70 dark:border-neutral-800 shadow-sm">
+        <div className="flex items-center justify-between gap-2.5">
           
           {/* User Avatar + Display Name */}
           <div 
@@ -432,7 +432,7 @@ export default function Profile() {
             className="flex items-center gap-3 cursor-pointer group flex-1 min-w-0"
           >
             <div className="relative shrink-0">
-              <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-full overflow-hidden bg-gradient-to-tr from-orange-600 via-amber-500 to-red-600 p-[2px] shadow-sm group-hover:scale-105 transition-transform">
+              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full overflow-hidden bg-gradient-to-tr from-orange-600 via-amber-500 to-red-600 p-[2px] shadow-sm group-hover:scale-105 transition-transform">
                 <div className="w-full h-full rounded-full overflow-hidden bg-white dark:bg-neutral-800 flex items-center justify-center">
                   {profile.photoURL ? (
                     <img 
@@ -442,42 +442,40 @@ export default function Profile() {
                       referrerPolicy="no-referrer"
                     />
                   ) : (
-                    <div className="w-full h-full bg-gradient-to-br from-orange-600 to-red-600 flex items-center justify-center text-white font-black text-xl">
+                    <div className="w-full h-full bg-gradient-to-br from-orange-600 to-red-600 flex items-center justify-center text-white font-black text-lg sm:text-xl">
                       {initialLetter}
                     </div>
                   )}
                 </div>
               </div>
-              <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-emerald-500 border-2 border-white dark:border-neutral-900 rounded-full" />
+              <div className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 bg-emerald-500 border-2 border-white dark:border-neutral-900 rounded-full" />
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <h1 className="text-base sm:text-lg font-black tracking-tight truncate text-neutral-900 dark:text-white capitalize">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h1 className="text-[15px] sm:text-lg font-black tracking-tight truncate text-neutral-900 dark:text-white capitalize">
                   {userDisplayName}
                 </h1>
-                <span className="text-[10px] sm:text-[11px] font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 rounded-full shrink-0 border border-orange-200/50 dark:border-orange-900/30">
-                  {profile.role === 'rider' ? 'Dereva' : 'VIP Member'}
+                <span className="text-[9px] sm:text-[10px] font-bold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 px-1.5 py-0.5 rounded-full shrink-0 border border-orange-200/60 dark:border-orange-900/40 whitespace-nowrap">
+                  {profile.role === 'rider' ? 'Dereva' : 'VIP'}
                 </span>
               </div>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate mt-0.5 tabular-nums">
                 {profile.phoneNumber || profile.email || 'Papo Hapo Super App'}
               </p>
             </div>
           </div>
 
-          {/* Quick Header Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Quick Dark/Light Toggle */}
+          {/* Quick Header Controls (Theme & Bell already live in mobile top Header) */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               title={theme === 'dark' ? 'Washa Hali ya Mchana' : 'Washa Hali ya Usiku'}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-neutral-700 dark:text-neutral-300 bg-neutral-100/80 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+              className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center text-neutral-700 dark:text-neutral-300 bg-neutral-100/80 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-600" />}
             </button>
 
-            {/* Country Flag (Tanzania) with Language Toggle */}
             <button
               onClick={() => setActiveModal({ type: 'settings' })}
               title="Tanzania / Swahili"
@@ -490,7 +488,6 @@ export default function Profile() {
               />
             </button>
 
-            {/* Settings Cog */}
             <button
               onClick={() => setActiveModal({ type: 'settings' })}
               title="Mipangilio / Settings"
@@ -499,11 +496,10 @@ export default function Profile() {
               <Settings className="w-4 h-4" />
             </button>
 
-            {/* Notification Bell with Badge */}
             <Link
               to="/notifications"
               title="Taarifa / Notifications"
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center relative text-neutral-700 dark:text-neutral-300 bg-neutral-100/80 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+              className="hidden sm:flex w-9 h-9 rounded-full items-center justify-center relative text-neutral-700 dark:text-neutral-300 bg-neutral-100/80 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
             >
               <Bell className="w-4 h-4" />
               {unreadNotifications > 0 && (
@@ -518,41 +514,42 @@ export default function Profile() {
       </div>
 
       {/* 2. PROMOTIONAL TICKER / BANNER */}
-      <div 
+      <button
+        type="button"
         onClick={() => setActiveModal({ type: 'coupons' })}
-        className="bg-neutral-50 dark:bg-neutral-900 border-b border-neutral-200/60 dark:border-neutral-800 px-4 py-2.5 flex items-center justify-between cursor-pointer hover:bg-orange-50/50 dark:hover:bg-neutral-800/60 transition-colors"
+        className="w-full bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200/70 dark:border-neutral-800 px-3 py-2 flex items-center justify-between gap-2 cursor-pointer hover:bg-orange-50/60 dark:hover:bg-neutral-800/60 transition-colors shadow-sm text-left"
       >
         <div className="flex items-center gap-2 min-w-0">
-          <span className="font-black text-[10px] sm:text-xs tracking-wider text-red-600 dark:text-red-400 bg-red-500/10 dark:bg-red-500/20 px-2 py-0.5 rounded-full uppercase shrink-0">
-            SUPER SALE
+          <span className="font-black text-[10px] tracking-wider text-red-600 dark:text-red-400 bg-red-500/10 dark:bg-red-500/20 px-2 py-0.5 rounded-md uppercase shrink-0">
+            {language === 'sw' ? 'OFA' : 'SALE'}
           </span>
           <span className="text-xs text-neutral-700 dark:text-neutral-300 truncate font-medium">
-            {language === 'sw' ? 'Ofa za Usafiri & Chakula: Pata hadi 20% Punguzo!' : 'Ride & Food Offers: Get up to 20% off!'}
+            {language === 'sw' ? 'Punguzo hadi 20% kwa Usafiri & Chakula' : 'Up to 20% off rides & food'}
           </span>
         </div>
         <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
-      </div>
+      </button>
 
-      <div className="p-3.5 space-y-3.5">
+      <div className="space-y-2.5 sm:space-y-3.5">
         
         {/* 3. PAPO HAPO FINTECH WALLET & COINS CARD */}
-        <div className="rounded-2xl sm:rounded-3xl overflow-hidden bg-gradient-to-br from-neutral-950 via-neutral-900 to-neutral-950 text-white shadow-md border border-neutral-800/80 p-4 sm:p-5 relative">
+        <div className="rounded-2xl overflow-hidden bg-gradient-to-br from-neutral-950 via-neutral-900 to-neutral-950 text-white shadow-md border border-neutral-800/80 p-3.5 sm:p-4 relative">
           {/* Subtle Ambient Light Gradients */}
           <div className="absolute top-0 right-0 w-44 h-44 bg-gradient-to-bl from-orange-500/20 via-amber-500/10 to-transparent rounded-full blur-2xl pointer-events-none" />
           <div className="absolute bottom-0 left-0 w-36 h-36 bg-gradient-to-tr from-purple-500/15 via-pink-500/10 to-transparent rounded-full blur-xl pointer-events-none" />
 
-          <div className="relative z-10 space-y-3.5">
+          <div className="relative z-10 space-y-3">
             {/* Header: Title & Badges */}
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-amber-400/20 border border-amber-400/30 flex items-center justify-center text-amber-300">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-amber-400/20 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
                   <Wallet className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-400">
+                <div className="min-w-0">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-300 truncate">
                     {language === 'sw' ? 'Pochi & Sarafu' : 'Wallet & Coins'}
                   </h3>
-                  <p className="text-[11px] text-amber-300/90 font-medium">
+                  <p className="text-[11px] text-amber-300/90 font-medium truncate">
                     Papo Hapo Digital Account
                   </p>
                 </div>
@@ -560,80 +557,80 @@ export default function Profile() {
 
               <button
                 onClick={() => setActiveModal({ type: 'coupons' })}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/15 text-white text-[11px] font-bold transition-colors"
+                className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/15 text-white text-[11px] font-bold transition-colors shrink-0 whitespace-nowrap"
               >
-                <Ticket className="w-3.5 h-3.5 text-orange-400" />
+                <Ticket className="w-3.5 h-3.5 text-orange-400 shrink-0" />
                 <span>{language === 'sw' ? 'Vocha 4' : '4 Coupons'}</span>
               </button>
             </div>
 
             {/* Balances Display: Dual Column (Wallet Cash + Coins) */}
-            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-white/10">
+            <div className="grid grid-cols-2 gap-2 pt-2.5 border-t border-white/10">
               <div 
                 onClick={() => setActiveModal({ type: 'wallet' })}
-                className="cursor-pointer hover:opacity-90 transition-opacity p-2.5 rounded-xl bg-white/5 border border-white/5"
+                className="cursor-pointer hover:bg-white/10 transition-colors p-2.5 rounded-xl bg-white/5 border border-white/5 min-w-0"
               >
-                <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider block">
+                <span className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider block truncate">
                   {language === 'sw' ? 'Salio la Pochi' : 'Wallet Balance'}
                 </span>
-                <p className="text-lg sm:text-xl font-black text-white font-mono tracking-tight mt-0.5">
+                <p className="text-base sm:text-xl font-black text-white tabular-nums tracking-tight mt-0.5 whitespace-nowrap truncate">
                   TZS {(profile.walletBalance || 0).toLocaleString()}
                 </p>
-                <span className="text-[10px] text-emerald-400 font-medium flex items-center gap-1 mt-0.5">
-                  <ShieldCheck className="w-3 h-3" />
-                  {language === 'sw' ? 'Tayari kwa malipo' : 'Ready for payment'}
+                <span className="text-[10px] text-emerald-400 font-medium flex items-center gap-1 mt-0.5 truncate">
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{language === 'sw' ? 'Tayari kulipa' : 'Ready to pay'}</span>
                 </span>
               </div>
 
               <div 
                 onClick={() => setActiveModal({ type: 'daily_coins' })}
-                className="cursor-pointer hover:opacity-90 transition-opacity p-2.5 rounded-xl bg-white/5 border border-white/5"
+                className="cursor-pointer hover:bg-white/10 transition-colors p-2.5 rounded-xl bg-white/5 border border-white/5 min-w-0"
               >
-                <span className="text-[10px] text-amber-300/80 font-bold uppercase tracking-wider block">
+                <span className="text-[10px] text-amber-300/80 font-bold uppercase tracking-wider block truncate">
                   {language === 'sw' ? 'Sarafu za Papo' : 'Papo Coins'}
                 </span>
-                <p className="text-lg sm:text-xl font-black text-amber-300 font-mono tracking-tight mt-0.5 flex items-center gap-1">
+                <p className="text-base sm:text-xl font-black text-amber-300 tabular-nums tracking-tight mt-0.5 flex items-center gap-1 whitespace-nowrap">
                   <span>{profile.points || 0}</span>
                   <Coins className="w-4 h-4 text-amber-400 shrink-0" />
                 </p>
-                <span className="text-[10px] text-amber-200/70 font-medium mt-0.5 block truncate">
+                <span className="text-[10px] text-amber-200/70 font-medium mt-0.5 block truncate tabular-nums">
                   ≈ TZS {((profile.points || 0) * 10).toLocaleString()} {language === 'sw' ? 'punguzo' : 'value'}
                 </span>
               </div>
             </div>
 
             {/* Action Buttons Row */}
-            <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+            <div className="grid grid-cols-3 gap-1.5">
               <Button
                 size="sm"
                 onClick={() => navigate('/papopay?tab=transit')}
-                className="h-9 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] rounded-xl shadow-md border-none flex items-center justify-center gap-1"
+                className="h-9 min-w-0 px-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] rounded-xl shadow-sm border-none flex items-center justify-center gap-1 overflow-hidden"
               >
-                <Wallet className="w-3.5 h-3.5 text-white" />
-                <span>PapoPay 💳</span>
+                <Wallet className="w-3.5 h-3.5 text-white shrink-0" />
+                <span className="truncate">PapoPay</span>
               </Button>
 
               <Button
                 size="sm"
                 onClick={() => navigate('/papopay?tab=student_card')}
-                className="h-9 bg-white/10 hover:bg-white/20 text-white font-bold text-[11px] rounded-xl border border-white/10 shadow-none flex items-center justify-center gap-1"
+                className="h-9 min-w-0 px-1.5 bg-white/10 hover:bg-white/20 text-white font-bold text-[11px] rounded-xl border border-white/10 shadow-none flex items-center justify-center gap-1 overflow-hidden"
               >
-                <GraduationCap className="w-3.5 h-3.5 text-pink-400" />
-                <span>Mwanafunzi 🎒</span>
+                <GraduationCap className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                <span className="truncate">{language === 'sw' ? 'Mwanafunzi' : 'Student'}</span>
               </Button>
 
               <Button
                 size="sm"
                 onClick={handleClaimDailyCoins}
                 disabled={claimingCoins}
-                className="h-9 bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-neutral-950 font-black text-[11px] rounded-xl shadow-md border-none flex items-center justify-center gap-1"
+                className="h-9 min-w-0 px-1.5 bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-neutral-950 font-black text-[11px] rounded-xl shadow-sm border-none flex items-center justify-center gap-1 overflow-hidden"
               >
                 {claimingCoins ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                 ) : (
                   <>
-                    <Sparkles className="w-3.5 h-3.5 text-neutral-950" />
-                    <span>+15 Sarafu</span>
+                    <Sparkles className="w-3.5 h-3.5 text-neutral-950 shrink-0" />
+                    <span className="truncate">+15 Sarafu</span>
                   </>
                 )}
               </Button>
@@ -642,24 +639,24 @@ export default function Profile() {
         </div>
 
         {/* 4. "MY ORDERS" SECTION */}
-        <Card className="border-none shadow-sm rounded-2xl sm:rounded-3xl bg-white dark:bg-neutral-900 overflow-hidden">
-          <CardContent className="p-4 space-y-3.5">
+        <Card className="border border-neutral-200/70 dark:border-neutral-800 shadow-sm rounded-2xl bg-white dark:bg-neutral-900 overflow-hidden">
+          <CardContent className="p-3.5 sm:p-4 space-y-3">
             
             {/* Header: Title & View All */}
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-black text-neutral-900 dark:text-white tracking-tight">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-[15px] font-black text-neutral-900 dark:text-white tracking-tight truncate">
                   {language === 'sw' ? 'Oda na Safari Zangu' : 'My Orders & Rides'}
                 </h2>
-                <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
                   {language === 'sw' ? 'Fuatilia safari, chakula na vifurushi' : 'Track your rides, food & packages'}
                 </p>
               </div>
               <button 
                 onClick={() => setView('orders')}
-                className="text-xs font-bold text-orange-600 hover:text-orange-700 flex items-center gap-0.5 transition-colors"
+                className="text-xs font-bold text-orange-600 hover:text-orange-700 flex items-center gap-0.5 transition-colors shrink-0 whitespace-nowrap"
               >
-                <span>{language === 'sw' ? 'Tazama zote' : 'View all'}</span>
+                <span>{language === 'sw' ? 'Zote' : 'View all'}</span>
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
@@ -770,44 +767,44 @@ export default function Profile() {
             </div>
 
             {/* Secondary Row: History, Wishlist, Coupons, Followed Stores */}
-            <div className="grid grid-cols-4 gap-2 pt-3 border-t border-neutral-100 dark:border-neutral-800 text-center">
+            <div className="grid grid-cols-4 gap-1.5 pt-2.5 border-t border-neutral-100 dark:border-neutral-800 text-center">
               
               <button 
                 onClick={() => setView('orders')}
-                className="flex items-center justify-center gap-1.5 p-2 rounded-xl bg-neutral-50/80 dark:bg-neutral-800/50 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all active:scale-95"
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 rounded-xl bg-neutral-50/90 dark:bg-neutral-800/50 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all active:scale-95 min-w-0"
               >
-                <Clock className="w-4 h-4 text-neutral-600 dark:text-neutral-400 stroke-[1.75]" />
-                <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                <Clock className="w-4 h-4 text-neutral-600 dark:text-neutral-400 stroke-[1.8] shrink-0" />
+                <span className="text-[10.5px] sm:text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 truncate w-full sm:w-auto">
                   {language === 'sw' ? 'Historia' : 'History'}
                 </span>
               </button>
 
               <button 
                 onClick={() => setActiveModal({ type: 'wishlist' })}
-                className="flex items-center justify-center gap-1.5 p-2 rounded-xl bg-neutral-50/80 dark:bg-neutral-800/50 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all active:scale-95"
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 rounded-xl bg-neutral-50/90 dark:bg-neutral-800/50 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all active:scale-95 min-w-0"
               >
-                <Heart className="w-4 h-4 text-pink-500 stroke-[1.75]" />
-                <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                <Heart className="w-4 h-4 text-pink-500 stroke-[1.8] shrink-0" />
+                <span className="text-[10.5px] sm:text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 truncate w-full sm:w-auto">
                   {language === 'sw' ? 'Vipendwa' : 'Wishlist'}
                 </span>
               </button>
 
               <button 
                 onClick={() => setActiveModal({ type: 'coupons' })}
-                className="flex items-center justify-center gap-1.5 p-2 rounded-xl bg-neutral-50/80 dark:bg-neutral-800/50 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all active:scale-95"
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 rounded-xl bg-neutral-50/90 dark:bg-neutral-800/50 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all active:scale-95 min-w-0"
               >
-                <Ticket className="w-4 h-4 text-orange-500 stroke-[1.75]" />
-                <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                <Ticket className="w-4 h-4 text-orange-500 stroke-[1.8] shrink-0" />
+                <span className="text-[10.5px] sm:text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 truncate w-full sm:w-auto">
                   {language === 'sw' ? 'Kuponi' : 'Coupons'}
                 </span>
               </button>
 
               <button 
                 onClick={() => navigate('/services')}
-                className="flex items-center justify-center gap-1.5 p-2 rounded-xl bg-neutral-50/80 dark:bg-neutral-800/50 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all active:scale-95"
+                className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 py-2 px-1 rounded-xl bg-neutral-50/90 dark:bg-neutral-800/50 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all active:scale-95 min-w-0"
               >
-                <Store className="w-4 h-4 text-purple-500 stroke-[1.75]" />
-                <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                <Store className="w-4 h-4 text-purple-500 stroke-[1.8] shrink-0" />
+                <span className="text-[10.5px] sm:text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 truncate w-full sm:w-auto">
                   {language === 'sw' ? 'Maduka' : 'Stores'}
                 </span>
               </button>
@@ -818,32 +815,32 @@ export default function Profile() {
         </Card>
 
         {/* 5. 2-COLUMN SPLIT CARDS (Bundle Deals & Daily Coins) */}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 gap-2.5">
           
           {/* Bundle Deals */}
           <div 
             onClick={() => navigate('/services')}
-            className="bg-gradient-to-br from-amber-50 to-orange-50/60 dark:from-neutral-900 dark:to-neutral-900 border border-amber-200/50 dark:border-neutral-800 rounded-2xl p-3.5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="h-full bg-gradient-to-br from-amber-50 to-orange-50/60 dark:from-neutral-900 dark:to-neutral-900 border border-amber-200/60 dark:border-neutral-800 rounded-2xl p-3 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group shadow-sm"
           >
             <div>
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/40 px-2 py-0.5 rounded-full uppercase">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] font-bold text-red-600 dark:text-red-400 bg-red-100 dark:bg-red-950/40 px-2 py-0.5 rounded-full uppercase whitespace-nowrap">
                   {language === 'sw' ? 'Ofa Moto' : 'Hot Sale'}
                 </span>
-                <div className="w-7 h-7 rounded-lg bg-orange-500/10 flex items-center justify-center text-orange-600 group-hover:scale-110 transition-transform">
+                <div className="w-7 h-7 rounded-lg bg-orange-500/10 flex items-center justify-center text-orange-600 shrink-0 group-hover:scale-110 transition-transform">
                   <ShoppingBag className="w-4 h-4" />
                 </div>
               </div>
-              <h4 className="font-black text-sm text-neutral-900 dark:text-white mt-2">
+              <h4 className="font-black text-sm text-neutral-900 dark:text-white mt-2 truncate">
                 {language === 'sw' ? 'Ofa za Vifurushi' : 'Bundle Deals'}
               </h4>
               <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 line-clamp-1">
-                {language === 'sw' ? 'Punguzo la bei ya jumla' : 'Wholesale discounts'}
+                {language === 'sw' ? 'Punguzo la jumla' : 'Wholesale discounts'}
               </p>
             </div>
 
-            <div className="pt-3">
-              <span className="inline-flex items-center gap-1 text-xs font-black text-orange-600 group-hover:underline">
+            <div className="pt-2.5">
+              <span className="inline-flex items-center gap-0.5 text-xs font-black text-orange-600 group-hover:underline">
                 <span>{language === 'sw' ? 'Nunua sasa' : 'Shop now'}</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </span>
@@ -853,28 +850,28 @@ export default function Profile() {
           {/* Daily Coins Task */}
           <div 
             onClick={() => setActiveModal({ type: 'daily_coins' })}
-            className="bg-gradient-to-br from-amber-50 to-yellow-50/60 dark:from-neutral-900 dark:to-neutral-900 border border-amber-200/50 dark:border-neutral-800 rounded-2xl p-3.5 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
+            className="h-full bg-gradient-to-br from-amber-50 to-yellow-50/60 dark:from-neutral-900 dark:to-neutral-900 border border-amber-200/60 dark:border-neutral-800 rounded-2xl p-3 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group shadow-sm"
           >
             <div>
-              <div className="flex items-center justify-between">
-                <span className="bg-amber-400 text-neutral-950 font-black text-[10px] px-2 py-0.5 rounded-full">
+              <div className="flex items-center justify-between gap-1">
+                <span className="bg-amber-400 text-neutral-950 font-black text-[10px] px-2 py-0.5 rounded-full whitespace-nowrap">
                   +15 COINS
                 </span>
-                <div className="w-7 h-7 rounded-lg bg-amber-500/10 flex items-center justify-center text-amber-500 group-hover:scale-110 transition-transform">
+                <div className="w-7 h-7 rounded-lg bg-amber-500/10 flex items-center justify-center text-amber-500 shrink-0 group-hover:scale-110 transition-transform">
                   <Sparkles className="w-4 h-4" />
                 </div>
               </div>
-              <h4 className="font-black text-sm text-neutral-900 dark:text-white mt-2">
+              <h4 className="font-black text-sm text-neutral-900 dark:text-white mt-2 truncate">
                 {language === 'sw' ? 'Sarafu za Leo' : 'Daily Coins'}
               </h4>
               <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 line-clamp-1">
-                {language === 'sw' ? 'Kusanya bure kila siku' : 'Collect free daily'}
+                {language === 'sw' ? 'Kusanya bure' : 'Collect free daily'}
               </p>
             </div>
 
-            <div className="pt-3">
-              <span className="inline-flex items-center gap-1 text-xs font-black text-amber-600 dark:text-amber-400 group-hover:underline">
-                <span>{language === 'sw' ? 'Kusanya sasa' : 'Collect now'}</span>
+            <div className="pt-2.5">
+              <span className="inline-flex items-center gap-0.5 text-xs font-black text-amber-600 dark:text-amber-400 group-hover:underline">
+                <span>{language === 'sw' ? 'Kusanya' : 'Collect now'}</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </span>
             </div>
@@ -883,12 +880,12 @@ export default function Profile() {
         </div>
 
         {/* 6. GAMIFIED PERKS ROW (Prize Land, Play & Earn, Merge Boss, GoGo Match) */}
-        <div className="bg-white dark:bg-neutral-900 rounded-2xl sm:rounded-3xl p-3.5 sm:p-4 shadow-sm">
-          <div className="flex items-center justify-between pb-2 mb-2 border-b border-neutral-100 dark:border-neutral-800">
-            <h3 className="text-xs font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+        <div className="bg-white dark:bg-neutral-900 rounded-2xl p-3 sm:p-3.5 border border-neutral-200/70 dark:border-neutral-800 shadow-sm">
+          <div className="flex items-center justify-between pb-2 mb-2 border-b border-neutral-100 dark:border-neutral-800 gap-2">
+            <h3 className="text-xs font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400 truncate">
               {language === 'sw' ? 'Zawadi na Burudani' : 'Rewards & Perks'}
             </h3>
-            <span className="text-[10px] font-bold text-orange-600 bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 rounded-full">
+            <span className="text-[10px] font-bold text-orange-600 bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap">
               Papo Hapo Play
             </span>
           </div>
@@ -951,51 +948,51 @@ export default function Profile() {
         </div>
 
         {/* 7. PAPO HAPO SUPER APP SERVICES HUB */}
-        <Card className="border-none shadow-sm rounded-2xl sm:rounded-3xl bg-white dark:bg-neutral-900 overflow-hidden">
-          <CardContent className="p-4 space-y-3">
+        <Card className="border border-neutral-200/70 dark:border-neutral-800 shadow-sm rounded-2xl bg-white dark:bg-neutral-900 overflow-hidden">
+          <CardContent className="p-3.5 sm:p-4 space-y-3">
             
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-black text-neutral-900 dark:text-white tracking-tight">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h2 className="text-[15px] font-black text-neutral-900 dark:text-white tracking-tight truncate">
                   {language === 'sw' ? 'Huduma za Papo Hapo' : 'Super App Services'}
                 </h2>
-                <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
                   {language === 'sw' ? 'Huduma zote kiganjani mwako' : 'All on-demand daily services'}
                 </p>
               </div>
               <Link 
                 to="/services" 
-                className="text-xs font-bold text-orange-600 hover:underline flex items-center gap-0.5"
+                className="text-xs font-bold text-orange-600 hover:underline flex items-center gap-0.5 shrink-0 whitespace-nowrap"
               >
                 <span>{language === 'sw' ? 'Zote' : 'All'}</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </Link>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 pt-1">
+            <div className="grid grid-cols-3 gap-2">
               
               {/* 0. PapoPay Fintech */}
               <Link
                 to="/papopay"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-all text-center group active:scale-95 border border-emerald-200/50 dark:border-emerald-800/40"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-all text-center group active:scale-95 border border-emerald-200/60 dark:border-emerald-800/40 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <Wallet className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <Wallet className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-black text-emerald-800 dark:text-emerald-300 leading-tight">
-                  PapoPay 💳
+                <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 leading-tight truncate w-full">
+                  PapoPay
                 </span>
               </Link>
 
               {/* 1. Usafiri / Taxi & Boda */}
               <Link
                 to="/taxi"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-orange-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-orange-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95 border border-neutral-100 dark:border-neutral-800 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-orange-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <Car className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-orange-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <Car className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight">
+                <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight truncate w-full">
                   {language === 'sw' ? 'Teksi & Boda' : 'Taxi & Rides'}
                 </span>
               </Link>
@@ -1003,12 +1000,12 @@ export default function Profile() {
               {/* 2. Chakula / Food Delivery */}
               <Link
                 to="/"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-amber-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-amber-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95 border border-neutral-100 dark:border-neutral-800 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <UtensilsCrossed className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <UtensilsCrossed className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight">
+                <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight truncate w-full">
                   {language === 'sw' ? 'Chakula' : 'Food'}
                 </span>
               </Link>
@@ -1016,12 +1013,12 @@ export default function Profile() {
               {/* 3. Supermarket & Mboga */}
               <Link
                 to="/"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-emerald-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-emerald-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95 border border-neutral-100 dark:border-neutral-800 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <ShoppingBag className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <ShoppingBag className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight">
+                <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight truncate w-full">
                   {language === 'sw' ? 'Supermarket' : 'Grocery'}
                 </span>
               </Link>
@@ -1029,12 +1026,12 @@ export default function Profile() {
               {/* 4. Vifurushi & Mizigo */}
               <Link
                 to="/service/vifurushi"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-blue-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-blue-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95 border border-neutral-100 dark:border-neutral-800 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <Truck className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <Truck className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight">
+                <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight truncate w-full">
                   {language === 'sw' ? 'Vifurushi' : 'Courier'}
                 </span>
               </Link>
@@ -1042,12 +1039,12 @@ export default function Profile() {
               {/* 5. Dawa / Pharmacy */}
               <Link
                 to="/"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-red-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-red-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95 border border-neutral-100 dark:border-neutral-800 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <Pill className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <Pill className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight">
+                <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight truncate w-full">
                   {language === 'sw' ? 'Dawa' : 'Pharmacy'}
                 </span>
               </Link>
@@ -1055,12 +1052,12 @@ export default function Profile() {
               {/* 6. Saluni & Urembo */}
               <Link
                 to="/services"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-purple-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-purple-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95 border border-neutral-100 dark:border-neutral-800 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-purple-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <Scissors className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-purple-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <Scissors className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight">
+                <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight truncate w-full">
                   {language === 'sw' ? 'Saluni' : 'Salon'}
                 </span>
               </Link>
@@ -1068,12 +1065,12 @@ export default function Profile() {
               {/* 7. Kukodisha Magari */}
               <Link
                 to="/car-rental"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-sky-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-sky-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95 border border-neutral-100 dark:border-neutral-800 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <Compass className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <Compass className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight">
+                <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight truncate w-full">
                   {language === 'sw' ? 'Kodi Gari' : 'Rental'}
                 </span>
               </Link>
@@ -1081,12 +1078,12 @@ export default function Profile() {
               {/* 8. Print & Nyaraka */}
               <Link
                 to="/print"
-                className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-teal-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95"
+                className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 hover:bg-teal-50 dark:hover:bg-neutral-800 transition-all text-center group active:scale-95 border border-neutral-100 dark:border-neutral-800 min-w-0"
               >
-                <div className="w-10 h-10 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform">
-                  <Printer className="w-5 h-5" />
+                <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-sm group-hover:scale-105 transition-transform shrink-0">
+                  <Printer className="w-4.5 h-4.5" />
                 </div>
-                <span className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight">
+                <span className="text-[11px] font-bold text-neutral-800 dark:text-neutral-200 leading-tight truncate w-full">
                   {language === 'sw' ? 'Print' : 'Print'}
                 </span>
               </Link>
@@ -1098,20 +1095,20 @@ export default function Profile() {
 
         {/* 8. DRIVER ACCOUNT / UPGRADE BANNER */}
         {(profile.role === 'rider' || (profile.role as string) === 'driver' || profile.driverType || profile.licensePlate) ? (
-          <div className="p-4 rounded-2xl sm:rounded-3xl bg-neutral-900 text-white shadow-sm space-y-3 border border-neutral-800">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-orange-500/20 flex items-center justify-center text-orange-400">
+          <div className="p-3.5 rounded-2xl bg-neutral-900 text-white shadow-sm space-y-2.5 border border-neutral-800">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-orange-500/20 flex items-center justify-center text-orange-400 shrink-0">
                   <Bike className="w-4 h-4" />
                 </div>
-                <div>
-                  <span className="font-black text-xs uppercase tracking-wider text-orange-400 block">
+                <div className="min-w-0">
+                  <span className="font-black text-xs uppercase tracking-wider text-orange-400 block truncate">
                     {language === 'sw' ? 'Akaunti ya Dereva' : 'Driver Account'}
                   </span>
-                  <span className="text-[11px] text-neutral-400">Papo Hapo Driver Partner</span>
+                  <span className="text-[11px] text-neutral-400 truncate block">Papo Hapo Driver Partner</span>
                 </div>
               </div>
-              <Badge className="bg-emerald-500/20 text-emerald-400 font-bold text-[10px] uppercase border-none px-2 py-0.5">
+              <Badge className="bg-emerald-500/20 text-emerald-400 font-bold text-[10px] uppercase border-none px-2 py-0.5 shrink-0">
                 {profile.approvalStatus || 'Approved'}
               </Badge>
             </div>
@@ -1128,20 +1125,20 @@ export default function Profile() {
                 }
                 navigate('/');
               }}
-              className="w-full h-10 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-black text-xs uppercase tracking-wider"
+              className="w-full h-9 bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-black text-xs uppercase tracking-wider"
             >
               {language === 'sw' ? 'Ingia Dashboard ya Dereva' : 'Go to Driver Mode'}
             </Button>
           </div>
         ) : (
-          <div className="p-4 rounded-2xl sm:rounded-3xl bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-orange-600/10 border border-orange-200/80 dark:border-orange-900/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm">
+          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-orange-500/10 via-amber-500/10 to-orange-600/10 border border-orange-200/80 dark:border-orange-900/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 shadow-sm">
             <div className="space-y-0.5 min-w-0">
               <div className="flex items-center gap-1.5 text-orange-700 dark:text-orange-400 font-black text-xs uppercase tracking-wider">
-                <Car className="w-4 h-4" />
+                <Car className="w-4 h-4 shrink-0" />
                 <span>{language === 'sw' ? 'Unataka Kazi ya Udereva?' : 'Drive with Papo Hapo'}</span>
               </div>
-              <p className="text-xs text-neutral-600 dark:text-neutral-300">
-                {language === 'sw' ? 'Sajili pikipiki, bajaji au teksi upate kipato kila siku kwa usalama.' : 'Earn money by driving passengers and delivering goods.'}
+              <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                {language === 'sw' ? 'Sajili pikipiki, bajaji au teksi upate kipato kila siku.' : 'Earn money driving passengers and delivering goods.'}
               </p>
             </div>
             <Link to="/register/driver" className="w-full sm:w-auto shrink-0">
@@ -1152,212 +1149,210 @@ export default function Profile() {
           </div>
         )}
 
-        {/* 8.5 PAPOPAY BIOMETRIC FACE STATUS (KAMA ALISHA WEKA / KAMA HAJAWEKA AMBIWE HAJAWEKA AWEKE) */}
-        <div className={`p-4 rounded-2xl sm:rounded-3xl border transition-all shadow-sm ${
+        {/* 8.5 PAPOPAY BIOMETRIC FACE STATUS */}
+        <div className={`p-3.5 rounded-2xl border transition-all shadow-sm space-y-2.5 ${
           hasFaceEnrolled 
             ? 'bg-gradient-to-r from-emerald-500/10 via-teal-500/10 to-emerald-600/10 border-emerald-500/30 dark:border-emerald-500/40' 
             : 'bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-600/15 border-amber-500/40 dark:border-amber-500/50'
         }`}>
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-3">
-              <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 border ${
-                hasFaceEnrolled 
-                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-600 dark:text-emerald-400' 
-                  : 'bg-amber-500/20 border-amber-400 text-amber-600 dark:text-amber-400 animate-pulse'
-              }`}>
-                <ScanFace className="w-6 h-6" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h4 className="text-xs sm:text-sm font-black text-neutral-900 dark:text-white">
-                    {hasFaceEnrolled 
-                      ? '✓ Uso Wako Umesajiliwa (Face ID Active)' 
-                      : '⚠️ Hujaweka Uso Wako Bado!'}
-                  </h4>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                    hasFaceEnrolled
-                      ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
-                      : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30'
-                  }`}>
-                    {hasFaceEnrolled ? 'Imewezeshwa' : 'Haijawekwa'}
-                  </span>
-                </div>
-                <p className="text-xs text-neutral-600 dark:text-neutral-300 mt-0.5">
-                  {hasFaceEnrolled
-                    ? 'Uso wako uko tayari kutambuliwa na Wakala, kuweka pesa taslimu, na kulipa bila simu wala kadi.'
-                    : 'Hujaweka alama ya uso wako kwenye mfumo. Huwezi kuweka pesa kwa Wakala wala kulipa kwa kutabasamu bila kusajili uso wako.'}
-                </p>
-              </div>
+          <div className="flex items-start gap-3">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              hasFaceEnrolled 
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-600 dark:text-emerald-400' 
+                : 'bg-amber-500/20 border-amber-400 text-amber-600 dark:text-amber-400'
+            }`}>
+              <ScanFace className="w-5 h-5" />
             </div>
-
-            <Button
-              onClick={() => setIsFaceModalOpen(true)}
-              className={`w-full sm:w-auto h-9 text-xs font-black rounded-xl shadow-sm px-4 shrink-0 cursor-pointer ${
-                hasFaceEnrolled
-                  ? 'bg-neutral-800 hover:bg-neutral-900 text-white dark:bg-neutral-700 dark:hover:bg-neutral-600'
-                  : 'bg-orange-600 hover:bg-orange-700 text-white'
-              }`}
-            >
-              {hasFaceEnrolled ? 'Sasisha / Badili Uso' : 'Weka Uso Wako Sasa'}
-            </Button>
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-[13px] font-black text-neutral-900 dark:text-white truncate">
+                  {hasFaceEnrolled 
+                    ? (language === 'sw' ? 'Face ID Imewashwa' : 'Face ID Active')
+                    : (language === 'sw' ? 'Hujaweka Face ID' : 'Face ID Not Set')}
+                </h4>
+                <span className={`text-[9.5px] font-bold px-2 py-0.5 rounded-full uppercase shrink-0 whitespace-nowrap ${
+                  hasFaceEnrolled
+                    ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                    : 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+                }`}>
+                  {hasFaceEnrolled ? 'Imewezeshwa' : 'Haijawekwa'}
+                </span>
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-neutral-600 dark:text-neutral-300">
+                {hasFaceEnrolled
+                  ? 'Uso wako uko tayari kwa Wakala, kuweka pesa taslimu, na malipo ya haraka bila kadi.'
+                  : 'Sajili uso wako ili uweze kuweka pesa kwa Wakala na kulipa haraka kwa usalama.'}
+              </p>
+            </div>
           </div>
+
+          <Button
+            onClick={() => setIsFaceModalOpen(true)}
+            className={`w-full h-9 text-xs font-black rounded-xl shadow-sm px-4 cursor-pointer ${
+              hasFaceEnrolled
+                ? 'bg-neutral-900 hover:bg-neutral-800 text-white dark:bg-neutral-700 dark:hover:bg-neutral-600'
+                : 'bg-orange-600 hover:bg-orange-700 text-white'
+            }`}
+          >
+            {hasFaceEnrolled ? 'Sasisha / Badili Uso' : 'Weka Uso Wako Sasa'}
+          </Button>
         </div>
 
         {/* 9. ACCOUNT SETTINGS & PREFERENCES LIST */}
-        <Card className="border-none shadow-sm rounded-2xl sm:rounded-3xl bg-white dark:bg-neutral-900 overflow-hidden">
-          <CardContent className="p-4 space-y-1">
-            <div className="pb-2 mb-1 border-b border-neutral-100 dark:border-neutral-800">
-              <h3 className="text-xs font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+        <Card className="border border-neutral-200/70 dark:border-neutral-800 shadow-sm rounded-2xl bg-white dark:bg-neutral-900 overflow-hidden">
+          <CardContent className="p-0">
+            <div className="px-3.5 pt-3 pb-2 border-b border-neutral-100 dark:border-neutral-800">
+              <h3 className="text-[11px] font-black uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
                 {language === 'sw' ? 'Akaunti & Mipangilio' : 'Account & Preferences'}
               </h3>
             </div>
 
-            {/* Wallet & Payment */}
-            <button
-              onClick={() => setActiveModal({ type: 'wallet' })}
-              className="w-full py-2.5 px-2 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800 flex items-center justify-between transition-colors group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 flex items-center justify-center">
-                  <Wallet className="w-4 h-4" />
+            <div className="divide-y divide-neutral-100 dark:divide-neutral-800/70">
+              {/* Wallet & Payment */}
+              <button
+                onClick={() => setActiveModal({ type: 'wallet' })}
+                className="w-full py-2.5 px-3.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 flex items-center justify-between gap-3 transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 flex items-center justify-center shrink-0">
+                    <Wallet className="w-4 h-4" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <span className="text-[13px] font-bold text-neutral-900 dark:text-white block truncate">
+                      {language === 'sw' ? 'Pochi & Malipo' : 'Wallet & Payment'}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate block tabular-nums">
+                      TZS {(profile.walletBalance || 0).toLocaleString()} • M-Pesa, Tigo Pesa
+                    </span>
+                  </div>
                 </div>
-                <div className="text-left">
-                  <span className="text-xs font-bold text-neutral-900 dark:text-white block">
-                    {language === 'sw' ? 'Pochi & Malipo' : 'Wallet & Payment'}
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    TZS {(profile.walletBalance || 0).toLocaleString()} • M-Pesa, Tigo Pesa
-                  </span>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors" />
-            </button>
+                <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors shrink-0" />
+              </button>
 
-            {/* Coupons & Vouchers */}
-            <button
-              onClick={() => setActiveModal({ type: 'coupons' })}
-              className="w-full py-2.5 px-2 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800 flex items-center justify-between transition-colors group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center">
-                  <Ticket className="w-4 h-4" />
+              {/* Coupons & Vouchers */}
+              <button
+                onClick={() => setActiveModal({ type: 'coupons' })}
+                className="w-full py-2.5 px-3.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 flex items-center justify-between gap-3 transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-orange-50 dark:bg-orange-950/40 text-orange-600 flex items-center justify-center shrink-0">
+                    <Ticket className="w-4 h-4" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <span className="text-[13px] font-bold text-neutral-900 dark:text-white block truncate">
+                      {language === 'sw' ? 'Vocha na Kuponi Zangu' : 'My Coupons & Vouchers'}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate block">
+                      {language === 'sw' ? 'Punguzo la safari na vyakula' : 'Discounts on rides & orders'}
+                    </span>
+                  </div>
                 </div>
-                <div className="text-left">
-                  <span className="text-xs font-bold text-neutral-900 dark:text-white block">
-                    {language === 'sw' ? 'Vocha na Kuponi Zangu' : 'My Coupons & Vouchers'}
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    {language === 'sw' ? 'Punguzo la safari na vyakula' : 'Discounts on rides & orders'}
-                  </span>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors" />
-            </button>
+                <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors shrink-0" />
+              </button>
 
-            {/* Referral / Bonus */}
-            <button
-              onClick={() => setActiveModal({ type: 'bonus' })}
-              className="w-full py-2.5 px-2 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800 flex items-center justify-between transition-colors group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center">
-                  <Gift className="w-4 h-4" />
+              {/* Referral / Bonus */}
+              <button
+                onClick={() => setActiveModal({ type: 'bonus' })}
+                className="w-full py-2.5 px-3.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 flex items-center justify-between gap-3 transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 flex items-center justify-center shrink-0">
+                    <Gift className="w-4 h-4" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <span className="text-[13px] font-bold text-neutral-900 dark:text-white block truncate">
+                      {language === 'sw' ? 'Mwalike Rafiki & Pata TZS 2,500' : 'Invite Friends & Earn'}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate block">
+                      {language === 'sw' ? 'Msimbo wako wa mwaliko' : 'Your referral code'}
+                    </span>
+                  </div>
                 </div>
-                <div className="text-left">
-                  <span className="text-xs font-bold text-neutral-900 dark:text-white block">
-                    {language === 'sw' ? 'Mwalike Rafiki & Pata TZS 2,500' : 'Invite Friends & Earn'}
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    {language === 'sw' ? 'Msimbo wako wa mwaliko' : 'Your referral code'}
-                  </span>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors" />
-            </button>
+                <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors shrink-0" />
+              </button>
 
-            {/* Edit Profile Info */}
-            <button
-              onClick={() => setView('edit')}
-              className="w-full py-2.5 px-2 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800 flex items-center justify-between transition-colors group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 flex items-center justify-center">
-                  <User className="w-4 h-4" />
+              {/* Edit Profile Info */}
+              <button
+                onClick={() => setView('edit')}
+                className="w-full py-2.5 px-3.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 flex items-center justify-between gap-3 transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 flex items-center justify-center shrink-0">
+                    <User className="w-4 h-4" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <span className="text-[13px] font-bold text-neutral-900 dark:text-white block truncate">
+                      {language === 'sw' ? 'Badili Wasifu & Maelezo' : 'Edit Profile Info'}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate block">
+                      {language === 'sw' ? 'Jina, picha na simu' : 'Name, photo & phone number'}
+                    </span>
+                  </div>
                 </div>
-                <div className="text-left">
-                  <span className="text-xs font-bold text-neutral-900 dark:text-white block">
-                    {language === 'sw' ? 'Badili Wasifu & Maelezo' : 'Edit Profile Info'}
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    {language === 'sw' ? 'Jina, picha na simu' : 'Name, photo & phone number'}
-                  </span>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors" />
-            </button>
+                <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors shrink-0" />
+              </button>
 
-            {/* Change Password */}
-            <button
-              onClick={() => setView('password')}
-              className="w-full py-2.5 px-2 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800 flex items-center justify-between transition-colors group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center">
-                  <Lock className="w-4 h-4" />
+              {/* Change Password */}
+              <button
+                onClick={() => setView('password')}
+                className="w-full py-2.5 px-3.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 flex items-center justify-between gap-3 transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 flex items-center justify-center shrink-0">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <span className="text-[13px] font-bold text-neutral-900 dark:text-white block truncate">
+                      {language === 'sw' ? 'Usalama & Nenosiri' : 'Security & Password'}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate block">
+                      {language === 'sw' ? 'Badili nenosiri la akaunti' : 'Update your password'}
+                    </span>
+                  </div>
                 </div>
-                <div className="text-left">
-                  <span className="text-xs font-bold text-neutral-900 dark:text-white block">
-                    {language === 'sw' ? 'Usalama & Nenosiri' : 'Security & Password'}
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    {language === 'sw' ? 'Badili nenosiri la akaunti' : 'Update your password'}
-                  </span>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors" />
-            </button>
+                <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors shrink-0" />
+              </button>
 
-            {/* Customer Help & Support */}
-            <button
-              onClick={() => setActiveModal({ type: 'help' })}
-              className="w-full py-2.5 px-2 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-800 flex items-center justify-between transition-colors group"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-600 flex items-center justify-center">
-                  <Headphones className="w-4 h-4" />
+              {/* Customer Help & Support */}
+              <button
+                onClick={() => setActiveModal({ type: 'help' })}
+                className="w-full py-2.5 px-3.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 flex items-center justify-between gap-3 transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/40 text-teal-600 flex items-center justify-center shrink-0">
+                    <Headphones className="w-4 h-4" />
+                  </div>
+                  <div className="text-left min-w-0">
+                    <span className="text-[13px] font-bold text-neutral-900 dark:text-white block truncate">
+                      {language === 'sw' ? 'Msaada kwa Wateja (24/7)' : 'Customer Help & Support'}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate block">
+                      Live Chat, WhatsApp & Simu
+                    </span>
+                  </div>
                 </div>
-                <div className="text-left">
-                  <span className="text-xs font-bold text-neutral-900 dark:text-white block">
-                    {language === 'sw' ? 'Msaada kwa Wateja (24/7)' : 'Customer Help & Support'}
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Live Chat, WhatsApp & Simu
-                  </span>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors" />
-            </button>
+                <ChevronRight className="w-4 h-4 text-neutral-400 group-hover:text-neutral-600 transition-colors shrink-0" />
+              </button>
 
-            {/* Logout Button */}
-            <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800">
+              {/* Logout Button */}
               <button
                 onClick={logout}
-                className="w-full py-2.5 px-2 rounded-xl hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center justify-between transition-colors text-red-600 group"
+                className="w-full py-2.5 px-3.5 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center justify-between gap-3 transition-colors text-red-600 group"
               >
-                <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 flex items-center justify-center">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 flex items-center justify-center shrink-0">
                     <LogOut className="w-4 h-4" />
                   </div>
-                  <div className="text-left">
-                    <span className="text-xs font-bold block">
+                  <div className="text-left min-w-0">
+                    <span className="text-[13px] font-bold block truncate">
                       {language === 'sw' ? 'Ondoka kwenye Akaunti' : 'Sign Out'}
                     </span>
-                    <span className="text-[11px] text-red-500/80">
+                    <span className="text-[11px] text-red-500/80 truncate block">
                       {language === 'sw' ? 'Funga kikao cha sasa' : 'End current session'}
                     </span>
                   </div>
                 </div>
-                <ChevronRight className="w-4 h-4 text-red-400 group-hover:text-red-600 transition-colors" />
+                <ChevronRight className="w-4 h-4 text-red-400 group-hover:text-red-600 transition-colors shrink-0" />
               </button>
             </div>
 
