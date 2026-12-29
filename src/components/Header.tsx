@@ -157,29 +157,46 @@ export default function Header() {
         className="sticky top-0 z-[150] bg-[#f6f7f9]/95 dark:bg-[#0a0a0f]/95 backdrop-blur-md border-b border-neutral-200/70 dark:border-white/5"
         style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
       >
-        {/* MOBILE: Clean single-row location header */}
-        <div className="sm:hidden flex items-center justify-between gap-2 h-14 px-3">
-          <button
-            type="button"
-            onClick={handleOpenLocationEdit}
-            className="flex flex-col items-start min-w-0 flex-1 text-left active:opacity-75 transition-opacity touch-manipulation cursor-pointer"
-            title={displayAddress}
-          >
-            <div className="flex items-center gap-1 min-w-0 max-w-full">
-              <MapPin className="w-4 h-4 text-orange-600 shrink-0" strokeWidth={2.3} />
-              <span className="text-[15px] font-bold text-neutral-900 dark:text-white truncate leading-tight">
-                {primaryLocation}
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-            </div>
-            {secondaryLocation && (
-              <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 truncate max-w-full pl-5 leading-tight mt-0.5">
-                {secondaryLocation}
-              </span>
-            )}
-          </button>
+        {/* MOBILE: Clean single-row brand logo + location + actions header */}
+        <div className="sm:hidden flex items-center justify-between gap-2 h-14 px-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <Link
+              to="/"
+              className="w-9 h-9 flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+              aria-label="Papo Hapo"
+              title="Papo Hapo"
+            >
+              <img
+                src="/brand/app-icon.png?v=2"
+                alt="Papo Hapo"
+                className="w-full h-full object-contain drop-shadow-[0_1px_2px_rgba(0,0,0,0.12)]"
+              />
+            </Link>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="w-px h-6 bg-neutral-200 dark:bg-white/10 shrink-0" />
+
+            <button
+              type="button"
+              onClick={handleOpenLocationEdit}
+              className="flex flex-col items-start min-w-0 flex-1 text-left active:opacity-75 transition-opacity touch-manipulation cursor-pointer"
+              title={displayAddress}
+            >
+              <div className="flex items-center gap-1 min-w-0 max-w-full">
+                <MapPin className="w-3.5 h-3.5 text-orange-600 shrink-0" strokeWidth={2.4} />
+                <span className="text-[14px] font-bold text-neutral-900 dark:text-white truncate leading-tight">
+                  {primaryLocation}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+              </div>
+              {secondaryLocation && (
+                <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 truncate max-w-full pl-[18px] leading-tight mt-0.5">
+                  {secondaryLocation}
+                </span>
+              )}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}

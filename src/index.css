@@ -163,6 +163,14 @@
   -webkit-overflow-scrolling: touch;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* Prevent iOS Safari auto-zoom on form inputs */
 @media screen and (-webkit-min-device-pixel-ratio: 0) {
   select,

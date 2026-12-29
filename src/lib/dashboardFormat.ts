@@ -146,10 +146,15 @@ export function getCategoryVisualStyle(category?: string): CategoryVisualStyle {
         softBg: 'bg-indigo-50 dark:bg-indigo-500/15',
         accentText: 'text-indigo-600 dark:text-indigo-400',
       };
-    case 'bus_ticket':
     case 'daladala':
       return {
-        coverGradient: 'from-blue-600/90 via-indigo-600/90 to-sky-600/90',
+        coverGradient: 'from-sky-500/90 via-cyan-600/90 to-sky-700/90',
+        softBg: 'bg-sky-50 dark:bg-sky-500/15',
+        accentText: 'text-sky-600 dark:text-sky-400',
+      };
+    case 'bus_ticket':
+      return {
+        coverGradient: 'from-blue-600/90 via-indigo-600/90 to-blue-700/90',
         softBg: 'bg-blue-50 dark:bg-blue-500/15',
         accentText: 'text-blue-600 dark:text-blue-400',
       };
@@ -203,6 +208,13 @@ export function getCategoryVisualStyle(category?: string): CategoryVisualStyle {
         coverGradient: 'from-purple-500/90 via-violet-600/90 to-indigo-600/90',
         softBg: 'bg-purple-50 dark:bg-purple-500/15',
         accentText: 'text-purple-600 dark:text-purple-400',
+      };
+    case 'map':
+    case 'ramani':
+      return {
+        coverGradient: 'from-rose-500/90 via-red-500/90 to-orange-600/90',
+        softBg: 'bg-rose-50 dark:bg-rose-500/15',
+        accentText: 'text-rose-600 dark:text-rose-400',
       };
     default:
       return {

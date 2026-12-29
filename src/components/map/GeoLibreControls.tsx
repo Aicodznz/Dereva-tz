@@ -67,6 +67,7 @@ interface GeoLibreControlDrawerProps {
   onLightPresetChange?: (preset: MapboxLightPreset) => void;
   isMapboxEnabled?: boolean;
   onOpenOfflineManager?: () => void;
+  extraTopSection?: React.ReactNode;
 }
 
 const BASEMAP_ORDER: { id: GeoLibreBasemapId; icon: React.FC<{ className?: string }> }[] = [
@@ -124,6 +125,7 @@ export const GeoLibreControlDrawer: React.FC<GeoLibreControlDrawerProps> = ({
   onLightPresetChange,
   isMapboxEnabled = false,
   onOpenOfflineManager,
+  extraTopSection,
 }) => {
   const [urlInput, setUrlInput] = useState(customOverlayUrl || '');
 
@@ -242,7 +244,9 @@ export const GeoLibreControlDrawer: React.FC<GeoLibreControlDrawerProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="p-5 space-y-5 overflow-y-auto">
+        <div className="p-4 sm:p-5 space-y-4 sm:space-y-5 overflow-y-auto no-scrollbar">
+          {extraTopSection}
+
           {/* 1. Basemap Switcher */}
           <div className="space-y-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-400 block">

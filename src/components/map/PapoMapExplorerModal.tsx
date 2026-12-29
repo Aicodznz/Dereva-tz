@@ -204,7 +204,7 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
 
   const [basemap, setBasemap] = useState<GeoLibreBasemapId>('street_3d');
   const [projection, setProjection] = useState<MapProjectionMode>('mercator');
-  const [pitch, setPitch] = useState<number>(48);
+  const [pitch, setPitch] = useState<number>(56);
   const [bearing, setBearing] = useState<number>(0);
   const [mapReady, setMapReady] = useState(false);
   const [webglLost, setWebglLost] = useState(false);
@@ -577,95 +577,184 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
     (map: any) => {
       if (!map || !map.isStyleLoaded?.()) return;
 
-      // 1. 3D Buildings (Mapbox composite or OpenMapTiles) & Mapbox Live Traffic
+      // 1. 3D Buildings (Gorofa / Multi-story extrusion for Mapbox composite & OpenFreeMap)
       try {
-        const hasComposite = Boolean(map.getSource('composite'));
-        const hasOpenMapTiles = Boolean(map.getSource('openmaptiles'));
-        const styleLayers = map.getStyle()?.layers || [];
+        const styleObj = map.getStyle();
+        const sources = styleObj?.sources || {};
+        const hasComposite = Boolean(map.getSource('composite') || sources.composite);
+        const openSourceId = map.getSource('openmaptiles')
+          ? 'openmaptiles'
+          : Object.keys(sources).find((id) => {
+              const s = sources[id];
+              return s?.type === 'vector' && (id.includes('openmap') || id.includes('protomaps') || id.includes('maptiler'));
+            }) || null;
+
+        const styleLayers = styleObj?.layers || [];
         const labelLayerId = styleLayers.find(
           (l: any) => l.type === 'symbol' && l.layout?.['text-field']
         )?.id;
 
+        const show3D = Boolean(layers.show3DBuildings) && basemap !== 'satellite';
+        const isNight = basemap === 'night';
+
+        // Crisp directional sunlight so every 3D gorofa wall & roof pops clearly
+        if (typeof map.setLight === 'function') {
+          try {
+            map.setLight({
+              anchor: 'viewport',
+              color: isNight ? '#93C5FD' : '#FFFDF8',
+              intensity: isNight ? 0.35 : 0.55,
+              position: [1.35, 200, 32],
+            });
+          } catch {}
+        }
+
+        const safeBuildingHeight: any = [
+          'case',
+          ['>', ['to-number', ['coalesce', ['get', 'render_height'], ['get', 'height'], 0]], 0],
+          ['to-number', ['coalesce', ['get', 'render_height'], ['get', 'height'], 0]],
+          5.5,
+        ];
+
+        const safeBuildingBase: any = [
+          'to-number',
+          ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0],
+        ];
+
+        const buildingColorRamp: any = isNight
+          ? [
+              'interpolate',
+              ['linear'],
+              safeBuildingHeight,
+              0,
+              '#1E293B',
+              18,
+              '#334155',
+              45,
+              '#475569',
+              80,
+              '#64748B',
+            ]
+          : [
+              'interpolate',
+              ['linear'],
+              safeBuildingHeight,
+              0,
+              '#E2DDD3',
+              8,
+              '#D1D5DB',
+              18,
+              '#A3B1C2',
+              36,
+              '#64748B',
+              70,
+              '#475569',
+            ];
+
         if (hasComposite) {
-          if (layers.show3DBuildings && basemap !== 'satellite') {
+          if (show3D) {
+            const buildingFilter: any = [
+              'all',
+              ['!=', ['get', 'underground'], 'true'],
+              ['!=', ['get', 'underground'], true],
+            ];
             if (!map.getLayer('papomap-3d-buildings')) {
               map.addLayer(
                 {
                   id: 'papomap-3d-buildings',
                   source: 'composite',
                   'source-layer': 'building',
-                  filter: ['==', 'extrude', 'true'],
+                  filter: buildingFilter,
                   type: 'fill-extrusion',
-                  minzoom: 14,
+                  minzoom: 12.5,
                   paint: {
-                    'fill-extrusion-color': basemap === 'night' ? '#334155' : '#CBD5E1',
+                    'fill-extrusion-color': buildingColorRamp,
                     'fill-extrusion-height': [
                       'interpolate',
                       ['linear'],
                       ['zoom'],
-                      14,
+                      12.5,
                       0,
-                      14.5,
-                      ['get', 'height'],
+                      13.6,
+                      safeBuildingHeight,
                     ],
                     'fill-extrusion-base': [
                       'interpolate',
                       ['linear'],
                       ['zoom'],
-                      14,
+                      12.5,
                       0,
-                      14.5,
-                      ['get', 'min_height'],
+                      13.6,
+                      safeBuildingBase,
                     ],
-                    'fill-extrusion-opacity': 0.65,
+                    'fill-extrusion-opacity': isNight ? 0.88 : 0.92,
+                    'fill-extrusion-vertical-gradient': true,
                   },
                 },
                 labelLayerId
               );
             } else {
               map.setLayoutProperty('papomap-3d-buildings', 'visibility', 'visible');
+              map.setPaintProperty('papomap-3d-buildings', 'fill-extrusion-color', buildingColorRamp);
+              map.setPaintProperty('papomap-3d-buildings', 'fill-extrusion-opacity', isNight ? 0.88 : 0.92);
             }
           } else if (map.getLayer('papomap-3d-buildings')) {
             map.setLayoutProperty('papomap-3d-buildings', 'visibility', 'none');
           }
-        } else if (hasOpenMapTiles) {
-          const cfg = GEOLIBRE_BASEMAPS[basemap];
-          if (cfg.supports3D && layers.show3DBuildings) {
+        } else if (openSourceId) {
+          // Hide default flat/weak built-in 3d layer if present so ours is crisp & consistent
+          if (map.getLayer('building-3d')) {
+            try {
+              map.setLayoutProperty('building-3d', 'visibility', 'none');
+            } catch {}
+          }
+          if (show3D) {
             if (!map.getLayer('geolibre-3d-buildings')) {
               map.addLayer(
                 {
                   id: 'geolibre-3d-buildings',
-                  source: 'openmaptiles',
+                  source: openSourceId,
                   'source-layer': 'building',
                   type: 'fill-extrusion',
-                  minzoom: 13.5,
+                  minzoom: 12.5,
                   paint: {
-                    'fill-extrusion-color': [
+                    'fill-extrusion-color': buildingColorRamp,
+                    'fill-extrusion-height': [
                       'interpolate',
                       ['linear'],
-                      ['get', 'render_height'],
+                      ['zoom'],
+                      12.5,
                       0,
-                      '#CBD5E1',
-                      40,
-                      '#94A3B8',
-                      90,
-                      '#64748B',
+                      13.6,
+                      safeBuildingHeight,
                     ],
-                    'fill-extrusion-height': ['get', 'render_height'],
-                    'fill-extrusion-base': ['get', 'render_min_height'],
-                    'fill-extrusion-opacity': 0.72,
+                    'fill-extrusion-base': [
+                      'interpolate',
+                      ['linear'],
+                      ['zoom'],
+                      12.5,
+                      0,
+                      13.6,
+                      safeBuildingBase,
+                    ],
+                    'fill-extrusion-opacity': isNight ? 0.88 : 0.92,
+                    'fill-extrusion-vertical-gradient': true,
                   },
                 },
                 labelLayerId
               );
             } else {
               map.setLayoutProperty('geolibre-3d-buildings', 'visibility', 'visible');
+              map.setPaintProperty('geolibre-3d-buildings', 'fill-extrusion-color', buildingColorRamp);
+              map.setPaintProperty('geolibre-3d-buildings', 'fill-extrusion-opacity', isNight ? 0.88 : 0.92);
             }
           } else if (map.getLayer('geolibre-3d-buildings')) {
             map.setLayoutProperty('geolibre-3d-buildings', 'visibility', 'none');
           }
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[PapoMap] 3D buildings layer error:', err);
+      }
 
       // 1B. Mapbox Live Traffic Vector Layer (works over both Mapbox and OpenFreeMap basemaps when token is present)
       if (useMapbox) {
@@ -964,7 +1053,7 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
       container: containerRef.current,
       style: resolveBasemapStyleSync(basemap, useMapbox) as any,
       center: [initLng, initLat],
-      zoom: useMapbox ? 14.2 : 13.8,
+      zoom: basemap === 'street_3d' ? 15.2 : useMapbox ? 14.5 : 14.0,
       pitch,
       bearing,
       maxPitch: 75,
@@ -1006,6 +1095,9 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
       setMapReady(true);
       stripMapWatermarks(map);
       syncMapLayers(map);
+      map.once('idle', () => {
+        if (mapRef.current === map) syncMapLayers(map);
+      });
     });
     map.on('error', (err: any) => {
       const msg = String(err?.error?.message || err?.message || '').toLowerCase();
@@ -1718,35 +1810,49 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
         </div>
       )}
 
-      {/* TOP SEARCH & CONTROLS BAR (Hidden when actively navigating) */}
+      {/* CLEAN TOP SEARCH BAR + SINGLE SLIM FILTER ROW (Hidden when actively navigating) */}
       {!isNavActive && (
-        <div className="absolute top-3 left-3 right-3 z-20 flex flex-col gap-2 pointer-events-none">
+        <div className="absolute top-2.5 left-2.5 right-2.5 sm:top-3 sm:left-3 sm:right-3 z-20 flex flex-col gap-2 pointer-events-none">
+          {/* Row 1: Close + Spacious Search Bar + Tabaka Drawer Trigger */}
           <div className="flex items-center gap-2 pointer-events-auto">
             <button
               type="button"
               onClick={onClose}
-              className="w-10 h-10 rounded-xl bg-neutral-950/90 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-neutral-900 shrink-0 cursor-pointer shadow-lg"
+              className="w-10 h-10 rounded-full bg-neutral-950/90 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-neutral-900 active:scale-95 shrink-0 cursor-pointer shadow-lg transition-transform"
               title="Funga Ramani"
+              aria-label="Funga Ramani"
             >
-              <X className="w-5 h-5" />
+              <X className="w-[18px] h-[18px]" />
             </button>
 
-            {/* Search Input */}
-            <div className="relative flex-1 max-w-md">
-              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            {/* Full-width Readable Search Input */}
+            <div className="relative flex-1 sm:max-w-md min-w-0">
+              <Search className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Tafuta mtaa, duka au kituo (mf. Kariakoo)..."
-                className="w-full h-10 pl-9 pr-9 rounded-xl bg-neutral-950/90 backdrop-blur-md border border-white/15 text-xs text-white placeholder:text-neutral-400 focus:outline-none focus:border-orange-500 shadow-lg"
+                placeholder="Tafuta mtaa au duka..."
+                className="w-full h-10 pl-10 pr-9 rounded-full bg-neutral-950/90 backdrop-blur-md border border-white/15 text-[13px] text-white placeholder:text-neutral-400 focus:outline-none focus:border-orange-500 shadow-lg"
               />
-              {isSearching && (
-                <Loader2 className="w-4 h-4 text-orange-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
-              )}
+              {isSearching ? (
+                <Loader2 className="w-4 h-4 text-orange-400 animate-spin absolute right-3.5 top-1/2 -translate-y-1/2" />
+              ) : searchText ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchText('');
+                    setSearchResults([]);
+                  }}
+                  className="w-6 h-6 rounded-full hover:bg-white/10 text-neutral-400 hover:text-white flex items-center justify-center absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+                  aria-label="Futa utafutaji"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : null}
 
               {searchResults.length > 0 && (
-                <div className="absolute top-11 left-0 right-0 bg-neutral-950/95 backdrop-blur-xl border border-white/15 rounded-xl overflow-hidden shadow-2xl z-30">
+                <div className="absolute top-11 left-0 right-0 bg-neutral-950/95 backdrop-blur-xl border border-white/15 rounded-2xl overflow-hidden shadow-2xl z-30">
                   {searchResults.map((item, idx) => {
                     const lat = Number(item.lat);
                     const lng = Number(item.lon ?? item.lng);
@@ -1793,63 +1899,24 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
               )}
             </div>
 
-            <div className="hidden md:block">
-              <GeoLibreBasemapPillBar basemap={basemap} onChange={setBasemap} />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIsOfflineManagerOpen(true)}
-              className={`h-10 px-2.5 sm:px-3 rounded-xl backdrop-blur-md border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-lg ${
-                offlineStatus.isOffline
-                  ? 'bg-amber-600/90 border-amber-400 text-white'
-                  : 'bg-neutral-950/90 border-white/15 text-emerald-300 hover:bg-neutral-900'
-              }`}
-              title="Hifadhi ramani za 2D & 3D utumie bila intaneti"
-            >
-              {offlineStatus.isOffline ? (
-                <WifiOff className="w-4 h-4 text-white" />
-              ) : (
-                <Download className="w-4 h-4 text-emerald-400" />
-              )}
-              <span className="hidden sm:inline">{offlineStatus.isOffline ? 'Offline' : 'Hifadhi'}</span>
-            </button>
-
+            {/* Single Clean Layers & Tools Drawer Button */}
             <button
               type="button"
               onClick={() => setIsLayerDrawerOpen(true)}
-              className="h-10 px-3 rounded-xl bg-neutral-950/90 backdrop-blur-md border border-white/15 text-xs font-bold flex items-center gap-1.5 hover:bg-neutral-900 whitespace-nowrap shrink-0 cursor-pointer shadow-lg"
+              className="relative h-10 w-10 sm:w-auto sm:px-3.5 rounded-full bg-neutral-950/90 backdrop-blur-md border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-1.5 hover:bg-neutral-900 active:scale-95 whitespace-nowrap shrink-0 cursor-pointer shadow-lg transition-transform"
+              title="Tabaka, Mitindo & Zana za Ramani"
+              aria-label="Tabaka na Zana"
             >
-              <Layers className="w-4 h-4 text-orange-400" />
-              <span>Tabaka</span>
+              <Layers className="w-4 h-4 text-orange-400 shrink-0" />
+              <span className="hidden sm:inline">Tabaka</span>
+              {(offlineStatus.isOffline || layers.showDaladalaRoutes || layers.showHeatmap || isMeasuring) && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-neutral-950" />
+              )}
             </button>
           </div>
 
-          {/* Category Filter Strip + Traffic + BRT + Hotspots */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pointer-events-auto pb-0.5">
-            <div className="md:hidden shrink-0">
-              <GeoLibreBasemapPillBar basemap={basemap} onChange={setBasemap} compact />
-            </div>
-            <button
-              type="button"
-              onClick={() => setLayers((prev) => ({ ...prev, showTraffic: !prev.showTraffic }))}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-all cursor-pointer flex items-center gap-1.5 ${
-                layers.showTraffic
-                  ? 'bg-emerald-600 border-emerald-500 text-white shadow-md'
-                  : 'bg-neutral-950/85 border-white/15 text-neutral-300 hover:text-white'
-              }`}
-            >
-              <Activity className="w-3.5 h-3.5 shrink-0" />
-              <span>Live Traffic</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsReportModalOpen(true)}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border bg-amber-600/90 border-amber-500 text-white hover:bg-amber-500 transition-all cursor-pointer flex items-center gap-1.5 shadow-md"
-            >
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>Ripoti Hali</span>
-            </button>
+          {/* Row 2: Single Slim Horizontal Quick-Filter Strip */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pointer-events-auto">
             {CATEGORY_CHIPS.map((cat) => {
               const active = categoryFilter === cat.id;
               return (
@@ -1857,159 +1924,62 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
                   key={cat.id}
                   type="button"
                   onClick={() => setCategoryFilter(cat.id)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                  className={`h-8 px-3 rounded-full text-[11.5px] font-semibold whitespace-nowrap shrink-0 border backdrop-blur-md transition-all cursor-pointer shadow-sm ${
                     active
-                      ? 'bg-orange-600 border-orange-500 text-white shadow-md'
-                      : 'bg-neutral-950/85 border-white/15 text-neutral-300 hover:text-white'
+                      ? 'bg-orange-600 border-orange-500 text-white'
+                      : 'bg-neutral-950/80 border-white/12 text-neutral-200 hover:bg-neutral-900 hover:text-white'
                   }`}
                 >
                   {cat.label}
                 </button>
               );
             })}
-            <button
-              type="button"
-              onClick={() => setLayers((prev) => ({ ...prev, openVendorsOnly: !prev.openVendorsOnly }))}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-all cursor-pointer flex items-center gap-1.5 ${
-                layers.openVendorsOnly
-                  ? 'bg-emerald-600 border-emerald-500 text-white shadow-md'
-                  : 'bg-neutral-950/85 border-white/15 text-neutral-300 hover:text-white'
-              }`}
-            >
-              <span>Wazi Tu (<span className="tabular-nums">{counts.openVendors}</span>)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setLayers((prev) => ({ ...prev, showDaladalaRoutes: !prev.showDaladalaRoutes }))}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-all cursor-pointer flex items-center gap-1.5 ${
-                layers.showDaladalaRoutes
-                  ? 'bg-sky-600 border-sky-500 text-white shadow-md'
-                  : 'bg-neutral-950/85 border-white/15 text-neutral-300 hover:text-white'
-              }`}
-            >
-              <Bus className="w-3.5 h-3.5 shrink-0" />
-              <span>BRT / Daladala</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setLayers((prev) => ({ ...prev, showHeatmap: !prev.showHeatmap }))}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-all cursor-pointer flex items-center gap-1.5 ${
-                layers.showHeatmap
-                  ? 'bg-rose-600 border-rose-500 text-white shadow-md'
-                  : 'bg-neutral-950/85 border-white/15 text-neutral-300 hover:text-white'
-              }`}
-            >
-              <Flame className="w-3.5 h-3.5 shrink-0" />
-              <span>Hotspots 3D</span>
-            </button>
-          </div>
 
-          {/* Utility Row: Saved Places, Nearby Essentials (Petroli/Hospitali/ATM), Distance Ruler, Share */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pointer-events-auto">
-            <button
-              type="button"
-              onClick={() => {
-                if (homePlace) {
-                  startRoutePlanning({
-                    lat: homePlace.lat,
-                    lng: homePlace.lng,
-                    name: homePlace.label,
-                    address: homePlace.address,
-                  });
-                } else {
-                  setIsSavedPlacesOpen(true);
-                }
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-neutral-950/85 border border-white/15 text-[11px] font-bold text-neutral-200 hover:text-white hover:bg-neutral-900 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Home className="w-3.5 h-3.5 text-orange-400" />
-              <span>{homePlace ? 'Nyumbani' : 'Weka Nyumbani'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (workPlace) {
-                  startRoutePlanning({
-                    lat: workPlace.lat,
-                    lng: workPlace.lng,
-                    name: workPlace.label,
-                    address: workPlace.address,
-                  });
-                } else {
-                  setIsSavedPlacesOpen(true);
-                }
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-neutral-950/85 border border-white/15 text-[11px] font-bold text-neutral-200 hover:text-white hover:bg-neutral-900 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Briefcase className="w-3.5 h-3.5 text-sky-400" />
-              <span>{workPlace ? 'Kazini' : 'Weka Kazini'}</span>
-            </button>
+            <span className="w-px h-4 bg-white/25 shrink-0 mx-0.5" aria-hidden="true" />
+
             <button
               type="button"
               onClick={() => handleToggleEssentials('fuel')}
-              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`h-8 px-2.5 rounded-full border text-[11.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 backdrop-blur-md cursor-pointer transition-all ${
                 activeEssentialKind === 'fuel'
                   ? 'bg-amber-600 border-amber-500 text-white'
-                  : 'bg-neutral-950/85 border-white/15 text-neutral-200 hover:text-white'
+                  : 'bg-neutral-950/80 border-white/12 text-neutral-200 hover:text-white'
               }`}
             >
-              <Fuel className="w-3.5 h-3.5 text-amber-400" />
+              <Fuel className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>Petroli</span>
             </button>
             <button
               type="button"
               onClick={() => handleToggleEssentials('hospital')}
-              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`h-8 px-2.5 rounded-full border text-[11.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 backdrop-blur-md cursor-pointer transition-all ${
                 activeEssentialKind === 'hospital'
                   ? 'bg-rose-600 border-rose-500 text-white'
-                  : 'bg-neutral-950/85 border-white/15 text-neutral-200 hover:text-white'
+                  : 'bg-neutral-950/80 border-white/12 text-neutral-200 hover:text-white'
               }`}
             >
-              <HeartPulse className="w-3.5 h-3.5 text-rose-400" />
+              <HeartPulse className="w-3.5 h-3.5 text-rose-400 shrink-0" />
               <span>Hospitali</span>
             </button>
             <button
               type="button"
               onClick={() => handleToggleEssentials('atm')}
-              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`h-8 px-2.5 rounded-full border text-[11.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 backdrop-blur-md cursor-pointer transition-all ${
                 activeEssentialKind === 'atm'
                   ? 'bg-emerald-600 border-emerald-500 text-white'
-                  : 'bg-neutral-950/85 border-white/15 text-neutral-200 hover:text-white'
+                  : 'bg-neutral-950/80 border-white/12 text-neutral-200 hover:text-white'
               }`}
             >
-              <Landmark className="w-3.5 h-3.5 text-emerald-400" />
-              <span>ATM / Benki</span>
+              <Landmark className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>ATM</span>
             </button>
             <button
               type="button"
-              onClick={() => {
-                setIsMeasuring((m) => {
-                  const next = !m;
-                  if (next) {
-                    setMeasurePoints([{ lat: userPos.lat, lng: userPos.lng }]);
-                    toast.info('Gusa pointi kwenye ramani kupima umbali na nauli.');
-                  } else {
-                    setMeasurePoints([]);
-                  }
-                  return next;
-                });
-              }}
-              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                isMeasuring
-                  ? 'bg-amber-500 border-amber-400 text-neutral-950'
-                  : 'bg-neutral-950/85 border-white/15 text-neutral-200 hover:text-white'
-              }`}
+              onClick={() => setIsReportModalOpen(true)}
+              className="h-8 px-2.5 rounded-full border bg-amber-600/90 border-amber-500/80 text-white hover:bg-amber-500 text-[11.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 backdrop-blur-md cursor-pointer transition-all"
             >
-              <Ruler className="w-3.5 h-3.5" />
-              <span>Pima Umbali</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleShareLocation}
-              className="px-2.5 py-1.5 rounded-lg bg-neutral-950/85 border border-white/15 text-[11px] font-bold text-neutral-200 hover:text-white hover:bg-neutral-900 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Share2 className="w-3.5 h-3.5 text-sky-400" />
-              <span>Shiriki</span>
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>Ripoti</span>
             </button>
           </div>
         </div>
@@ -2056,28 +2026,52 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
         )}
       </div>
 
-      {/* Right Navigation Controls Rail */}
+      {/* Sleek Compact Right Navigation Controls (Grouped Google/Apple Maps Style) */}
       <div
-        className={`absolute right-3 z-20 flex flex-col gap-1.5 ${
-          isNavActive ? 'top-36' : 'top-40'
+        className={`absolute right-2.5 sm:right-3 z-20 flex flex-col items-center gap-2 ${
+          isNavActive ? 'top-36' : 'top-[106px]'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => mapRef.current?.zoomIn()}
-          className="w-10 h-10 rounded-xl bg-neutral-950/90 border border-white/15 flex items-center justify-center text-white hover:bg-neutral-900 cursor-pointer shadow-lg"
-          title="Zoom In"
-        >
-          <Plus className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => mapRef.current?.zoomOut()}
-          className="w-10 h-10 rounded-xl bg-neutral-950/90 border border-white/15 flex items-center justify-center text-white hover:bg-neutral-900 cursor-pointer shadow-lg"
-          title="Zoom Out"
-        >
-          <Minus className="w-4 h-4" />
-        </button>
+        {/* Auto-appearing Compass (only when rotated) */}
+        {Math.abs(bearing) > 2 && (
+          <button
+            type="button"
+            onClick={() => mapRef.current?.easeTo({ bearing: 0, duration: 400 })}
+            className="w-10 h-10 rounded-full bg-neutral-950/88 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-neutral-900 active:scale-95 cursor-pointer shadow-lg transition-transform"
+            title="Kaskazini (Reset North)"
+            aria-label="Kaskazini"
+          >
+            <Compass
+              className="w-4 h-4 text-sky-400 transition-transform"
+              style={{ transform: `rotate(${-bearing}deg)` }}
+            />
+          </button>
+        )}
+
+        {/* Joined Zoom Capsule (+ / −) */}
+        <div className="flex flex-col rounded-2xl bg-neutral-950/88 backdrop-blur-md border border-white/15 shadow-lg overflow-hidden">
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomIn()}
+            className="w-10 h-9 flex items-center justify-center text-white hover:bg-white/10 active:bg-white/15 cursor-pointer transition-colors"
+            title="Zoom In"
+            aria-label="Zoom In"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+          <div className="h-px bg-white/15 mx-2" />
+          <button
+            type="button"
+            onClick={() => mapRef.current?.zoomOut()}
+            className="w-10 h-9 flex items-center justify-center text-white hover:bg-white/10 active:bg-white/15 cursor-pointer transition-colors"
+            title="Zoom Out"
+            aria-label="Zoom Out"
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* GPS Locate */}
         <button
           type="button"
           onClick={() => {
@@ -2089,65 +2083,46 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
             }
           }}
           disabled={isLocating}
-          className={`w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer shadow-lg ${
+          className={`w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center active:scale-95 cursor-pointer shadow-lg transition-transform ${
             followCamera
               ? 'bg-emerald-600 border-emerald-500 text-white'
-              : 'bg-neutral-950/90 border-white/15 text-orange-400 hover:bg-neutral-900'
+              : 'bg-neutral-950/88 border-white/15 text-orange-400 hover:bg-neutral-900'
           }`}
           title="Lenga GPS Yangu"
+          aria-label="Lenga GPS Yangu"
         >
           {isLocating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Navigation className="w-4 h-4" />}
         </button>
-        <button
-          type="button"
-          onClick={() => setProjection((p) => (p === 'globe' ? 'mercator' : 'globe'))}
-          className={`w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer shadow-lg ${
-            projection === 'globe'
-              ? 'bg-sky-600 border-sky-500 text-white'
-              : 'bg-neutral-950/90 border-white/15 text-neutral-300'
-          }`}
-          title={projection === 'globe' ? 'Globe 3D (Bofya kwenda Mercator)' : 'Mercator (Bofya kwenda Globe)'}
-        >
-          <Globe className="w-4 h-4" />
-        </button>
+
+        {/* Single 3D / 2D Toggle */}
         <button
           type="button"
           onClick={() => {
-            const next = pitch > 10 ? 0 : 52;
-            setPitch(next);
-            mapRef.current?.easeTo({ pitch: next, duration: 400 });
+            const going3D = pitch <= 10;
+            const nextPitch = going3D ? 58 : 0;
+            setPitch(nextPitch);
+            if (going3D) {
+              setLayers((prev) => ({ ...prev, show3DBuildings: true }));
+              const map = mapRef.current;
+              const currentZoom = typeof map?.getZoom === 'function' ? map.getZoom() : 15;
+              map?.easeTo({
+                pitch: nextPitch,
+                ...(currentZoom < 14.6 ? { zoom: 15.2 } : {}),
+                duration: 450,
+              });
+            } else {
+              mapRef.current?.easeTo({ pitch: 0, duration: 400 });
+            }
           }}
-          className={`w-10 h-10 rounded-xl border flex flex-col items-center justify-center text-[10px] font-black cursor-pointer shadow-lg ${
+          className={`w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center text-[11px] font-black active:scale-95 cursor-pointer shadow-lg transition-transform ${
             pitch > 10
               ? 'bg-orange-600 border-orange-500 text-white'
-              : 'bg-neutral-950/90 border-white/15 text-neutral-300'
+              : 'bg-neutral-950/88 border-white/15 text-neutral-200 hover:bg-neutral-900'
           }`}
           title="Badili 3D / 2D"
+          aria-label="Badili 3D au 2D"
         >
           <span>{pitch > 10 ? '3D' : '2D'}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => mapRef.current?.easeTo({ bearing: 0, duration: 400 })}
-          className="w-10 h-10 rounded-xl bg-neutral-950/90 border border-white/15 flex items-center justify-center text-white hover:bg-neutral-900 cursor-pointer shadow-lg"
-          title="Kaskazini (Reset North)"
-        >
-          <Compass
-            className="w-4 h-4 text-sky-400 transition-transform"
-            style={{ transform: `rotate(${-bearing}deg)` }}
-          />
-        </button>
-        <button
-          type="button"
-          onClick={() => setLayers((prev) => ({ ...prev, show3DBuildings: !prev.show3DBuildings }))}
-          className={`w-10 h-10 rounded-xl border flex items-center justify-center cursor-pointer shadow-lg ${
-            layers.show3DBuildings
-              ? 'bg-indigo-600 border-indigo-500 text-white'
-              : 'bg-neutral-950/90 border-white/15 text-neutral-400'
-          }`}
-          title="Majengo ya 3D"
-        >
-          <Building2 className="w-4 h-4" />
         </button>
       </div>
 
@@ -2590,21 +2565,21 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
         !droppedPin &&
         !routeDestination &&
         !isNavActive && (
-          <div className="absolute bottom-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 bg-neutral-950/90 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-2.5 shadow-2xl">
-            <div className="flex flex-wrap items-center gap-4 text-xs">
-              <span className="font-bold text-emerald-400 tabular-nums">
+          <div className="absolute bottom-2.5 left-2.5 right-2.5 sm:bottom-3 sm:left-3 sm:right-3 z-20 flex items-center justify-between gap-2 bg-neutral-950/90 backdrop-blur-md border border-white/15 rounded-2xl px-3 py-2 sm:px-4 sm:py-2.5 shadow-2xl">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] sm:text-xs min-w-0">
+              <span className="font-bold text-emerald-400 tabular-nums whitespace-nowrap">
                 {counts.openVendors} Wazi
               </span>
-              <span className="font-bold text-neutral-400 tabular-nums">
+              <span className="font-semibold text-neutral-400 tabular-nums whitespace-nowrap">
                 {counts.closedVendors} Imefungwa
               </span>
-              <span className="flex items-center gap-1.5 font-bold text-amber-400 tabular-nums">
-                <Car className="w-3.5 h-3.5" />
-                {counts.onlineDrivers} Online · {counts.busyDrivers} Busy
+              <span className="flex items-center gap-1 font-bold text-amber-400 tabular-nums whitespace-nowrap">
+                <Car className="w-3.5 h-3.5 shrink-0" />
+                {counts.onlineDrivers} Online
               </span>
               {counts.roadReports > 0 && (
-                <span className="flex items-center gap-1 font-bold text-rose-400 tabular-nums">
-                  <AlertTriangle className="w-3.5 h-3.5" />
+                <span className="flex items-center gap-1 font-bold text-rose-400 tabular-nums whitespace-nowrap">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                   {counts.roadReports} Matukio
                 </span>
               )}
@@ -2622,10 +2597,10 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
                   });
                   onClose();
                 }}
-                className="px-3.5 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 active:scale-[0.98] text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-all"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>Tumia Eneo Hili</span>
+                <span>Tumia Eneo</span>
               </button>
             )}
           </div>
@@ -3004,6 +2979,90 @@ export const PapoMapExplorerModal: React.FC<PapoMapExplorerModalProps> = ({
         onProjectionChange={setProjection}
         isMapboxEnabled={useMapbox}
         onOpenOfflineManager={() => setIsOfflineManagerOpen(true)}
+        extraTopSection={
+          <div className="space-y-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-400 block">
+              Zana & Njia za Haraka
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsLayerDrawerOpen(false);
+                  if (homePlace) {
+                    startRoutePlanning({
+                      lat: homePlace.lat,
+                      lng: homePlace.lng,
+                      name: homePlace.label,
+                      address: homePlace.address,
+                    });
+                  } else {
+                    setIsSavedPlacesOpen(true);
+                  }
+                }}
+                className="h-10 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <Home className="w-4 h-4 text-orange-400 shrink-0" />
+                <span className="truncate">{homePlace ? 'Nyumbani' : 'Weka Nyumbani'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsLayerDrawerOpen(false);
+                  if (workPlace) {
+                    startRoutePlanning({
+                      lat: workPlace.lat,
+                      lng: workPlace.lng,
+                      name: workPlace.label,
+                      address: workPlace.address,
+                    });
+                  } else {
+                    setIsSavedPlacesOpen(true);
+                  }
+                }}
+                className="h-10 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <Briefcase className="w-4 h-4 text-sky-400 shrink-0" />
+                <span className="truncate">{workPlace ? 'Kazini' : 'Weka Kazini'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsLayerDrawerOpen(false);
+                  setIsMeasuring((m) => {
+                    const next = !m;
+                    if (next) {
+                      setMeasurePoints([{ lat: userPos.lat, lng: userPos.lng }]);
+                      toast.info('Gusa pointi kwenye ramani kupima umbali na nauli.');
+                    } else {
+                      setMeasurePoints([]);
+                    }
+                    return next;
+                  });
+                }}
+                className={`h-10 px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
+                  isMeasuring
+                    ? 'bg-amber-500 border-amber-400 text-neutral-950'
+                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-white'
+                }`}
+              >
+                <Ruler className="w-4 h-4 shrink-0" />
+                <span className="truncate">Pima Umbali</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsLayerDrawerOpen(false);
+                  handleShareLocation();
+                }}
+                className="h-10 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <Share2 className="w-4 h-4 text-sky-400 shrink-0" />
+                <span className="truncate">Shiriki Eneo</span>
+              </button>
+            </div>
+          </div>
+        }
       />
 
       <OfflineMapManagerModal

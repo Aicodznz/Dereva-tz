@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, query, where, onSnapshot, getDocs, limit, orderBy, addDoc, serverTimestamp } from 'firebase/firestore';
 import { VendorProfile, Product } from '../types';
@@ -9,7 +10,7 @@ import { Skeleton } from './ui/Skeleton';
 import { 
   Utensils, ShoppingCart, Pill, Package, Car, Scissors, Hotel, Star, 
   Search, Bell, MapPin, ChevronRight, ChevronLeft, Megaphone, ShoppingBag, Tag, Plus, ShoppingBasket,
-  FileText, Smartphone, Box, Dog, Bus, Sparkles, Wrench, Key, Camera, Home, Printer, Ticket, Wallet,
+  FileText, Smartphone, Box, Dog, Bus, BusFront, Sparkles, Wrench, Key, Camera, Home, Printer, Ticket, Wallet,
   ScanFace, Mic, X, LayoutGrid
 } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -80,6 +81,20 @@ export default function CustomerDashboard() {
     window.addEventListener('open_papomap_modal', handleOpenPapoMap);
     return () => window.removeEventListener('open_papomap_modal', handleOpenPapoMap);
   }, []);
+
+  React.useEffect(() => {
+    if (!isAllServicesOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsAllServicesOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isAllServicesOpen]);
   const [isMapViewOnly, setIsMapViewOnly] = useState(false);
   const [selectedVendorId, setSelectedVendorId] = useState<string | undefined>(undefined);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
@@ -752,7 +767,7 @@ export default function CustomerDashboard() {
     { id: 'papopay', label: 'PapoPay', fullLabel: 'PapoPay', icon: Wallet, category: 'papopay' },
     { id: 'dawa', label: 'Dawa', fullLabel: 'PapoMed', icon: Pill, category: 'pharmacy' },
     { id: 'vifurushi', label: 'Vifurushi', fullLabel: 'PapoSend', icon: Package, category: 'parcel' },
-    { id: 'daladala', label: 'Daladala', fullLabel: 'PapoDaladala', icon: Bus, category: 'daladala' },
+    { id: 'daladala', label: 'Daladala', fullLabel: 'PapoDaladala', icon: BusFront, category: 'daladala' },
     { id: 'bus_ticket', label: 'Mabasi', fullLabel: 'PapoBus', icon: Bus, category: 'bus_ticket' },
     { id: 'saluni', label: 'Saluni', fullLabel: 'PapoStyle', icon: Scissors, category: 'salon' },
     { id: 'fundi', label: 'Mafundi', fullLabel: 'PapoFix', icon: Wrench, category: 'handyman' },
@@ -762,7 +777,7 @@ export default function CustomerDashboard() {
     { id: 'car_rental', label: 'Magari', fullLabel: 'PapoRent', icon: Key, category: 'taxi' },
     { id: 'maduka', label: 'Maduka', fullLabel: 'PapoMall', icon: ShoppingBag, category: 'ecommerce' },
     { id: 'supersplat', label: 'Papo3D', fullLabel: 'Papo3D Tour', icon: Box, category: 'supersplat' },
-    { id: 'ramani', label: 'Ramani', fullLabel: 'PapoMap', icon: MapPin, category: 'all' },
+    { id: 'ramani', label: 'Ramani', fullLabel: 'PapoMap', icon: MapPin, category: 'map' },
   ];
 
   const getCategoryIcon = (category?: string) => {
@@ -1106,7 +1121,7 @@ export default function CustomerDashboard() {
   };
 
   return (
-    <div className={`pb-6 space-y-5 sm:space-y-6 ${isRTL ? 'text-right' : 'text-left'}`}>
+    <div className={`pb-1 sm:pb-6 space-y-2.5 sm:space-y-5 ${isRTL ? 'text-right' : 'text-left'}`}>
 
       {isLocationPickerOpen && (
         <LocationPicker 
@@ -1317,7 +1332,7 @@ export default function CustomerDashboard() {
       {/* 3. CLEAN SYMMETRIC SERVICE GRID (3x3 on Mobile + Full Grid on Desktop) */}
       <section>
         {/* Mobile 3x3 Grid: Top 8 + "Zote" */}
-        <div className="grid grid-cols-3 gap-2.5 sm:hidden">
+        <div className="grid grid-cols-3 gap-2 sm:hidden">
           {visibleServices.slice(0, 8).map((service, idx) => renderServiceTile(service, idx))}
           <button
             type="button"
@@ -1396,7 +1411,7 @@ export default function CustomerDashboard() {
         : vendorModeState.isHybrid
         ? vendorModeState.hybrid.showAllVendorsSection || Boolean(primarySingleVendor)
         : !(vendorModeState.singleVendor.restrictCatalogToPrimary && primarySingleVendor)) && (
-      <section className="space-y-3">
+      <section className="space-y-1.5 sm:space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-[17px] sm:text-xl font-bold text-neutral-900 dark:text-white tracking-tight">
             {vendorModeState.isHybrid
@@ -1415,7 +1430,7 @@ export default function CustomerDashboard() {
         </div>
 
         {/* Clean Category Filter Chips */}
-        <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar -mx-3 px-3 sm:mx-0 sm:px-0">
+        <div className="flex gap-1.5 sm:gap-2 overflow-x-auto pb-0.5 no-scrollbar -mx-2 px-2 sm:mx-0 sm:px-0">
           <button
             type="button"
             onClick={() => setSelectedCategory(null)}
@@ -1448,7 +1463,7 @@ export default function CustomerDashboard() {
 
         <div
           ref={storeScrollRef}
-          className="flex flex-nowrap overflow-x-auto gap-3 pb-1 no-scrollbar -mx-3 px-3 sm:mx-0 sm:px-0 snap-x snap-mandatory"
+          className="flex flex-nowrap overflow-x-auto gap-2 sm:gap-3 pb-0.5 no-scrollbar -mx-2 px-2 sm:mx-0 sm:px-0 snap-x snap-mandatory"
         >
           {isLoading ? (
             Array(3).fill(0).map((_, i) => (
@@ -1646,7 +1661,7 @@ export default function CustomerDashboard() {
       )}
 
       {/* 5. Popular Products (Clean balanced cards, zero giant AR overlay, no awkward white voids) */}
-      <section className="space-y-3">
+      <section className="space-y-1.5 sm:space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-[17px] sm:text-xl font-bold text-neutral-900 dark:text-white tracking-tight">
             {vendorModeState.isSingleVendor && primarySingleVendor
@@ -1846,7 +1861,7 @@ export default function CustomerDashboard() {
         : vendorModeState.isHybrid
         ? vendorModeState.hybrid.showAllVendorsSection || Boolean(primarySingleVendor)
         : !(vendorModeState.singleVendor.restrictCatalogToPrimary && primarySingleVendor)) && (
-      <section className="space-y-3">
+      <section className="space-y-1.5 sm:space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-[17px] sm:text-xl font-bold text-neutral-900 dark:text-white tracking-tight">
             {vendorModeState.isHybrid
@@ -1862,7 +1877,7 @@ export default function CustomerDashboard() {
           </Link>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
           {isLoading ? (
             Array(3).fill(0).map((_, i) => (
               <Skeleton key={`pop-skele-${i}`} className="h-[88px] rounded-2xl" />
@@ -1946,8 +1961,9 @@ export default function CustomerDashboard() {
       )}
 
       {/* Maintenance alert modal */}
-      <AnimatePresence>
-        {maintenanceService && (
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence>
+          {maintenanceService && (
           <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
             {/* Backdrop wrapper */}
             <motion.div
@@ -2009,7 +2025,9 @@ export default function CustomerDashboard() {
             </motion.div>
           </div>
         )}
-      </AnimatePresence>
+        </AnimatePresence>,
+        document.body
+      )}
 
       {/* PapoPay Biometric Face Registration Modal */}
       <FaceRegistrationModal
@@ -2026,64 +2044,109 @@ export default function CustomerDashboard() {
         }}
       />
 
-      {/* All Services Bottom Sheet Modal */}
-      <AnimatePresence>
-        {isAllServicesOpen && (
-          <div className="fixed inset-0 z-[260] flex items-end sm:items-center justify-center">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setIsAllServicesOpen(false)}
-              className="absolute inset-0 bg-black/50 backdrop-blur-xs"
-            />
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-              className="relative z-10 w-full sm:max-w-lg max-h-[82vh] bg-[#f6f7f9] dark:bg-neutral-950 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
-              style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
-            >
-              <div className="flex items-center justify-between px-4 py-3.5 bg-white dark:bg-neutral-900 border-b border-neutral-200/70 dark:border-white/10">
-                <h3 className="text-base font-bold text-neutral-900 dark:text-white">
-                  {t('all_services')}
-                </h3>
-                <button
-                  type="button"
+      {/* All Services Bottom Sheet Modal (portaled above header, bottom nav & Papo Hero mascot) */}
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence>
+          {isAllServicesOpen && (() => {
+            const needsHubBalanceTile = visibleServices.length % 3 === 2;
+            const totalDisplayed = visibleServices.length + (needsHubBalanceTile ? 1 : 0);
+            return (
+              <div
+                className="fixed inset-0 z-[300] flex items-end sm:items-center justify-center"
+                role="dialog"
+                aria-modal="true"
+                aria-label={t('all_services')}
+              >
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
                   onClick={() => setIsAllServicesOpen(false)}
-                  className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-white/10 flex items-center justify-center text-neutral-600 dark:text-neutral-300 cursor-pointer"
-                  aria-label="Funga"
+                  className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
+                />
+                <motion.div
+                  initial={{ y: '100%' }}
+                  animate={{ y: 0 }}
+                  exit={{ y: '100%' }}
+                  transition={{ type: 'spring', damping: 30, stiffness: 320 }}
+                  className="relative z-10 w-full sm:max-w-lg max-h-[86dvh] bg-[#f6f7f9] dark:bg-neutral-950 rounded-t-[28px] sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
                 >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              <div className="p-4 overflow-y-auto space-y-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsAllServicesOpen(false);
-                    setIsPersonalShopperOpen(true);
-                  }}
-                  className="w-full flex items-center justify-between px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-3">
-                    <ShoppingBasket className="w-5 h-5" />
-                    <div className="text-left">
-                      <p className="text-sm font-bold leading-tight">Ninunulie Sokoni</p>
-                      <p className="text-[11px] text-emerald-100">Tuandikie orodha tukununulie</p>
+                  {/* Grab handle + Crisp Header */}
+                  <div className="shrink-0 bg-white dark:bg-neutral-900 border-b border-neutral-200/75 dark:border-white/10 shadow-[0_1px_8px_rgba(0,0,0,0.04)]">
+                    <div className="flex justify-center pt-2.5 pb-1 sm:hidden">
+                      <span className="w-10 h-1 rounded-full bg-neutral-300 dark:bg-neutral-700" />
+                    </div>
+                    <div className="flex items-center justify-between px-4 sm:px-5 pt-2 sm:pt-4 pb-3.5">
+                      <div>
+                        <h3 className="text-[17px] font-bold text-neutral-900 dark:text-white leading-tight">
+                          {t('all_services')}
+                        </h3>
+                        <p className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 mt-0.5">
+                          {totalDisplayed} huduma za haraka
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsAllServicesOpen(false)}
+                        className="w-9 h-9 rounded-full bg-neutral-100 hover:bg-neutral-200 dark:bg-white/10 dark:hover:bg-white/20 flex items-center justify-center text-neutral-600 dark:text-neutral-200 active:scale-95 transition-all cursor-pointer"
+                        aria-label="Funga"
+                      >
+                        <X className="w-4 h-4" strokeWidth={2.3} />
+                      </button>
                     </div>
                   </div>
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {visibleServices.map((service, idx) => renderServiceTile(service, idx, true))}
-                </div>
+
+                  {/* Scrollable content (hidden scrollbar keeps 3-column grid symmetric) */}
+                  <div
+                    className="flex-1 overflow-y-auto overscroll-contain no-scrollbar p-4 space-y-3"
+                    style={{ paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAllServicesOpen(false);
+                        setIsPersonalShopperOpen(true);
+                      }}
+                      className="w-full flex items-center justify-between px-4 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white shadow-sm transition-all cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                          <ShoppingBasket className="w-5 h-5" />
+                        </div>
+                        <div className="text-left min-w-0">
+                          <p className="text-sm font-bold leading-tight truncate">Ninunulie Sokoni</p>
+                          <p className="text-[11px] text-emerald-50/90 truncate">Tuandikie orodha tukununulie</p>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 shrink-0" />
+                    </button>
+
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {visibleServices.map((service, idx) => renderServiceTile(service, idx, true))}
+                      {needsHubBalanceTile && (
+                        <Link
+                          to="/services"
+                          onClick={() => setIsAllServicesOpen(false)}
+                          className="flex flex-col items-center justify-center text-center gap-2 py-3.5 px-2 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200/70 dark:border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.03)] hover:shadow-[0_6px_18px_rgba(0,0,0,0.07)] hover:border-orange-500/25 active:scale-[0.97] transition-all group cursor-pointer w-full min-h-[92px]"
+                        >
+                          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-orange-50 dark:bg-orange-500/15 flex items-center justify-center relative transition-transform duration-200 group-hover:scale-105 group-active:scale-95">
+                            <Sparkles className="w-6 h-6 text-orange-600 dark:text-orange-400" strokeWidth={2} />
+                          </div>
+                          <span className="font-semibold text-[12px] text-neutral-800 dark:text-neutral-200 leading-tight whitespace-nowrap truncate max-w-full">
+                            Zaidi
+                          </span>
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                </motion.div>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+            );
+          })()}
+        </AnimatePresence>,
+        document.body
+      )}
 
       {/* App/Web Ninunulie Sokoni (Personal Shopper) Modal */}
       <PersonalShopperModal

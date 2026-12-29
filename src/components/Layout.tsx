@@ -87,7 +87,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
     <div className={`${isLockedShell ? 'h-screen h-[100dvh] w-full overflow-hidden fixed inset-0 overscroll-none' : 'min-h-screen overflow-x-clip'} ${isDarkBackgroundRoute ? 'bg-[#0a0a0f] text-white animate-fade-in' : 'bg-[#f6f7f9] dark:bg-[#0a0a0f] text-neutral-900 dark:text-[#f0eeff]'} flex flex-col font-sans selection:bg-orange-100 dark:selection:bg-orange-900/30 selection:text-orange-900 ${isRTL ? 'font-arabic' : ''}`}>
       {!isVendorOrAdmin && !isDriverUser && !isLockedShell && !isCarRentalRoute && !isDaladalaRoute && <Header />}
 
-      <main className={`flex-1 min-h-0 ${isLockedShell ? 'h-full w-full overflow-hidden overscroll-none p-0' : `max-w-[2400px] mx-auto w-full ${isFullWidthPage ? 'px-0 pt-0' : 'px-3 sm:px-4 md:px-6 pt-2.5 md:pt-4 pb-24 md:pb-16'} relative z-10`}`}>
+      <main className={`flex-1 min-h-0 ${isLockedShell ? 'h-full w-full overflow-hidden overscroll-none p-0' : `max-w-[2400px] mx-auto w-full ${isFullWidthPage ? 'px-0 pt-0' : 'px-2 sm:px-4 md:px-6 pt-1.5 md:pt-4 pb-[calc(62px+0.75rem+env(safe-area-inset-bottom,0px))] md:pb-16'} relative z-10`}`}>
         <ErrorBoundary
           variant="inline"
           resetKey={location.pathname}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -128,11 +129,11 @@ export default function PersonalShopperModal({
     }
   };
 
-  return (
+  const modalContent = (
     <AnimatePresence>
       {isOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4"
+          className="fixed inset-0 z-[310] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Ninunulie Sokoni"
@@ -142,7 +143,7 @@ export default function PersonalShopperModal({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 30, scale: 0.98 }}
             transition={{ duration: 0.2 }}
-            className="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-white dark:bg-neutral-900 rounded-t-[2rem] sm:rounded-[2rem] shadow-2xl border border-neutral-200 dark:border-neutral-800"
+            className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto no-scrollbar bg-white dark:bg-neutral-900 rounded-t-[2rem] sm:rounded-[2rem] shadow-2xl border border-neutral-200 dark:border-neutral-800"
           >
             {/* Header */}
             <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-4 bg-white/95 dark:bg-neutral-900/95 backdrop-blur border-b border-neutral-100 dark:border-neutral-800 rounded-t-[2rem]">
@@ -371,4 +372,6 @@ export default function PersonalShopperModal({
       )}
     </AnimatePresence>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }
