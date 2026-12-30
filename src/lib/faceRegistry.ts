@@ -17,6 +17,7 @@ import {
   PalmQualityMetrics,
   PalmTemplateEntry
 } from './palmBiometrics';
+import { KIZINGITI_KIGANJA, KIZINGITI_USO } from './registrationValidation';
 
 export interface BiometricEnrollmentMeta {
   qualityScore: number;
@@ -783,10 +784,11 @@ export async function checkDuplicateBiometricServer(
     ownPhone?: string;
     maxDistance?: number;
   }
-): Promise<{ duplicate: boolean; existingCustomer?: RegisteredFaceCustomer }> {
+): Promise<{ duplicate: boolean; existingCustomer?: RegisteredFaceCustomer; maskedHint?: string }> {
   try {
     const endpoint = mode === 'face' ? '/api/biometrics/verify-face' : '/api/biometrics/verify-palm';
     const headers = await getBiometricRequestHeaders();
+    const normOwn = normalizeTzPhone(opts?.ownPhone || '');
     const res = await fetch(endpoint, {
       method: 'POST',
       headers,
@@ -794,21 +796,33 @@ export async function checkDuplicateBiometricServer(
         descriptor,
         handedness: opts?.handedness,
         purpose: 'duplicate_check',
-        maxDistance: opts?.maxDistance ?? (mode === 'face' ? 0.47 : 0.68),
+        ...(opts?.ownUid ? { excludeUid: opts.ownUid } : {}),
+        ...(normOwn ? { excludePhone: normOwn } : {}),
+        maxDistance: opts?.maxDistance ?? (mode === 'face' ? KIZINGITI_USO : KIZINGITI_KIGANJA),
       })
     });
     if (!res.ok) return { duplicate: false };
     const json = await res.json().catch(() => ({}));
-    if (!json?.matched || !json?.customer) return { duplicate: false };
+    if (!json?.matched) return { duplicate: false };
+
+    if (!json.customer) {
+      return {
+        duplicate: true,
+        maskedHint: typeof json.maskedHint === 'string' ? json.maskedHint : undefined,
+      };
+    }
 
     const matchedCust = scrubPrivateCustomerKeys(json.customer) as RegisteredFaceCustomer;
-    const normOwn = normalizeTzPhone(opts?.ownPhone || '');
     const isSameOwner =
       (opts?.ownUid && (matchedCust.id === opts.ownUid || matchedCust.uid === opts.ownUid)) ||
       (normOwn && matchedCust.normalizedPhone === normOwn);
 
     if (isSameOwner) return { duplicate: false };
-    return { duplicate: true, existingCustomer: matchedCust };
+    return {
+      duplicate: true,
+      existingCustomer: matchedCust,
+      maskedHint: typeof json.maskedHint === 'string' ? json.maskedHint : undefined,
+    };
   } catch {
     return { duplicate: false };
   }

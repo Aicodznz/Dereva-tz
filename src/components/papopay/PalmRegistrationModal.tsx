@@ -27,16 +27,13 @@ import { normalizeTzPhone } from '../../lib/faceBiometrics';
 import { safishaSimu, safishaNida, KIZINGITI_KIGANJA } from '../../lib/registrationValidation';
 import {
   averagePalmDescriptors,
-  ensurePalmModelsLoaded,
   extractPalmBiometrics,
-  matchPalmDescriptor,
   PALM_DESCRIPTOR_LENGTH,
   PALM_MODEL_VERSION,
   PalmTemplateEntry,
 } from '../../lib/palmBiometrics';
 import {
   isInvalidPlaceholderName,
-  loadRegisteredFaceCustomers,
   RegisteredFaceCustomer,
   saveEnrolledPalmCustomer,
 } from '../../lib/faceRegistry';
@@ -159,6 +156,19 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const readyFramesRef = useRef<number>(0);
+  const progressTimerRef = useRef<number | null>(null);
+  const completionTimerRef = useRef<number | null>(null);
+
+  const clearTimers = () => {
+    if (progressTimerRef.current !== null) {
+      window.clearTimeout(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+    if (completionTimerRef.current !== null) {
+      window.clearTimeout(completionTimerRef.current);
+      completionTimerRef.current = null;
+    }
+  };
 
   const speak = (text: string) => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -242,6 +252,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
+      clearTimers();
       setStep('info_form');
       setCapturedPhoto(null);
       setAnalysisProgress(0);
@@ -253,6 +264,12 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
       readyFramesRef.current = 0;
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      clearTimers();
+    };
+  }, []);
 
   const activeStage = PALM_CAPTURE_STAGES[stageIndex] || PALM_CAPTURE_STAGES[0];
 
@@ -392,35 +409,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
     const dominantHand = templates[0]?.handedness || (liveHandedness !== 'Unknown' ? liveHandedness : 'Right');
     const normPhone = normalizeTzPhone(phone);
 
-    // Check against other users to avoid duplicate different-account palm reuse
-    const existingCustomers = await loadRegisteredFaceCustomers().catch(() => []);
-    const existingMatch = matchPalmDescriptor(
-      averagedDescriptor,
-      existingCustomers.filter((c) => c.source !== 'demo' && c.hasPalmEnrolled),
-      0.68,
-      dominantHand === 'Any' ? undefined : dominantHand
-    );
-
-    if (existingMatch.matched && existingMatch.candidate) {
-      const matchedNorm = normalizeTzPhone(existingMatch.candidate.normalizedPhone || existingMatch.candidate.phone);
-      const isSameCustomer =
-        (uid && existingMatch.candidate.uid === uid) ||
-        (normPhone && matchedNorm === normPhone);
-
-      if (!isSameCustomer) {
-        setStep('camera_capture');
-        setStageIndex(0);
-        setCapturedTemplates([]);
-        setCaptureError(
-          `Kiganja hiki tayari kimesajiliwa kwa akaunti ya ${existingMatch.candidate.name}. Kila akaunti hutumia kiganja chake.`
-        );
-        speak('Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine.');
-        toast.error(`Tayari kimesajiliwa: ${existingMatch.candidate.name}`);
-        return;
-      }
-    }
-
-    // Authoritative server-side duplicate palm check before saving
+    // Authoritative server-side duplicate palm check before saving (fail-closed)
     try {
       const srvDupRes = await fetch('/api/auth/check-biometric-duplicate', {
         method: 'POST',
@@ -442,13 +431,26 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
           biometricExists: Boolean(srvDupJson.biometricExists),
         });
       }
-      if (srvDupJson?.biometricExists) {
+      if (!srvDupRes.ok || !srvDupJson?.ok) {
         setStep('camera_capture');
         setStageIndex(0);
         setCapturedTemplates([]);
         const msg = String(
-          srvDupJson.message || 'Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay.'
+          srvDupJson?.error || 'Imeshindwa kukagua usajili wa kiganja kwenye seva. Hakikisha una mtandao kisha jaribu tena.'
         );
+        setCaptureError(msg);
+        speak('Imeshindwa kukagua kiganja kwenye seva. Tafadhali jaribu tena.');
+        toast.error(msg, { duration: 6000 });
+        return;
+      }
+      if (srvDupJson.biometricExists) {
+        setStep('camera_capture');
+        setStageIndex(0);
+        setCapturedTemplates([]);
+        const hintSuffix = srvDupJson.maskedHint ? ` (${srvDupJson.maskedHint})` : '';
+        const msg = `${String(
+          srvDupJson.message || 'Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine ya PapoPay.'
+        )}${hintSuffix}`;
         setCaptureError(msg);
         speak('Kiganja hiki tayari kimesajiliwa kwenye akaunti nyingine.');
         toast.error(msg, { duration: 6000 });
@@ -456,7 +458,12 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
       }
     } catch {
       setStep('camera_capture');
-      setCaptureError('Imeshindwa kukagua kiganja kwenye seva. Jaribu tena.');
+      setStageIndex(0);
+      setCapturedTemplates([]);
+      const msg = 'Imeshindwa kukagua kiganja kwenye seva. Hakikisha una mtandao kisha jaribu tena.';
+      setCaptureError(msg);
+      speak('Hakuna muunganisho wa seva. Tafadhali jaribu tena.');
+      toast.error(msg, { duration: 6000 });
       return;
     }
 
@@ -469,7 +476,8 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
     setAnalysisProgress(25);
     speak('Tunahifadhi alama za kiganja chako kwa usalama wa PapoPay...');
 
-    setTimeout(() => setAnalysisProgress(65), 350);
+    clearTimers();
+    progressTimerRef.current = window.setTimeout(() => setAnalysisProgress(65), 350);
 
     try {
       const cleanNida = nidaNumber.replace(/\D/g, '');
@@ -497,13 +505,15 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
         setAsCurrentDeviceProfile,
       });
 
+      clearTimers();
       setAnalysisProgress(100);
+      stopCamera();
       setStep('completed');
       playPaymentChime();
       triggerHapticTap();
       speak(`Hongera ${fullName.split(' ')[0]}! Kiganja chako kimesajiliwa kwenye PapoPay Palm Pay.`);
 
-      setTimeout(() => {
+      completionTimerRef.current = window.setTimeout(() => {
         onSuccess({
           name: savedCustomer.name,
           phone: savedCustomer.phone,
@@ -517,6 +527,7 @@ export const PalmRegistrationModal: React.FC<PalmRegistrationModalProps> = ({
         });
       }, 1150);
     } catch (err: any) {
+      clearTimers();
       console.error('Palm enrollment error:', err);
       setStep('camera_capture');
       setCaptureError(err?.message || 'Imeshindwa kuhifadhi alama za kiganja. Jaribu tena.');

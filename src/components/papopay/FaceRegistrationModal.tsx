@@ -32,12 +32,9 @@ import { BiometricFaceCanvas, FaceTrackResult } from './BiometricFaceCanvas';
 import { toast } from 'sonner';
 import {
   averageDescriptors,
-  ensureFaceModelsLoaded,
   euclideanDistance,
   extractFaceBiometrics,
   FaceTemplateEntry,
-  matchFaceDescriptor,
-  maskBiometricOwnerHint,
   normalizeTzPhone
 } from '../../lib/faceBiometrics';
 import {
@@ -46,7 +43,6 @@ import {
   KIZINGITI_USO,
 } from '../../lib/registrationValidation';
 import {
-  loadRegisteredFaceCustomers,
   RegisteredFaceCustomer,
   saveEnrolledFaceCustomer
 } from '../../lib/faceRegistry';
@@ -188,6 +184,14 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
   const steadyFramesRef = useRef<number>(0);
   const stageBlinkBaseRef = useRef<number>(0);
   const prevOpenRef = useRef<boolean>(false);
+  const completionTimerRef = useRef<number | null>(null);
+
+  const clearCompletionTimer = () => {
+    if (completionTimerRef.current !== null) {
+      window.clearTimeout(completionTimerRef.current);
+      completionTimerRef.current = null;
+    }
+  };
 
   const speak = (text: string) => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -281,12 +285,16 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
       void prefetchFaceModels(true);
       speak('Karibu kwenye usajili wa uso wa PapoPay. Jaza taarifa zako kisha upige picha 5 za uhakika.');
     } else if (!isOpen) {
+      clearCompletionTimer();
       stopCamera();
     }
   }, [isOpen, initialName, initialPhone, initialNida]);
 
   useEffect(() => {
-    return () => stopCamera();
+    return () => {
+      clearCompletionTimer();
+      stopCamera();
+    };
   }, []);
 
   const hasSavedPhone = Boolean(skipPhoneIfSet && normalizeTzPhone(initialPhone).length >= 9);
@@ -372,35 +380,8 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
     speak('Inachanganua alama 128 za uso na kuhifadhi kwenye mfumo salama wa PapoPay.');
 
     try {
-      const existingCustomers = await loadRegisteredFaceCustomers();
       const myNormPhone = normalizeTzPhone(phone);
-      const otherCustomers = existingCustomers.filter(
-        (c) =>
-          c.isRegistered &&
-          c.hasFaceEnrolled !== false &&
-          (!uid || (c.id !== uid && c.uid !== uid)) &&
-          (!myNormPhone || !c.normalizedPhone || c.normalizedPhone !== myNormPhone)
-      );
-
       setAnalysisProgress(65);
-      const dupCheck = matchFaceDescriptor(centroid, otherCustomers, KIZINGITI_USO);
-      console.log('Uso ulio karibu zaidi (modal local):', {
-        id: dupCheck.candidate?.id ?? null,
-        umbali: dupCheck.distance,
-        kizingiti: KIZINGITI_USO,
-        matched: dupCheck.matched,
-      });
-      if (dupCheck.matched && dupCheck.candidate && dupCheck.distance < KIZINGITI_USO) {
-        setStep('camera_capture');
-        setStageIndex(0);
-        setCapturedTemplates([]);
-        const ownerHint = maskBiometricOwnerHint(dupCheck.candidate.name, dupCheck.candidate.phone);
-        const msg = `Tahadhari: Uso huu tayari umesajiliwa kwenye akaunti nyingine (${ownerHint}). Kila uso una akaunti yake.`;
-        setCaptureError(msg);
-        toast.error(msg, { duration: 6000 });
-        speak('Uso huu tayari umesajiliwa na mteja mwingine kwenye mfumo.');
-        return;
-      }
 
       // Server-side authoritative duplicate check (excludes current user's own UID & phone so re-enrollment works cleanly)
       try {
@@ -498,7 +479,8 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
         icon: '🎉'
       });
 
-      setTimeout(() => {
+      clearCompletionTimer();
+      completionTimerRef.current = window.setTimeout(() => {
         onSuccess({
           name: fullName.trim(),
           phone: phone.trim(),

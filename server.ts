@@ -2266,17 +2266,37 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       }
       const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
+      const purpose = typeof body.purpose === "string" ? body.purpose : undefined;
       const result = await verifyFaceProbeServer(dbAdmin, {
         descriptor: body.descriptor,
         customerId: typeof body.customerId === "string" ? body.customerId : undefined,
         targetUid: typeof body.targetUid === "string" ? body.targetUid : undefined,
         targetPhone: typeof body.targetPhone === "string" ? body.targetPhone : undefined,
+        excludeUid: typeof body.excludeUid === "string" ? body.excludeUid : undefined,
+        excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : undefined,
         terminalId: typeof body.terminalId === "string" ? body.terminalId : authRes.user.uid,
-        purpose: typeof body.purpose === "string" ? body.purpose : undefined,
+        purpose,
         maxDistance: typeof body.maxDistance === "number" ? body.maxDistance : undefined,
         callerUid: authRes.user.uid,
         callerIdToken,
       });
+      if (purpose === "duplicate_check") {
+        const rawName = String(result.customer?.name || "").trim();
+        const maskedName = rawName
+          ? `${rawName.slice(0, 1)}${"*".repeat(Math.min(4, Math.max(2, rawName.length - 1)))}`
+          : "Mteja";
+        const rawDigits = String(result.customer?.phone || result.customer?.normalizedPhone || "").replace(/\D/g, "");
+        const maskedPhone = rawDigits.length >= 6 ? `${rawDigits.slice(0, 4)}***${rawDigits.slice(-2)}` : rawDigits ? `***${rawDigits.slice(-2)}` : "";
+        return res.status(result.statusCode || 200).json({
+          ok: result.ok,
+          matched: Boolean(result.matched),
+          reasonCode: result.reasonCode,
+          reason: result.reason,
+          distance: result.distance,
+          confidencePct: result.confidencePct,
+          maskedHint: result.matched ? (maskedPhone ? `${maskedName} (${maskedPhone})` : maskedName) : undefined,
+        });
+      }
       return res.status(result.statusCode || 200).json(result);
     } catch (err: any) {
       return res.status(500).json({ ok: false, matched: false, reason: err?.message || "Biometric verification error" });
@@ -2292,18 +2312,38 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       }
       const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
       const body = req.body || {};
+      const purpose = typeof body.purpose === "string" ? body.purpose : undefined;
       const result = await verifyPalmProbeServer(dbAdmin, {
         descriptor: body.descriptor,
         handedness: body.handedness,
         customerId: typeof body.customerId === "string" ? body.customerId : undefined,
         targetUid: typeof body.targetUid === "string" ? body.targetUid : undefined,
         targetPhone: typeof body.targetPhone === "string" ? body.targetPhone : undefined,
+        excludeUid: typeof body.excludeUid === "string" ? body.excludeUid : undefined,
+        excludePhone: typeof body.excludePhone === "string" ? body.excludePhone : undefined,
         terminalId: typeof body.terminalId === "string" ? body.terminalId : authRes.user.uid,
-        purpose: typeof body.purpose === "string" ? body.purpose : undefined,
+        purpose,
         maxDistance: typeof body.maxDistance === "number" ? body.maxDistance : undefined,
         callerUid: authRes.user.uid,
         callerIdToken,
       });
+      if (purpose === "duplicate_check") {
+        const rawName = String(result.customer?.name || "").trim();
+        const maskedName = rawName
+          ? `${rawName.slice(0, 1)}${"*".repeat(Math.min(4, Math.max(2, rawName.length - 1)))}`
+          : "Mteja";
+        const rawDigits = String(result.customer?.phone || result.customer?.normalizedPhone || "").replace(/\D/g, "");
+        const maskedPhone = rawDigits.length >= 6 ? `${rawDigits.slice(0, 4)}***${rawDigits.slice(-2)}` : rawDigits ? `***${rawDigits.slice(-2)}` : "";
+        return res.status(result.statusCode || 200).json({
+          ok: result.ok,
+          matched: Boolean(result.matched),
+          reasonCode: result.reasonCode,
+          reason: result.reason,
+          distance: result.distance,
+          confidencePct: result.confidencePct,
+          maskedHint: result.matched ? (maskedPhone ? `${maskedName} (${maskedPhone})` : maskedName) : undefined,
+        });
+      }
       return res.status(result.statusCode || 200).json(result);
     } catch (err: any) {
       return res.status(500).json({ ok: false, matched: false, reason: err?.message || "Palm biometric verification error" });

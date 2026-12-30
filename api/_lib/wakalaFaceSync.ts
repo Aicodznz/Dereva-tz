@@ -1529,6 +1529,8 @@ export async function verifyPalmProbeServer(
   if (candidates.length === 0) {
     const needsReenrollRec = allRecords.find((rec) => {
       if (!rec.hasUndecryptablePalm) return false;
+      if (excludeUid && (rec.dto.id === excludeUid || rec.dto.uid === excludeUid)) return false;
+      if (excludeNormPhone && rec.dto.normalizedPhone && rec.dto.normalizedPhone === excludeNormPhone) return false;
       if (targetCustomerId && rec.dto.id !== targetCustomerId && rec.dto.uid !== targetCustomerId) return false;
       if (targetNormPhone && rec.dto.normalizedPhone !== targetNormPhone) return false;
       return true;
@@ -1919,6 +1921,13 @@ export async function upsertWakalaFaceCustomer(
       callerUid,
       callerIdToken: _opts?.callerIdToken,
     });
+    if (dupFaceCheck.reasonCode === 'biometric_blocked') {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: dupFaceCheck.reason || 'Uso huu unahusishwa na akaunti iliyozuiwa na Admin. Wasiliana na PapoPay Support.',
+      };
+    }
     if (dupFaceCheck.matched && dupFaceCheck.customer) {
       const matchedId = String(dupFaceCheck.customer.id || dupFaceCheck.customer.uid || '');
       const matchedPhone = normalizeTzPhoneServer(dupFaceCheck.customer.normalizedPhone || dupFaceCheck.customer.phone);
@@ -1967,6 +1976,13 @@ export async function upsertWakalaFaceCustomer(
       callerUid,
       callerIdToken: _opts?.callerIdToken,
     });
+    if (dupPalmCheck.reasonCode === 'biometric_blocked') {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: dupPalmCheck.reason || 'Kiganja hiki kinahusishwa na akaunti iliyozuiwa na Admin. Wasiliana na PapoPay Support.',
+      };
+    }
     if (dupPalmCheck.matched && dupPalmCheck.customer) {
       const matchedId = String(dupPalmCheck.customer.id || dupPalmCheck.customer.uid || '');
       const matchedPhone = normalizeTzPhoneServer(dupPalmCheck.customer.normalizedPhone || dupPalmCheck.customer.phone);
@@ -2012,7 +2028,7 @@ export async function upsertWakalaFaceCustomer(
 
   const nowIso = String(input.enrolledAt || new Date().toISOString());
   const willSetFace = Boolean(descriptor || templates || input.hasFaceEnrolled === true);
-  const willSetPalm = Boolean(palmDescriptor || palmTemplates || input.hasPalmEnrolled === true || input.enrollMode === 'palm');
+  const willSetPalm = Boolean(palmDescriptor || palmTemplates || input.hasPalmEnrolled === true);
 
   const hasFaceEnrolled = Boolean(existingData?.hasFaceEnrolled || willSetFace);
   const hasPalmEnrolled = Boolean(existingData?.hasPalmEnrolled || willSetPalm);
