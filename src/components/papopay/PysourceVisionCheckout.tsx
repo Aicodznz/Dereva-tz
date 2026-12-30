@@ -394,7 +394,7 @@ export const PysourceVisionCheckout: React.FC<PysourceVisionCheckoutProps> = ({
       const strictPool = palmCandidates.filter((c) => c.hasPalmEnrolled === true && c.source !== 'demo');
       const res = await identifyCustomerByPalm(palmVideoRef.current, strictPool, {
         mirrored: true,
-        maxDistance: 0.70,
+        maxDistance: 0.68,
         enforceQuality: true,
         requireLiveness: false,
         livenessSignals: {

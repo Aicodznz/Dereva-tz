@@ -1282,7 +1282,7 @@ export default function WakalaDashboard() {
         const palmRes = await identifyCustomerByPalm(frozenCanvas, candidates, {
           mirrored: false,
           sourceAlreadyMirrored: isMirrored,
-          maxDistance: 0.70,
+          maxDistance: 0.68,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlinkRef.current,
           livenessSignals: {
@@ -1419,7 +1419,7 @@ export default function WakalaDashboard() {
 
       const result = await identifyCustomerFromCamera(frozenCanvas, candidates, {
         mirrored: false, // frozenCanvas was already mirrored when captured
-        maxDistance: 0.47,
+        maxDistance: 0.45,
         enforceQuality: true,
         enforceAntiSpoof: true,
         requireLiveness: requireSmileOrBlinkRef.current,
@@ -1565,7 +1565,7 @@ export default function WakalaDashboard() {
       const nearMissRetry =
         result.reasonCode === 'ambiguous_match' ||
         result.reasonCode === 'needs_reenroll' ||
-        (Number.isFinite(result.match?.distance) && Number(result.match?.distance) <= 0.55);
+        (Number.isFinite(result.match?.distance) && Number(result.match?.distance) <= 0.49);
       if (nearMissRetry) {
         setSearchState('idle_no_face');
         setMatchedCustomer(null);
@@ -1721,8 +1721,12 @@ export default function WakalaDashboard() {
 
   // MANUAL / DEMO SUBJECT SEARCH (Used in Test Profiles mode)
   const triggerFaceSearch = (subject?: SimulatedCustomer | null) => {
-    const target = subject || customers.find(c => c.isRegistered && !c.biometricBlocked) || customers[0];
-    if (!target) return;
+    // Strictly require an explicit selected customer — never silently pick customers[0]
+    const target = subject || null;
+    if (!target) {
+      toast.info('Chagua mteja husika kwenye orodha au washa kamera kuskani uso/kiganja chake.');
+      return;
+    }
     if (target.biometricBlocked) {
       toast.error(`Akaunti ya ${target.name} imezuiwa na Admin.`, {
         description: target.biometricBlockedReason || 'Mteja hawezi kufanya muamala kwa sasa.',

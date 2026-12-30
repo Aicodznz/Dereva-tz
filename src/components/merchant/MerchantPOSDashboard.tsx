@@ -888,7 +888,7 @@ export default function MerchantPOSDashboard() {
         const res = await identifyCustomerByPalm(frozenCanvas, palmPool, {
           mirrored: false,
           sourceAlreadyMirrored: isMirrored,
-          maxDistance: 0.70,
+          maxDistance: 0.68,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {
@@ -976,7 +976,7 @@ export default function MerchantPOSDashboard() {
 
         const res = await identifyCustomerFromCamera(frozenCanvas, livePool, {
           mirrored: false,
-          maxDistance: 0.47,
+          maxDistance: 0.45,
           enforceQuality: true,
           enforceAntiSpoof: true,
           requireLiveness: requireSmileOrBlink,
@@ -1018,7 +1018,7 @@ export default function MerchantPOSDashboard() {
           const nearMissRetry =
             res.reasonCode === 'ambiguous_match' ||
             res.reasonCode === 'needs_reenroll' ||
-            (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.55);
+            (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.49);
           if (nearMissRetry) {
             const retryMsg =
               res.message ||

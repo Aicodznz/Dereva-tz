@@ -772,11 +772,25 @@ async function loadInternalBiometricRecords(
   ensureBioVaultHydrated();
   const byKey = new Map<string, InternalBiometricRecord>();
 
+  const isLegacySyntheticUid = (id: string | undefined) =>
+    !id || id.startsWith('face_') || id.startsWith('meta-whatsapp-') || id.startsWith('web-');
+
   const put = (rec: InternalBiometricRecord) => {
     if (!rec?.dto || DEMO_CLIENT_IDS.has(rec.dto.id)) return;
-    const key = rec.dto.normalizedPhone || rec.dto.uid || rec.dto.id;
+    let key = rec.dto.normalizedPhone || rec.dto.uid || rec.dto.id;
     if (!key) return;
-    const prev = byKey.get(key);
+    let prev = byKey.get(key);
+    // Strictly isolate two distinct real Auth UIDs even if they share a phone number
+    if (
+      prev &&
+      !isLegacySyntheticUid(prev.dto.uid) &&
+      !isLegacySyntheticUid(rec.dto.uid) &&
+      prev.dto.uid !== rec.dto.uid
+    ) {
+      key = rec.dto.uid || rec.dto.id;
+      if (!key) return;
+      prev = byKey.get(key);
+    }
     if (!prev) {
       byKey.set(key, rec);
       return;
@@ -1416,19 +1430,20 @@ export async function verifyFaceProbeServer(
   const isSignupDupCheck = params.purpose === 'signup_duplicate_check';
   const isTargetedOneToOne = Boolean(targetCustomerId || targetNormPhone);
   // Strict calibrated ResNet-34 boundary: smaller distance = closer match.
-  // For signup duplicate checks enforce KIZINGITI_USO (0.45) with strict `<`.
-  const MAX_FACE_DIST = isSignupDupCheck
+  // For 1:N identification (Wakala/POS/Kiosk/FacePay) AND signup duplicate checks,
+  // strictly enforce KIZINGITI_USO (0.45) so different people never falsely collide.
+  const MAX_FACE_DIST = isTargetedOneToOne
     ? Number.isFinite(reqMax)
-      ? Math.min(KIZINGITI_USO, Math.max(0.36, reqMax))
+      ? Math.min(0.48, Math.max(0.36, reqMax))
       : KIZINGITI_USO
     : Number.isFinite(reqMax)
-    ? Math.min(isTargetedOneToOne ? 0.52 : 0.48, Math.max(0.36, reqMax))
+    ? Math.min(KIZINGITI_USO, Math.max(0.36, reqMax))
     : KIZINGITI_USO;
   const minCosine = isTargetedOneToOne
-    ? Math.max(0.865, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2)
-    : Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
-  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.02 : MAX_FACE_DIST + 0.075;
-  const MIN_AMBIGUITY_GAP = 0.045;
+    ? Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2)
+    : Math.max(0.898, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
+  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.02 : MAX_FACE_DIST + 0.035;
+  const MIN_AMBIGUITY_GAP = 0.06;
 
   // Count distinct enrolled templates agreeing with probe (used for both duplicate guard & lighting rescue)
   let matchingTplCount = 0;
@@ -1473,41 +1488,32 @@ export async function verifyFaceProbeServer(
     purpose: params.purpose || 'verify',
   });
 
-  // For signup duplicate checks:
+  // Corroboration guard for ALL modes (1:N POS/Wakala AND signup duplicate checks):
   // - Multi-template records require centroid closeness (< MAX_FACE_DIST) OR >=2 agreeing templates.
-  // - Single-template records (e.g. single uploaded photo) use a stricter boundary (< 0.425, cos >= 0.909)
-  //   so an unregistered person in similar lighting does NOT falsely collide and get blocked.
-  let hasCorroboratedDupMatch = true;
-  if (isSignupDupCheck && top) {
+  // - Single-template records require a stricter distance (< 0.425, cos >= 0.909) so another person
+  //   in similar lighting can NEVER falsely match a single stored photo.
+  let hasCorroboratedMatch = true;
+  if (top) {
     const centroidStrong = top.centroidDist < MAX_FACE_DIST;
     if (tplCount >= 2) {
-      hasCorroboratedDupMatch = centroidStrong || matchingTplCount >= 2;
+      hasCorroboratedMatch = centroidStrong || matchingTplCount >= 2;
     } else {
-      hasCorroboratedDupMatch = top.bestDist < Math.min(0.425, MAX_FACE_DIST) && top.bestCos >= 0.909;
+      hasCorroboratedMatch = top.bestDist < Math.min(0.425, MAX_FACE_DIST) && top.bestCos >= 0.909;
     }
   }
 
-  // Payment verification rescue window: if a genuinely registered multi-template user stands in dim
-  // lighting/glasses/slight angle shift, accept up to 0.515 (cos >= 0.867) ONLY when >=2 enrolled templates
-  // corroborate AND separation margin over the 2nd-best account is wide (>= 0.08).
-  const separationGap = second ? second.bestDist - (top?.bestDist ?? Infinity) : Infinity;
-  const rescuedMultiTemplateMatch =
+  // Targeted 1:1 lighting rescue window ONLY when the customer explicitly selected their own account
+  // AND >=3 distinct enrolled templates corroborate. Strictly DISABLED for 1:N identification so
+  // Wakala/POS/Kiosk NEVER pulls up a different person's account.
+  const rescuedTargetedMatch =
     !isSignupDupCheck &&
+    isTargetedOneToOne &&
     Boolean(top) &&
-    top!.bestDist < (isTargetedOneToOne ? 0.525 : 0.515) &&
-    top!.bestCos >= (isTargetedOneToOne ? 0.862 : 0.867) &&
-    top!.centroidDist < 0.56 &&
-    tplCount >= 2 &&
-    rescueTplCount >= 2 &&
-    (isTargetedOneToOne || separationGap >= 0.08);
-
-  const rescuedSingleTemplateMatch =
-    !isSignupDupCheck &&
-    Boolean(top) &&
-    tplCount <= 1 &&
     top!.bestDist < 0.495 &&
     top!.bestCos >= 0.877 &&
-    (isTargetedOneToOne || separationGap >= 0.09);
+    top!.centroidDist < 0.51 &&
+    tplCount >= 3 &&
+    rescueTplCount >= 3;
 
   const primaryMatched =
     Boolean(top) &&
@@ -1515,11 +1521,11 @@ export async function verifyFaceProbeServer(
     top!.bestDist < MAX_FACE_DIST &&
     top!.bestCos >= minCosine &&
     top!.centroidDist < maxCentroidDist &&
-    hasCorroboratedDupMatch;
+    hasCorroboratedMatch;
 
-  if (!top || (!primaryMatched && !rescuedMultiTemplateMatch && !rescuedSingleTemplateMatch)) {
+  if (!top || (!primaryMatched && !rescuedTargetedMatch)) {
     const hasUndecryptableRecords = allRecords.some((rec) => rec.hasUndecryptableFace);
-    const isNearMiss = Boolean(top && Number.isFinite(top.bestDist) && top.bestDist <= 0.55);
+    const isNearMiss = Boolean(top && Number.isFinite(top.bestDist) && top.bestDist <= 0.49);
     return {
       ok: true,
       matched: false,
@@ -1541,8 +1547,8 @@ export async function verifyFaceProbeServer(
   if (
     second &&
     second.rec.dto.id !== top.rec.dto.id &&
-    second.bestDist <= MAX_FACE_DIST + 0.03 &&
-    top.bestDist > 0.36 &&
+    second.bestDist <= MAX_FACE_DIST + 0.05 &&
+    top.bestDist > 0.34 &&
     second.bestDist - top.bestDist < MIN_AMBIGUITY_GAP
   ) {
     return {
@@ -1758,7 +1764,14 @@ export async function verifyPalmProbeServer(
   const second = perCandidateBest[1];
 
   const reqMaxPalm = Number(params.maxDistance);
-  const MAX_PALM_DIST = Number.isFinite(reqMaxPalm) ? Math.min(0.72, Math.max(0.45, reqMaxPalm)) : KIZINGITI_KIGANJA;
+  const isTargetedPalm = Boolean(params.customerId || params.targetUid || params.targetPhone);
+  const MAX_PALM_DIST = isTargetedPalm
+    ? Number.isFinite(reqMaxPalm)
+      ? Math.min(0.72, Math.max(0.45, reqMaxPalm))
+      : KIZINGITI_KIGANJA
+    : Number.isFinite(reqMaxPalm)
+    ? Math.min(KIZINGITI_KIGANJA, Math.max(0.45, reqMaxPalm))
+    : KIZINGITI_KIGANJA;
   const MIN_PALM_COSINE = 0.72;
   const MIN_ANAT_COSINE = 0.56;
   const MIN_CREASE_COSINE = 0.62;
@@ -1779,7 +1792,7 @@ export async function verifyPalmProbeServer(
     second &&
     second.rec.dto.id !== top?.rec.dto.id &&
     top &&
-    top.bestDist > 0.42 &&
+    top.bestDist > 0.36 &&
     second.bestDist - top.bestDist < MIN_PALM_GAP
   ) {
     return {
@@ -2218,10 +2231,17 @@ export async function upsertWakalaFaceCustomer(
     ? existingData?.biometricProfile
     : input.biometricProfile || existingData?.biometricProfile;
 
-  // Merge with previous vault entry (preserves enrolled face when updating palm, and vice versa)
-  const prevVaultEntry =
-    serverInternalRecords.get(normPhone || docId) ||
-    serverInternalRecords.get(docId);
+  // Merge with previous vault entry ONLY if it belongs to this same UID or is a legacy placeholder doc
+  const isLegacyDocId = (id: string) =>
+    !id || id.startsWith('face_') || id.startsWith('meta-whatsapp-') || id.startsWith('web-');
+  const prevVaultEntry = (() => {
+    const byDocId = serverInternalRecords.get(docId);
+    if (byDocId) return byDocId;
+    const byPhone = normPhone ? serverInternalRecords.get(normPhone) : undefined;
+    if (!byPhone) return undefined;
+    const prevOwner = String(byPhone.dto?.uid || byPhone.dto?.id || '');
+    return prevOwner === docId || isLegacyDocId(prevOwner) ? byPhone : undefined;
+  })();
 
   if (existingData?.biometricBlocked || prevVaultEntry?.dto?.biometricBlocked) {
     return {
@@ -2480,7 +2500,16 @@ export async function upsertWakalaFaceCustomer(
   if (pinFields.walletPinHash || existingVaultPin || prevVaultEntry?.dto?.hasPinSet) {
     internalRec.dto.hasPinSet = true;
   }
-  const mirrorKey = internalRec.dto.normalizedPhone || internalRec.dto.id;
+  const preferredKey = internalRec.dto.normalizedPhone || internalRec.dto.id;
+  const existingAtPreferred = preferredKey ? serverInternalRecords.get(preferredKey) : undefined;
+  const existingAtPreferredUid = String(existingAtPreferred?.dto?.uid || existingAtPreferred?.dto?.id || '');
+  const conflictsWithOtherRealUid = Boolean(
+    existingAtPreferred &&
+      !isLegacyDocId(existingAtPreferredUid) &&
+      !isLegacyDocId(docId) &&
+      existingAtPreferredUid !== docId
+  );
+  const mirrorKey = conflictsWithOtherRealUid ? docId : preferredKey;
   if (mirrorKey) {
     serverInternalRecords.set(mirrorKey, internalRec);
     persistBioVaultSnapshot();

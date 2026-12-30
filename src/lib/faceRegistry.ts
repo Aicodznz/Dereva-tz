@@ -502,9 +502,16 @@ async function autoRehydrateUndecryptableCustomers(list: RegisteredFaceCustomer[
       const extracted = await extractFaceBiometrics(c.photoUrl, {
         isReferencePortrait: true,
         mirrored: false,
-        enforceQuality: false,
+        enforceQuality: true,
       });
-      if (!extracted?.ok || !extracted.descriptor) continue;
+      if (
+        !extracted?.ok ||
+        !extracted.descriptor ||
+        extracted.quality.score < 55 ||
+        extracted.quality.sharpness < 18
+      ) {
+        continue;
+      }
       const resp = await fetch('/api/wakala/biometrics-rehydrate', {
         method: 'POST',
         headers,
@@ -978,7 +985,10 @@ export async function identifyCustomerFromCamera(
     };
   }
 
-  const maxDist = Math.min(0.48, options?.maxDistance ?? 0.47);
+  const isTargetedOneToOne = Boolean(options?.targetUid || options?.targetPhone);
+  const maxDist = isTargetedOneToOne
+    ? Math.min(0.48, options?.maxDistance ?? KIZINGITI_USO)
+    : Math.min(KIZINGITI_USO, options?.maxDistance ?? KIZINGITI_USO);
   const waToken = options?.waToken || getWaTokenFromLocation();
   const headers = await getBiometricRequestHeaders();
 
@@ -1002,9 +1012,9 @@ export async function identifyCustomerFromCamera(
 
   let { status: httpStatus, json } = await callServerVerify(probe.descriptor);
 
-  // Mirror-safe fallback: if a user enrolled on front camera (mirrored) and pays on rear camera
-  // (unmirrored) or uploaded photo, retry once with the horizontally flipped frame before rejecting.
-  if (httpStatus === 200 && !json?.matched && json?.reasonCode === 'below_threshold') {
+  // Mirror-safe retry ONLY for explicit 1:1 targeted verification (never for 1:N identification,
+  // where double-probing mirrored frames multiplies false-positive collisions across other accounts).
+  if (isTargetedOneToOne && httpStatus === 200 && !json?.matched && json?.reasonCode === 'below_threshold') {
     try {
       const flippedProbe = await extractFaceBiometrics(source, {
         mirrored: !(options?.mirrored ?? true),
@@ -1178,7 +1188,10 @@ export async function identifyCustomerByPalm(
     };
   }
 
-  const maxDist = options?.maxDistance ?? 0.70;
+  const isTargetedPalm = Boolean(options?.targetUid || options?.targetPhone);
+  const maxDist = isTargetedPalm
+    ? options?.maxDistance ?? KIZINGITI_KIGANJA
+    : Math.min(KIZINGITI_KIGANJA, options?.maxDistance ?? KIZINGITI_KIGANJA);
   const waToken = options?.waToken || getWaTokenFromLocation();
   const headers = await getBiometricRequestHeaders();
 

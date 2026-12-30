@@ -372,7 +372,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
         const res = await identifyCustomerByPalm(frozenCanvas, palmPool, {
           mirrored: false,
           sourceAlreadyMirrored: true,
-          maxDistance: 0.70,
+          maxDistance: 0.68,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {
@@ -451,7 +451,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
 
         const res = await identifyCustomerFromCamera(frozenCanvas, livePool, {
           mirrored: false,
-          maxDistance: 0.47,
+          maxDistance: 0.45,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlink,
           livenessSignals: {
@@ -483,7 +483,7 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
           const nearMissRetry =
             res.reasonCode === 'ambiguous_match' ||
             res.reasonCode === 'needs_reenroll' ||
-            (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.55);
+            (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.49);
           if (nearMissRetry) {
             const retryMsg =
               res.message ||

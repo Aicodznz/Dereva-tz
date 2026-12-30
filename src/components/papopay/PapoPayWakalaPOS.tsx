@@ -425,7 +425,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         const res = await identifyCustomerByPalm(frozenCanvas, palmCandidates, {
           mirrored: false,
           sourceAlreadyMirrored: true,
-          maxDistance: 0.70,
+          maxDistance: 0.68,
           enforceQuality: true,
           requireLiveness: requireSmileOrBlinkRef.current,
           livenessSignals: {
@@ -503,7 +503,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       const enrolledCandidates = registeredPool.filter((c) => c.isRegistered);
       const res = await identifyCustomerFromCamera(frozenCanvas, enrolledCandidates, {
         mirrored: false,
-        maxDistance: 0.47,
+        maxDistance: 0.45,
         enforceQuality: true,
         requireLiveness: requireSmileOrBlinkRef.current,
         livenessSignals: {
@@ -573,7 +573,7 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
       const nearMissRetry =
         res.reasonCode === 'ambiguous_match' ||
         res.reasonCode === 'needs_reenroll' ||
-        (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.55);
+        (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.49);
       if (nearMissRetry) {
         setFaceSystemStatus('scanning');
         setMatchedCustomer(null);

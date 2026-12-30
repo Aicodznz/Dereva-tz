@@ -245,7 +245,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
     try {
       const checkRes = await identifyCustomerFromCamera(frozenCanvas, enrolledPoolRef.current, {
         mirrored: false,
-        maxDistance: 0.47,
+        maxDistance: 0.45,
         enforceQuality: true,
         enforceAntiSpoof: true,
         requireLiveness: true,
@@ -294,7 +294,7 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
         if (
           checkRes.reasonCode === 'needs_reenroll' ||
           checkRes.reasonCode === 'ambiguous_match' ||
-          (Number.isFinite(checkRes.match?.distance) && Number(checkRes.match?.distance) <= 0.55)
+          (Number.isFinite(checkRes.match?.distance) && Number(checkRes.match?.distance) <= 0.49)
         ) {
           verifyingLockRef.current = false;
           if (checkRes.reasonCode === 'needs_reenroll') {

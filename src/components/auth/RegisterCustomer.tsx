@@ -106,6 +106,7 @@ export default function RegisterCustomer() {
   const { signUp, user, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
+  const isSubmittingRef = useRef(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
@@ -545,10 +546,10 @@ export default function RegisterCustomer() {
   };
 
   useEffect(() => {
-    if (!authLoading && user) {
+    if (!authLoading && user && !loading && !isSubmittingRef.current) {
       navigate('/papopay');
     }
-  }, [user, authLoading, navigate]);
+  }, [user, authLoading, loading, navigate]);
 
   useEffect(() => {
     void prefetchAllBiometricModels({ includePalm: true, force: true });
@@ -1320,6 +1321,7 @@ export default function RegisterCustomer() {
       return;
     }
 
+    isSubmittingRef.current = true;
     setLoading(true);
     let createdCred: any = null;
     try {
@@ -1524,6 +1526,7 @@ export default function RegisterCustomer() {
         toast.error(errorMessage || t('signup_failed'));
       }
     } finally {
+      isSubmittingRef.current = false;
       setLoading(false);
     }
   };
