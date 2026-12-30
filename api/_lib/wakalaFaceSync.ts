@@ -1234,6 +1234,7 @@ export async function verifyFaceProbeServer(
   secondBestDistance?: number;
   reasonCode?: 'matched' | 'below_threshold' | 'ambiguous_match' | 'no_enrolled_vectors' | 'needs_reenroll' | 'biometric_blocked';
   biometricAssertionToken?: string;
+  hasUndecryptableRecords?: boolean;
   reason?: string;
 }> {
   const rawProbe = sanitizeDescriptorServer(params.descriptor);
@@ -1340,6 +1341,7 @@ export async function verifyFaceProbeServer(
 
   const reqMax = Number(params.maxDistance);
   const isSignupDupCheck = params.purpose === 'signup_duplicate_check';
+  const isTargetedOneToOne = Boolean(targetCustomerId || targetNormPhone);
   // Strict calibrated ResNet-34 boundary: smaller distance = closer match.
   // For signup duplicate checks enforce KIZINGITI_USO (0.45) with strict `<`.
   const MAX_FACE_DIST = isSignupDupCheck
@@ -1347,11 +1349,43 @@ export async function verifyFaceProbeServer(
       ? Math.min(KIZINGITI_USO, Math.max(0.36, reqMax))
       : KIZINGITI_USO
     : Number.isFinite(reqMax)
-    ? Math.min(0.48, Math.max(0.36, reqMax))
+    ? Math.min(isTargetedOneToOne ? 0.52 : 0.48, Math.max(0.36, reqMax))
     : KIZINGITI_USO;
-  const minCosine = Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
-  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.025 : MAX_FACE_DIST + 0.065;
+  const minCosine = isTargetedOneToOne
+    ? Math.max(0.865, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2)
+    : Math.max(0.885, 1 - (MAX_FACE_DIST * MAX_FACE_DIST) / 2);
+  const maxCentroidDist = isSignupDupCheck ? MAX_FACE_DIST + 0.02 : MAX_FACE_DIST + 0.075;
   const MIN_AMBIGUITY_GAP = 0.045;
+
+  // Count distinct enrolled templates agreeing with probe (used for both duplicate guard & lighting rescue)
+  let matchingTplCount = 0;
+  let tplCount = 0;
+  let rescueTplCount = 0;
+  if (top) {
+    const tplVectors = (top.rec.faceTemplates || [])
+      .map((t) => sanitizeDescriptorServer(t?.descriptor))
+      .filter((d): d is number[] => Boolean(d))
+      .map(l2NormalizeServer);
+    tplCount = tplVectors.length;
+    for (const tv of tplVectors) {
+      let bestTplDist = Infinity;
+      let bestTplCos = -1;
+      for (const pv of probeVectors) {
+        const d = euclideanDistance(pv, tv);
+        const c = cosineSimilarity(pv, tv);
+        if (d < bestTplDist) {
+          bestTplDist = d;
+          bestTplCos = c;
+        }
+      }
+      if (bestTplDist < MAX_FACE_DIST + 0.01 && bestTplCos >= minCosine - 0.01) {
+        matchingTplCount += 1;
+      }
+      if (bestTplDist < 0.52 && bestTplCos >= 0.865) {
+        rescueTplCount += 1;
+      }
+    }
+  }
 
   console.log('Uso ulio karibu zaidi:', {
     id: top?.rec?.dto?.id ?? null,
@@ -1360,46 +1394,66 @@ export async function verifyFaceProbeServer(
     cosine: top ? Number(top.bestCos.toFixed(4)) : 0,
     kizingiti: MAX_FACE_DIST,
     minCosine: Number(minCosine.toFixed(4)),
+    tplCount,
+    matchingTplCount,
     checkedCount: candidates.length,
     purpose: params.purpose || 'verify',
   });
 
-  // For signup duplicate checks, verify centroid closeness (< MAX_FACE_DIST) OR matching at least 2 distinct
-  // enrolled templates so a single noisy angled/blink template cannot falsely block a new user.
+  // For signup duplicate checks:
+  // - Multi-template records require centroid closeness (< MAX_FACE_DIST) OR >=2 agreeing templates.
+  // - Single-template records (e.g. single uploaded photo) use a stricter boundary (< 0.425, cos >= 0.909)
+  //   so an unregistered person in similar lighting does NOT falsely collide and get blocked.
   let hasCorroboratedDupMatch = true;
   if (isSignupDupCheck && top) {
-    const tplVectors = (top.rec.faceTemplates || [])
-      .map((t) => sanitizeDescriptorServer(t?.descriptor))
-      .filter((d): d is number[] => Boolean(d))
-      .map(l2NormalizeServer);
-    const matchingTplCount = tplVectors.reduce((count, tv) => {
-      const hit = probeVectors.some(
-        (pv) => euclideanDistance(pv, tv) < MAX_FACE_DIST + 0.01 && cosineSimilarity(pv, tv) >= minCosine - 0.01
-      );
-      return count + (hit ? 1 : 0);
-    }, 0);
     const centroidStrong = top.centroidDist < MAX_FACE_DIST;
-    hasCorroboratedDupMatch = centroidStrong || (tplVectors.length >= 2 && matchingTplCount >= 2) || tplVectors.length < 2;
+    if (tplCount >= 2) {
+      hasCorroboratedDupMatch = centroidStrong || matchingTplCount >= 2;
+    } else {
+      hasCorroboratedDupMatch = top.bestDist < Math.min(0.425, MAX_FACE_DIST) && top.bestCos >= 0.909;
+    }
   }
 
-  if (
-    !top ||
-    !Number.isFinite(top.bestDist) ||
-    top.bestDist >= MAX_FACE_DIST ||
-    top.bestCos < minCosine ||
-    top.centroidDist >= maxCentroidDist ||
-    !hasCorroboratedDupMatch
-  ) {
+  // Payment verification rescue window: if a genuinely registered multi-template user stands in dim
+  // lighting/glasses/slight angle shift, accept up to 0.515 (cos >= 0.867) ONLY when >=2 enrolled templates
+  // corroborate AND separation margin over the 2nd-best account is wide (>= 0.08).
+  const separationGap = second ? second.bestDist - (top?.bestDist ?? Infinity) : Infinity;
+  const rescuedMultiTemplateMatch =
+    !isSignupDupCheck &&
+    Boolean(top) &&
+    top!.bestDist < (isTargetedOneToOne ? 0.525 : 0.515) &&
+    top!.bestCos >= (isTargetedOneToOne ? 0.862 : 0.867) &&
+    top!.centroidDist < 0.56 &&
+    tplCount >= 2 &&
+    rescueTplCount >= 2 &&
+    (isTargetedOneToOne || separationGap >= 0.08);
+
+  const primaryMatched =
+    Boolean(top) &&
+    Number.isFinite(top!.bestDist) &&
+    top!.bestDist < MAX_FACE_DIST &&
+    top!.bestCos >= minCosine &&
+    top!.centroidDist < maxCentroidDist &&
+    hasCorroboratedDupMatch;
+
+  if (!top || (!primaryMatched && !rescuedMultiTemplateMatch)) {
+    const hasUndecryptableRecords = allRecords.some((rec) => rec.hasUndecryptableFace);
+    const isNearMiss = Boolean(top && Number.isFinite(top.bestDist) && top.bestDist <= 0.55);
     return {
       ok: true,
       matched: false,
       unregistered: true,
       checkedCount: candidates.length,
+      hasUndecryptableRecords,
       reasonCode: 'below_threshold',
       distance: top ? Number(top.bestDist.toFixed(4)) : undefined,
       cosineSimilarity: top ? Number(top.bestCos.toFixed(4)) : 0,
       secondBestDistance: second ? Number(second.bestDist.toFixed(4)) : undefined,
-      reason: 'Uso uliopigwa haukulingana na mteja yeyote aliyesajiliwa.',
+      reason: isNearMiss
+        ? 'Sura inakaribia kufanana lakini mwanga au pembe haijatosha. Sogea kwenye mwanga mzuri, tazama kamera moja kwa moja, na skani tena.'
+        : hasUndecryptableRecords
+        ? 'Uso haujatambuliwa. Kama tayari ulisajili uso awali, fungua Wasifu au Wakala usasishe skani mara moja.'
+        : 'Uso uliopigwa haukulingana na mteja yeyote aliyesajiliwa.',
     };
   }
 
@@ -1767,7 +1821,7 @@ async function patchFirestoreUserOwnerSafeRest(
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
-    await fetch(url, {
+    const patchRes = await fetch(url, {
       method: 'PATCH',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -1776,6 +1830,9 @@ async function patchFirestoreUserOwnerSafeRest(
       body: JSON.stringify({ fields: encodedFields }),
       signal: controller.signal,
     }).finally(() => clearTimeout(timer));
+    if (!patchRes.ok) {
+      console.warn(`[WakalaFaceSync] Owner REST patch failed (${patchRes.status}) for user ${docId}`);
+    }
   } catch {}
 }
 

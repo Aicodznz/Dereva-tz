@@ -357,7 +357,7 @@ export default function RegisterCustomer() {
                 cosine: Number(bestCos.toFixed(4)),
                 kizingiti: KIZINGITI_USO,
               });
-              if (bestDist < KIZINGITI_USO && bestCos >= 0.885) {
+              if (bestDist < Math.min(0.425, KIZINGITI_USO) && bestCos >= 0.909) {
                 if (myEpoch !== bioCheckEpochRef.current) {
                   return { exists: false, stale: true };
                 }
@@ -476,7 +476,7 @@ export default function RegisterCustomer() {
 
     try {
       if (mode === 'face') {
-        const { captureFrozenVideoCanvas, extractFaceBiometrics, euclideanDistance } = await import('../../lib/faceBiometrics');
+        const { captureFrozenVideoCanvas, extractFaceBiometrics, euclideanDistance, l2Normalize } = await import('../../lib/faceBiometrics');
         const primaryCanvas = captureFrozenVideoCanvas(videoRef.current, isMirrored, 640);
         if (!primaryCanvas) return;
 
@@ -493,7 +493,10 @@ export default function RegisterCustomer() {
         // If we are currently displaying a previous person's "already registered" warning,
         // skip re-hitting the server when the exact same face is still standing there.
         if (recheckAfterDuplicate && lastMatchedFaceDescRef.current) {
-          const samePersonDist = euclideanDistance(lastMatchedFaceDescRef.current, res.descriptor);
+          const samePersonDist = euclideanDistance(
+            l2Normalize(lastMatchedFaceDescRef.current),
+            l2Normalize(res.descriptor)
+          );
           if (samePersonDist < KIZINGITI_USO) {
             return;
           }
@@ -741,7 +744,7 @@ export default function RegisterCustomer() {
     setCameraError(null);
 
     try {
-      const { captureFrozenVideoCanvas, extractFaceBiometrics, averageDescriptors, euclideanDistance } = await import(
+      const { captureFrozenVideoCanvas, extractFaceBiometrics, averageDescriptors, computeStageCentroidWeight, euclideanDistance } = await import(
         '../../lib/faceBiometrics'
       );
 
@@ -838,8 +841,11 @@ export default function RegisterCustomer() {
             : 'Hatua ya mwisho: geuza kichwa chako kushoto.'
         );
       } else {
-        // All 5 liveness stages passed — compute centroid & do final duplicate check
-        const centroid = averageDescriptors(nextSamples.map((s) => s.descriptor));
+        // All 5 liveness stages passed — compute frontal-weighted centroid & do final duplicate check
+        const centroid = averageDescriptors(
+          nextSamples.map((s) => s.descriptor),
+          nextSamples.map((s) => computeStageCentroidWeight(s.label))
+        );
         const finalDup = await checkSignupBiometricDuplicate('face', centroid);
         if (finalDup.exists) {
           toast.error(finalDup.message || 'Uso huu tayari umesajiliwa kwenye PapoPay!', { duration: 7000 });

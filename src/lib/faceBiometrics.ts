@@ -143,16 +143,30 @@ export function l2Normalize(vec: number[]): number[] {
   return vec.map((v) => v / norm);
 }
 
-export function averageDescriptors(descriptors: number[][]): number[] {
+export function computeStageCentroidWeight(label?: string): number {
+  const key = String(label || '').trim().toLowerCase();
+  if (key === 'frontal' || key === 'open_center' || key === 'uploaded_photo') return 2.2;
+  if (key === 'smile') return 1.2;
+  if (key === 'blink') return 1.0;
+  if (key === 'turn_right' || key === 'turn_left') return 0.75;
+  return 1.0;
+}
+
+export function averageDescriptors(descriptors: number[][], weights?: number[]): number[] {
   if (descriptors.length === 0) return [];
   const dim = descriptors[0].length;
   const sum = new Array<number>(dim).fill(0);
-  for (const desc of descriptors) {
+  let totalWeight = 0;
+  for (let dIdx = 0; dIdx < descriptors.length; dIdx++) {
+    const desc = descriptors[dIdx];
+    const w = weights && Number.isFinite(weights[dIdx]) && weights[dIdx] > 0 ? weights[dIdx] : 1;
+    totalWeight += w;
     for (let i = 0; i < dim; i++) {
-      sum[i] += desc[i] || 0;
+      sum[i] += (desc[i] || 0) * w;
     }
   }
-  const avg = sum.map((v) => v / descriptors.length);
+  const denom = totalWeight > 0 ? totalWeight : descriptors.length;
+  const avg = sum.map((v) => v / denom);
   return l2Normalize(avg);
 }
 

@@ -1562,6 +1562,25 @@ export default function WakalaDashboard() {
         return;
       }
 
+      const nearMissRetry =
+        result.reasonCode === 'ambiguous_match' ||
+        result.reasonCode === 'needs_reenroll' ||
+        (Number.isFinite(result.match?.distance) && Number(result.match?.distance) <= 0.55);
+      if (nearMissRetry) {
+        setSearchState('idle_no_face');
+        setMatchedCustomer(null);
+        setActiveSubject(null);
+        facePresenceCountRef.current = 0;
+        const msg =
+          result.message ||
+          (result.reasonCode === 'needs_reenroll'
+            ? 'Usajili wa uso wa mteja unahitaji kusasishwa mara moja.'
+            : 'Sura inakaribia kufanana — sogea kwenye mwanga mzuri, tazama kamera moja kwa moja, na skani tena.');
+        speak(msg);
+        toast.warning(msg, { icon: '💡', duration: 6000 });
+        return;
+      }
+
       // UNREGISTERED OR DIFFERENT PERSON: Strictly reject — never falsely match another customer!
       const unregSubject: SimulatedCustomer = {
         id: 'cust_unreg_' + Date.now(),
@@ -1693,10 +1712,10 @@ export default function WakalaDashboard() {
       triggerHapticTap();
       speak(`Hongera! Uso wa ${newCustomer.name.split(' ')[0]} umesajiliwa kikamilifu na uko tayari kwa kuweka au kutoa pesa.`);
       toast.success(`Uso Umesajiliwa Kikamilifu: ${newCustomer.name}`, { icon: '🎉' });
-    } catch (err) {
+    } catch (err: any) {
       console.error('Quick enroll error:', err);
       setIsQuickEnrolling(false);
-      toast.error("Imeshindwa kusajili uso. Tafadhali jaribu tena.");
+      toast.error(String(err?.message || "Imeshindwa kusajili uso. Tafadhali jaribu tena."), { duration: 6000 });
     }
   };
 
@@ -2428,26 +2447,6 @@ export default function WakalaDashboard() {
 
       if (!photo) {
         toast.error('Picha ya uso inahitajika kukamilisha usajili.');
-        setIsRegisteringCustomer(false);
-        return;
-      }
-
-      // Check duplicate face against existing face-enrolled customers with different phone numbers
-      const existingAll = await loadRegisteredFaceCustomers();
-      const otherEnrolled = existingAll.filter(
-        (c) => c.isRegistered && c.hasFaceEnrolled !== false && c.normalizedPhone !== normPhone
-      );
-      const dupCheck = matchFaceDescriptor(descriptor, otherEnrolled, 0.47);
-      if (dupCheck.matched && dupCheck.candidate) {
-        const ownerHint = maskBiometricOwnerHint(dupCheck.candidate.name, dupCheck.candidate.phone);
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          navigator.vibrate([100, 60, 100]);
-        }
-        toast.warning(
-          `Uso huu tayari umesajiliwa kwenye akaunti nyingine (${ownerHint}).`,
-          { duration: 6000 }
-        );
-        speak('Uso huu tayari umesajiliwa kwenye akaunti nyingine ya PapoPay.');
         setIsRegisteringCustomer(false);
         return;
       }

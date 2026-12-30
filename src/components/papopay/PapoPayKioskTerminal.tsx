@@ -480,6 +480,21 @@ export const PapoPayKioskTerminal: React.FC<PapoPayKioskTerminalProps> = ({
         }
 
         if (res.status !== 'matched' || !res.customer) {
+          const nearMissRetry =
+            res.reasonCode === 'ambiguous_match' ||
+            res.reasonCode === 'needs_reenroll' ||
+            (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.55);
+          if (nearMissRetry) {
+            const retryMsg =
+              res.message ||
+              (res.reasonCode === 'needs_reenroll'
+                ? 'Usajili wa uso unahitaji kusasishwa mara moja.'
+                : 'Sura inakaribia kufanana — sogea kwenye mwanga mzuri, tazama kamera moja kwa moja, na skani tena.');
+            speak(retryMsg);
+            toast.warning(retryMsg, { icon: '💡', duration: 6000 });
+            setIsScanning(false);
+            return;
+          }
           setSelectedCustomer(null);
           setFaceRecognitionStatus('unregistered');
           speak("Samahani, uso wako haujasajiliwa kwenye PapoPay. Tafadhali jisajili uso wako kwanza ili kuendelea.");

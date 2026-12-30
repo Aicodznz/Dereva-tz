@@ -570,6 +570,23 @@ export const PapoPayWakalaPOS: React.FC<PapoPayWakalaPOSProps> = ({
         return;
       }
 
+      const nearMissRetry =
+        res.reasonCode === 'ambiguous_match' ||
+        res.reasonCode === 'needs_reenroll' ||
+        (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.55);
+      if (nearMissRetry) {
+        setFaceSystemStatus('scanning');
+        setMatchedCustomer(null);
+        const retryMsg =
+          res.message ||
+          (res.reasonCode === 'needs_reenroll'
+            ? 'Usajili wa uso wa mteja unahitaji kusasishwa mara moja.'
+            : 'Sura inakaribia kufanana — sogea kwenye mwanga mzuri, tazama kamera moja kwa moja, na skani tena.');
+        speak(retryMsg);
+        toast.warning(retryMsg, { icon: '💡', duration: 6000 });
+        return;
+      }
+
       // Unregistered / Unknown visitor -> NEVER fall back to Baraka!
       stopCamera();
       setFaceSystemStatus('unregistered');

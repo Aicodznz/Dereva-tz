@@ -1015,6 +1015,22 @@ export default function MerchantPOSDashboard() {
         }
 
         if (res.status !== 'matched' || !res.customer) {
+          const nearMissRetry =
+            res.reasonCode === 'ambiguous_match' ||
+            res.reasonCode === 'needs_reenroll' ||
+            (Number.isFinite(res.match?.distance) && Number(res.match?.distance) <= 0.55);
+          if (nearMissRetry) {
+            const retryMsg =
+              res.message ||
+              (res.reasonCode === 'needs_reenroll'
+                ? 'Usajili wa uso wa mteja unahitaji kusasishwa mara moja.'
+                : 'Sura inakaribia kufanana — sogea kwenye mwanga mzuri, tazama kamera moja kwa moja, na skani tena.');
+            setVerificationPhase('idle');
+            setIsVerifying(false);
+            speak(retryMsg);
+            toast.warning(retryMsg, { icon: '💡', duration: 6000 });
+            return;
+          }
           setSelectedCustomer(null);
           setVerificationPhase('unregistered');
           setIsVerifying(false);

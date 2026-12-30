@@ -918,12 +918,13 @@ export async function identifyCustomerFromCamera(
   const waToken = options?.waToken || getWaTokenFromLocation();
   const headers = await getBiometricRequestHeaders();
 
-  const callServerVerify = async (descriptor: number[]) => {
+  const callServerVerify = async (descriptor: number[], alternateDescriptor?: number[]) => {
     const res = await fetch('/api/biometrics/verify-face', {
       method: 'POST',
       headers,
       body: JSON.stringify({
         descriptor,
+        ...(alternateDescriptor ? { alternateDescriptor } : {}),
         maxDistance: maxDist,
         targetUid: options?.targetUid,
         targetPhone: options?.targetPhone,
@@ -935,7 +936,25 @@ export async function identifyCustomerFromCamera(
     return { status: res.status, json };
   };
 
-  const { status: httpStatus, json } = await callServerVerify(probe.descriptor);
+  let { status: httpStatus, json } = await callServerVerify(probe.descriptor);
+
+  // Mirror-safe fallback: if a user enrolled on front camera (mirrored) and pays on rear camera
+  // (unmirrored) or uploaded photo, retry once with the horizontally flipped frame before rejecting.
+  if (httpStatus === 200 && !json?.matched && json?.reasonCode === 'below_threshold') {
+    try {
+      const flippedProbe = await extractFaceBiometrics(source, {
+        mirrored: !(options?.mirrored ?? true),
+        enforceQuality: false,
+      });
+      if (flippedProbe.ok) {
+        const retryRes = await callServerVerify(probe.descriptor, flippedProbe.descriptor);
+        if (retryRes.status === 200 && (retryRes.json?.matched || Number(retryRes.json?.distance ?? 999) < Number(json?.distance ?? 999))) {
+          httpStatus = retryRes.status;
+          json = retryRes.json;
+        }
+      }
+    } catch {}
+  }
 
   if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) {
     return {

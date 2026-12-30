@@ -2013,6 +2013,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         if (Array.isArray(body.faceDescriptor) && body.faceDescriptor.length === 128) {
           const faceRes = await verifyFaceProbeServer(dbAdmin, {
             descriptor: body.faceDescriptor,
+            alternateDescriptor: body.alternateFaceDescriptor,
             excludeUid,
             excludePhone: canonicalPhone || (typeof body.excludePhone === "string" ? body.excludePhone : undefined),
             terminalId: `signup_reg_face_${clientIp}`,
@@ -2269,6 +2270,7 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
       const purpose = typeof body.purpose === "string" ? body.purpose : undefined;
       const result = await verifyFaceProbeServer(dbAdmin, {
         descriptor: body.descriptor,
+        alternateDescriptor: body.alternateDescriptor,
         customerId: typeof body.customerId === "string" ? body.customerId : undefined,
         targetUid: typeof body.targetUid === "string" ? body.targetUid : undefined,
         targetPhone: typeof body.targetPhone === "string" ? body.targetPhone : undefined,

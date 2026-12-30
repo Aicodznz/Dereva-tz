@@ -291,11 +291,27 @@ export const FacePaymentModal: React.FC<FacePaymentModalProps> = ({
       }
 
       if (checkRes.status !== 'matched' || !checkRes.customer) {
-        if (checkRes.reasonCode === 'needs_reenroll') {
+        if (
+          checkRes.reasonCode === 'needs_reenroll' ||
+          checkRes.reasonCode === 'ambiguous_match' ||
+          (Number.isFinite(checkRes.match?.distance) && Number(checkRes.match?.distance) <= 0.55)
+        ) {
           verifyingLockRef.current = false;
-          setPhase('unregistered');
-          setErrorMessage(checkRes.message || 'Usajili wa uso unahitaji kusasishwa mara moja.');
-          toast.warning(checkRes.message || 'Tafadhali sasisha usajili wa uso wako kwenye Wasifu au Wakala.');
+          if (checkRes.reasonCode === 'needs_reenroll') {
+            setPhase('unregistered');
+            setErrorMessage(checkRes.message || 'Usajili wa uso unahitaji kusasishwa mara moja.');
+            toast.warning(checkRes.message || 'Tafadhali sasisha usajili wa uso wako kwenye Wasifu au Wakala.');
+          } else {
+            setCapturedPhoto(null);
+            setPhase('standby');
+            setProgress(0);
+            const retryMsg =
+              checkRes.message ||
+              'Sura inakaribia kufanana — sogea kwenye mwanga mzuri, tazama kamera moja kwa moja, na skani tena.';
+            emitHeroMood('payment_failed', 'Jaribu tena kwenye mwanga mzuri.', 5500);
+            toast.warning(retryMsg, { icon: '💡', duration: 6000 });
+            speakInstruction(retryMsg);
+          }
           return;
         }
         triggerUnregisteredFaceTest();

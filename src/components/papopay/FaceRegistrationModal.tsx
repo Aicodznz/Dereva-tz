@@ -32,6 +32,7 @@ import { BiometricFaceCanvas, FaceTrackResult } from './BiometricFaceCanvas';
 import { toast } from 'sonner';
 import {
   averageDescriptors,
+  computeStageCentroidWeight,
   euclideanDistance,
   extractFaceBiometrics,
   FaceTemplateEntry,
@@ -366,7 +367,10 @@ export const FaceRegistrationModal: React.FC<FaceRegistrationModalProps> = ({
     livenessVerified: boolean
   ) => {
     if (templates.length === 0) return;
-    const centroid = averageDescriptors(templates.map((t) => t.descriptor));
+    const centroid = averageDescriptors(
+      templates.map((t) => t.descriptor),
+      templates.map((t) => computeStageCentroidWeight(t.label))
+    );
     const bestSample = templates.reduce((a, b) => (b.qualityScore >= a.qualityScore ? b : a));
     const faceTemplates: FaceTemplateEntry[] = templates.map((t) => ({
       label: t.label,
