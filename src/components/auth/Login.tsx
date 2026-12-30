@@ -776,7 +776,18 @@ export default function Login() {
                             Msaada wa Kuingia
                           </p>
                           <p className="leading-relaxed text-zinc-300">
-                            Hakikisha barua pepe na nenosiri ni sahihi, au gusa kichupo cha{' '}
+                            Tumia <strong>barua pepe (Email)</strong> na nenosiri ulilojisajili nalo (si namba ya simu). Ikiwa umesahau nenosiri, gusa{' '}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetEmail(email);
+                                setShowResetPanel(true);
+                              }}
+                              className="font-bold text-orange-400 underline cursor-pointer"
+                            >
+                              Umesahau Nenosiri?
+                            </button>{' '}
+                            au kama usajili wa awali haukukamilika, gusa{' '}
                             <button
                               type="button"
                               onClick={() => setActiveTab('signup')}
@@ -784,7 +795,7 @@ export default function Login() {
                             >
                               Jisajili
                             </button>{' '}
-                            kutengeneza akaunti mpya.
+                            kukamilisha akaunti.
                           </p>
                         </div>
                       )}

@@ -62,6 +62,7 @@ export interface RegisteredFaceCustomer {
   enrolledByWakalaName?: string;
   enrolledAtStationId?: string;
   biometricAssertionToken?: string;
+  needsRehydration?: boolean;
   source?: 'firestore' | 'local' | 'demo';
 }
 
@@ -424,7 +425,8 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
       enrolledAtStationId: clean.enrolledAtStationId || prev.enrolledAtStationId,
       source: clean.source === 'firestore' || prev.source === 'firestore' ? 'firestore' : clean.source,
       isRegistered: clean.isRegistered || prev.isRegistered,
-      hasAccountButNoFace: !(clean.isRegistered || prev.isRegistered)
+      hasAccountButNoFace: !(clean.isRegistered || prev.isRegistered),
+      needsRehydration: clean.source === 'firestore' ? Boolean(clean.needsRehydration) : Boolean(clean.needsRehydration ?? prev.needsRehydration),
     });
   };
 
@@ -459,6 +461,7 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
       }
     } catch {}
     cachedCustomersPool = serverList;
+    void autoRehydrateUndecryptableCustomers(serverList);
     return serverList;
   }
 
@@ -468,6 +471,67 @@ export async function loadRegisteredFaceCustomers(): Promise<RegisteredFaceCusto
   const resultList = Array.from(byKey.values());
   cachedCustomersPool = resultList;
   return resultList;
+}
+
+const rehydrationAttemptedIds = new Set<string>();
+
+async function autoRehydrateUndecryptableCustomers(list: RegisteredFaceCustomer[]): Promise<void> {
+  const candidates = list.filter(
+    (c) =>
+      c.needsRehydration &&
+      c.photoUrl &&
+      c.photoUrl !== DEFAULT_AVATAR &&
+      c.photoUrl !== c.palmPhotoUrl &&
+      !c.biometricBlocked &&
+      !rehydrationAttemptedIds.has(c.id)
+  );
+  if (candidates.length === 0) return;
+
+  let headers: Record<string, string> | null = null;
+  try {
+    headers = await getBiometricRequestHeaders();
+    if (!headers.Authorization) return;
+  } catch {
+    return;
+  }
+
+  let updatedAny = false;
+  for (const c of candidates) {
+    rehydrationAttemptedIds.add(c.id);
+    try {
+      const extracted = await extractFaceBiometrics(c.photoUrl, {
+        isReferencePortrait: true,
+        mirrored: false,
+        enforceQuality: false,
+      });
+      if (!extracted?.ok || !extracted.descriptor) continue;
+      const resp = await fetch('/api/wakala/biometrics-rehydrate', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          uid: c.uid || c.id,
+          phone: c.phone || c.normalizedPhone,
+          faceDescriptor: extracted.descriptor,
+        }),
+      });
+      if (!resp.ok) continue;
+      const json = await resp.json().catch(() => null);
+      if (json?.ok && json?.customer) {
+        updatedAny = true;
+        cachedCustomersPool = cachedCustomersPool.map((item) =>
+          item.id === c.id || (c.normalizedPhone && item.normalizedPhone === c.normalizedPhone)
+            ? { ...item, ...scrubPrivateCustomerKeys(json.customer), needsRehydration: false, source: 'firestore' as const }
+            : item
+        );
+      }
+    } catch {
+      // Non-fatal: customer can still re-scan manually if photo extraction fails
+    }
+  }
+
+  if (updatedAny) {
+    notifyInTabListeners(cachedCustomersPool);
+  }
 }
 
 /**

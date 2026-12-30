@@ -14,7 +14,15 @@ interface AuthContextType {
   loading: boolean;
   signIn: () => Promise<void>;
   login: (email: string, pass: string) => Promise<void>;
-  signUp: (email: string, pass: string, role: UserRole, extraData?: any) => Promise<any>;
+  signUp: (
+    email: string,
+    pass: string,
+    role: UserRole,
+    extraData?: any,
+    options?: {
+      beforeProfileWrite?: (userCredential: any) => Promise<Record<string, any> | void>;
+    }
+  ) => Promise<any>;
   logout: () => Promise<void>;
   updateRole: (role: UserRole) => Promise<void>;
   updateProfileData: (data: Partial<UserProfile>) => Promise<void>;
@@ -411,11 +419,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         if (!resp.ok || cancelled) return;
         const json = await resp.json().catch(() => null);
-        if (json?.needsVaultHydration && profile.facePhotoUrl && !cancelled) {
+        const refPhoto = String(json?.rehydrationPhotoUrl || profile.facePhotoUrl || '').trim();
+        if (json?.needsVaultHydration && refPhoto && !cancelled) {
           const { extractFaceBiometrics } = await import('./lib/faceBiometrics');
-          const extracted = await extractFaceBiometrics(profile.facePhotoUrl, { isReferencePortrait: true }).catch(() => null);
+          const extracted = await extractFaceBiometrics(refPhoto, {
+            isReferencePortrait: true,
+            mirrored: false,
+            enforceQuality: false,
+          }).catch(() => null);
           if (extracted?.ok && extracted.descriptor && !cancelled) {
-            await fetch('/api/wakala/face-enroll', {
+            const rehydResp = await fetch('/api/wakala/biometrics-rehydrate', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -423,14 +436,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               },
               body: JSON.stringify({
                 uid: user.uid,
-                name: profile.fullName || profile.displayName || 'Mteja wa PapoPay',
                 phone: profile.phoneNumber || profile.phone || '',
                 faceDescriptor: extracted.descriptor,
-                photoUrl: profile.facePhotoUrl,
-                embeddingId: profile.faceEmbeddingId || `EMB-TZ-${user.uid.slice(0, 6)}`,
-                nidaNumber: profile.nidaNumber,
               }),
-            }).catch(() => {});
+            }).catch(() => null);
+            if ((!rehydResp || !rehydResp.ok) && !cancelled) {
+              await fetch('/api/wakala/face-enroll', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${idToken}`,
+                },
+                body: JSON.stringify({
+                  uid: user.uid,
+                  name: profile.fullName || profile.displayName || 'Mteja wa PapoPay',
+                  phone: profile.phoneNumber || profile.phone || '',
+                  faceDescriptor: extracted.descriptor,
+                  photoUrl: refPhoto,
+                  embeddingId: profile.faceEmbeddingId || `EMB-TZ-${user.uid.slice(0, 6)}`,
+                  nidaNumber: profile.nidaNumber,
+                }),
+              }).catch(() => {});
+            }
           }
         }
       } catch {}
@@ -587,7 +614,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const signUp = async (email: string, pass: string, role: UserRole, extraData?: any) => {
+  const signUp = async (
+    email: string,
+    pass: string,
+    role: UserRole,
+    extraData?: any,
+    options?: {
+      beforeProfileWrite?: (userCredential: any) => Promise<Record<string, any> | void>;
+    }
+  ) => {
     const cleanEmail = email.trim().toLowerCase();
     
     if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length < 5) {
@@ -600,13 +635,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
       const newUser = userCredential.user;
 
+      let committedExtra: Record<string, any> = {};
+      if (options?.beforeProfileWrite) {
+        try {
+          const hookRes = await options.beforeProfileWrite(userCredential);
+          if (hookRes && typeof hookRes === 'object') {
+            committedExtra = hookRes;
+          }
+        } catch (hookErr) {
+          // Server finalization failed before writing /users/{uid}: roll back Auth user so no orphan account remains
+          try {
+            await newUser.delete();
+          } catch {}
+          throw hookErr;
+        }
+      }
+
+      const mergedExtra = { ...(extraData || {}), ...committedExtra };
+
       const newProfile: any = {
         uid: newUser.uid,
         ownerUid: newUser.uid,
         email: newUser.email || cleanEmail,
-        displayName: extraData?.fullName || '',
-        fullName: extraData?.fullName || '',
-        photoURL: '',
+        displayName: mergedExtra?.fullName || '',
+        fullName: mergedExtra?.fullName || '',
+        photoURL: mergedExtra?.photoURL || '',
         role: role,
         lastLoginAtMs: Date.now(),
         createdAt: serverTimestamp(),
@@ -626,13 +679,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         'palmPhotoUrl', 'palmRegisteredAt',
         'walletActivated', 'activationDepositedTotalTzs', 'walletBalance'
       ];
-      if (extraData) {
-        Object.keys(extraData).forEach(key => {
-          if (dbFields.includes(key) || key === 'gender') {
-            newProfile[key] = extraData[key];
-          }
-        });
-      }
+      Object.keys(mergedExtra).forEach(key => {
+        if ((dbFields.includes(key) || key === 'gender') && mergedExtra[key] !== undefined) {
+          newProfile[key] = mergedExtra[key];
+        }
+      });
       
       await setDoc(doc(db, 'users', newUser.uid), newProfile, { merge: true });
       

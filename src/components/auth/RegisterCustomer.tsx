@@ -1407,70 +1407,73 @@ export default function RegisterCustomer() {
         walletBalance: 0,
       };
 
-      const cred = await signUp(formData.email.trim(), formData.password, 'customer', extraPayload);
-      createdCred = cred;
-      const idToken = cred?.user ? await cred.user.getIdToken().catch(() => '') : '';
+      const cred = await signUp(formData.email.trim(), formData.password, 'customer', extraPayload, {
+        beforeProfileWrite: async (userCred: any) => {
+          const idToken = userCred?.user ? await userCred.user.getIdToken().catch(() => '') : '';
+          if (!userCred?.user?.uid || !idToken) {
+            throw new Error('Imeshindwa kuthibitisha akaunti mpya. Tafadhali jaribu tena.');
+          }
 
-      if (!cred?.user?.uid || !idToken) {
-        throw new Error('Imeshindwa kuthibitisha akaunti mpya. Tafadhali jaribu tena.');
-      }
+          // Single atomic server transaction: locks simu/{255...}, nida/{20-digits}, writes PIN hash + face + palm
+          const finalizeRes = await fetchWithRetry(
+            '/api/auth/finalize-registration',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                name: formData.fullName.trim(),
+                email: formData.email.trim().toLowerCase(),
+                gender: formData.gender,
+                phone: canonicalPhone,
+                nidaNumber: cleanNida,
+                pin: facePin,
+                dailyLimit: 500000,
+                ...(hasFace && capturedFaceData
+                  ? {
+                      faceEmbeddingId,
+                      facePhotoUrl: capturedFaceData.photoUrl,
+                      faceDescriptor: capturedFaceData.descriptor,
+                      faceTemplates: capturedFaceData.templates,
+                      biometricProfile: {
+                        qualityScore: 92,
+                        livenessVerified: Boolean(capturedFaceData.templates && capturedFaceData.templates.length >= 4),
+                        capturedStages: capturedFaceData.templates.map((t) => t.label),
+                        modelVersion: 'resnet34-68lm-v2',
+                      },
+                    }
+                  : {}),
+                ...(hasPalm && capturedPalmData
+                  ? {
+                      palmEmbeddingId,
+                      palmPhotoUrl: capturedPalmData.photoUrl,
+                      palmDescriptor: capturedPalmData.descriptor,
+                      palmHandedness: capturedPalmData.handedness,
+                    }
+                  : {}),
+              }),
+            },
+            { retries: 1, timeoutMs: 15000, retryUnsafe: true }
+          );
+          const finalizeJson = await finalizeRes.json().catch(() => ({}));
+          if (!finalizeRes.ok || !finalizeJson?.ok) {
+            const errMsg = String(
+              finalizeJson?.error || finalizeJson?.message || 'Imeshindwa kuhifadhi usajili kwa usalama (transaction imesimamishwa).'
+            );
+            if (finalizeJson?.phoneExists || finalizeJson?.nidaExists) {
+              setPhoneCollisionMsg(errMsg);
+            }
+            throw new Error(errMsg);
+          }
 
-      // Single atomic server transaction: locks simu/{255...}, nida/{20-digits}, writes PIN hash + face + palm
-      const finalizeRes = await fetchWithRetry(
-        '/api/auth/finalize-registration',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            name: formData.fullName.trim(),
-            phone: canonicalPhone,
-            nidaNumber: cleanNida,
-            pin: facePin,
-            dailyLimit: 500000,
-            ...(hasFace && capturedFaceData
-              ? {
-                  faceEmbeddingId,
-                  facePhotoUrl: capturedFaceData.photoUrl,
-                  faceDescriptor: capturedFaceData.descriptor,
-                  faceTemplates: capturedFaceData.templates,
-                  biometricProfile: {
-                    qualityScore: 92,
-                    livenessVerified: Boolean(capturedFaceData.templates && capturedFaceData.templates.length >= 4),
-                    capturedStages: capturedFaceData.templates.map((t) => t.label),
-                    modelVersion: 'resnet34-68lm-v2',
-                  },
-                }
-              : {}),
-            ...(hasPalm && capturedPalmData
-              ? {
-                  palmEmbeddingId,
-                  palmPhotoUrl: capturedPalmData.photoUrl,
-                  palmDescriptor: capturedPalmData.descriptor,
-                  palmHandedness: capturedPalmData.handedness,
-                }
-              : {}),
-          }),
+          return {
+            ...(hasFace && capturedFaceData?.photoUrl ? { facePhotoUrl: capturedFaceData.photoUrl } : {}),
+            ...(hasPalm && capturedPalmData?.photoUrl ? { palmPhotoUrl: capturedPalmData.photoUrl } : {}),
+          };
         },
-        { retries: 1, timeoutMs: 15000, retryUnsafe: true }
-      );
-      const finalizeJson = await finalizeRes.json().catch(() => ({}));
-      if (!finalizeRes.ok || !finalizeJson?.ok) {
-        // Roll back freshly created Firebase Auth user so zero partial/orphan accounts remain
-        try {
-          await cred.user.delete();
-        } catch {}
-        createdCred = null;
-        const errMsg = String(
-          finalizeJson?.error || finalizeJson?.message || 'Imeshindwa kuhifadhi usajili kwa usalama (transaction imesimamishwa).'
-        );
-        if (finalizeJson?.phoneExists || finalizeJson?.nidaExists) {
-          setPhoneCollisionMsg(errMsg);
-        }
-        throw new Error(errMsg);
-      }
+      });
       createdCred = null;
 
       try {

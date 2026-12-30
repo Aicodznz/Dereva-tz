@@ -26,7 +26,7 @@ import {
 } from './wakalaFaceSync.js';
 import { createEnhancedPaymentLink, markEnhancedPaymentLinkPaid } from './whatsappFlows.js';
 import { emitInAppNotification } from './portalFinance.js';
-import { clearPinFromVault } from './pinVault.js';
+import { clearPinFromVault, lookupPinInVault } from './pinVault.js';
 
 function toEpochMs(val: any): number {
   if (!val) return 0;
@@ -152,6 +152,7 @@ export async function getPapoPayAdminOverview(
           syncInMemoryFirestoreDoc('users', ruId, ruData, true);
         } else {
           // Merge REST metadata without clobbering newer server-authoritative financial balances
+          // or wiping non-empty profile fields with empty/null memory placeholders
           const merged: Record<string, any> = {
             ...ruData,
             ...memData,
@@ -160,6 +161,25 @@ export async function getPapoPayAdminOverview(
                 ? memData.role
                 : ruData.role || memData.role || 'customer',
           };
+          for (const keepKey of [
+            'email',
+            'fullName',
+            'displayName',
+            'phone',
+            'phoneNumber',
+            'normalizedPhone',
+            'nidaNumber',
+            'gender',
+            'facePhotoUrl',
+            'palmPhotoUrl',
+            'photoURL',
+          ]) {
+            const memVal = memData[keepKey];
+            const ruVal = ruData[keepKey];
+            if ((memVal === undefined || memVal === null || memVal === '') && ruVal !== undefined && ruVal !== null && ruVal !== '') {
+              merged[keepKey] = ruVal;
+            }
+          }
           if (typeof ruData.wakalaFloatBalance === 'number' && typeof memData.wakalaFloatBalance !== 'number') {
             merged.wakalaFloatBalance = ruData.wakalaFloatBalance;
           }
@@ -254,6 +274,8 @@ export async function getPapoPayAdminOverview(
       enrolledByWakalaUid: fc.enrolledByWakalaUid || null,
       enrolledByWakalaName: fc.enrolledByWakalaName || null,
       enrolledAtStationId: fc.enrolledAtStationId || null,
+      hasPinSet: Boolean(fc.hasPinSet),
+      nidaNumber: fc.nidaNumber || null,
     });
   }
 
@@ -276,9 +298,32 @@ export async function getPapoPayAdminOverview(
       u.displayName || u.fullName || u.name || u.businessName || (u.username ? `@${u.username}` : `Mteja ${walletId}`)
     ).trim();
     const phone = String(u.phoneNumber || u.phone || u.normalizedPhone || '').trim();
-    const hasPinSet = Boolean(u.walletPinHash || u.walletPin || u.pin);
-    const hasFaceEnrolled = Boolean(u.hasFaceEnrolled);
-    const hasDescriptor = Array.isArray(u.faceDescriptor) && u.faceDescriptor.length === 128;
+    const faceEntry = faceMap.get(uid);
+    const vaultPin = lookupPinInVault({ uid, phone: phone || undefined });
+    const hasPinSet = Boolean(u.walletPinHash || u.walletPin || u.pin || vaultPin || faceEntry?.hasPinSet);
+    const hasFaceEnrolled =
+      u.biometricDeleted !== true &&
+      Boolean(
+        u.hasFaceEnrolled ||
+          u.encryptedFaceBundle ||
+          u.faceRegisteredAt ||
+          (u.faceEmbeddingId && u.faceEmbeddingId !== 'NOT_ENROLLED') ||
+          faceEntry?.hasFaceEnrolled
+      );
+    const hasPalmEnrolled =
+      u.biometricDeleted !== true &&
+      Boolean(
+        u.hasPalmEnrolled ||
+          u.encryptedPalmBundle ||
+          u.palmRegisteredAt ||
+          (u.palmEmbeddingId && u.palmEmbeddingId !== 'NOT_ENROLLED') ||
+          faceEntry?.hasPalmEnrolled
+      );
+    const hasDescriptor = Boolean(
+      (Array.isArray(u.faceDescriptor) && u.faceDescriptor.length === 128) ||
+        u.encryptedFaceBundle ||
+        faceEntry?.hasDescriptor
+    );
 
     totalAvailableFloat += walletBalance;
     totalReservedFloat += reservedBalance;
@@ -292,6 +337,7 @@ export async function getPapoPayAdminOverview(
       username: u.username ? `@${String(u.username).replace(/^@+/, '')}` : null,
       phone,
       email: u.email || null,
+      nidaNumber: u.nidaNumber || faceEntry?.nidaNumber || null,
       role: String(u.role || 'customer'),
       status: String(u.status || 'active'),
       approvalStatus: String(u.approvalStatus || (u.kycVerified ? 'approved' : 'pending')),
@@ -302,10 +348,12 @@ export async function getPapoPayAdminOverview(
       walletFrozen,
       hasPinSet,
       hasFaceEnrolled,
-      faceEmbeddingId: hasFaceEnrolled ? String(u.faceEmbeddingId || `EMB-${uid.slice(0, 6)}`) : null,
+      faceEmbeddingId: hasFaceEnrolled ? String(u.faceEmbeddingId || faceEntry?.faceEmbeddingId || `EMB-${uid.slice(0, 6)}`) : null,
+      hasPalmEnrolled,
+      palmEmbeddingId: hasPalmEnrolled ? String(u.palmEmbeddingId || faceEntry?.palmEmbeddingId || `PALM-${uid.slice(0, 6)}`) : null,
       hasDescriptor,
-      faceDailyLimit: Number(u.faceDailyLimit || settings.facePayDefaultDailyLimit || 500000),
-      photoUrl: u.facePhotoUrl || u.photoURL || u.avatarUrl || null,
+      faceDailyLimit: Number(u.faceDailyLimit || faceEntry?.dailyLimit || settings.facePayDefaultDailyLimit || 500000),
+      photoUrl: u.facePhotoUrl || u.palmPhotoUrl || u.photoURL || u.avatarUrl || faceEntry?.photoUrl || null,
       wakalaFloatBalance: typeof u.wakalaFloatBalance === 'number' ? u.wakalaFloatBalance : null,
       createdAt: u.createdAt ? new Date(toEpochMs(u.createdAt) || Date.now()).toISOString() : null,
       createdAtMs: toEpochMs(u.createdAt || u.updatedAt),
@@ -401,7 +449,17 @@ export async function getPapoPayAdminOverview(
       });
     }
 
-    if ((hasFaceEnrolled || u.faceEmbeddingId || u.hasPalmEnrolled || u.palmEmbeddingId) && u.biometricDeleted !== true) {
+    if (
+      (hasFaceEnrolled ||
+        u.faceEmbeddingId ||
+        u.encryptedFaceBundle ||
+        u.faceRegisteredAt ||
+        hasPalmEnrolled ||
+        u.palmEmbeddingId ||
+        u.encryptedPalmBundle ||
+        u.palmRegisteredAt) &&
+      u.biometricDeleted !== true
+    ) {
       const existingEntry = faceMap.get(uid);
       faceMap.set(uid, {
         uid,
@@ -411,7 +469,7 @@ export async function getPapoPayAdminOverview(
         walletBalance,
         faceEmbeddingId: String(u.faceEmbeddingId || existingEntry?.faceEmbeddingId || `EMB-FS-${uid.slice(0, 6)}`),
         hasFaceEnrolled: Boolean(hasFaceEnrolled || existingEntry?.hasFaceEnrolled),
-        hasPalmEnrolled: Boolean(u.hasPalmEnrolled || existingEntry?.hasPalmEnrolled),
+        hasPalmEnrolled: Boolean(hasPalmEnrolled || existingEntry?.hasPalmEnrolled),
         palmEmbeddingId: u.palmEmbeddingId || existingEntry?.palmEmbeddingId || null,
         palmTemplateCount: Array.isArray(u.palmTemplates) ? u.palmTemplates.length : (existingEntry?.palmTemplateCount || 0),
         palmHandedness: u.palmHandedness || existingEntry?.palmHandedness || null,
@@ -426,6 +484,8 @@ export async function getPapoPayAdminOverview(
         enrolledByWakalaUid: u.enrolledByWakalaUid || existingEntry?.enrolledByWakalaUid || null,
         enrolledByWakalaName: u.enrolledByWakalaName || existingEntry?.enrolledByWakalaName || null,
         enrolledAtStationId: u.enrolledAtStationId || existingEntry?.enrolledAtStationId || null,
+        hasPinSet: Boolean(hasPinSet || existingEntry?.hasPinSet),
+        nidaNumber: u.nidaNumber || existingEntry?.nidaNumber || null,
       });
     }
   }

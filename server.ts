@@ -43,6 +43,7 @@ import {
   verifyFaceProbeServer,
   verifyPalmProbeServer,
   upsertWakalaFaceCustomer,
+  rehydrateUndecryptableFaceRecord,
   syncLocalFaceCustomersBatch,
   recordWakalaFaceTxServer,
 } from "./api/_lib/wakalaFaceSync";
@@ -2106,6 +2107,8 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
         {
           uid: callerUid,
           name: body.name || body.fullName,
+          email: authRes.user.email || (typeof body.email === "string" ? body.email.trim().toLowerCase() : undefined),
+          gender: typeof body.gender === "string" ? body.gender.trim() : undefined,
           phone: avail.canonicalPhone || body.phone,
           normalizedPhone: avail.canonicalPhone || body.phone,
           nidaNumber: avail.cleanNida || body.nidaNumber,
@@ -2467,6 +2470,41 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     } catch (err: any) {
       console.error("[Wakala Face Enroll] Error:", err);
       return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhifadhi usajili wa uso." });
+    }
+  });
+
+  app.post("/api/wakala/biometrics-rehydrate", async (req, res) => {
+    try {
+      const authHeader = req.headers.authorization;
+      const authRes = await verifyUserBearerToken(authHeader);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({ ok: false, error: authRes.error || "Unauthorized" });
+      }
+      const callerUid = authRes.user.uid;
+      const roleCheck = await authorizePortalRole(authHeader, dbAdmin, [
+        "wakala",
+        "vendor",
+        "merchant",
+        "merchant_pos",
+        "agent",
+        "admin",
+      ]);
+      const isPrivilegedCaller = Boolean(roleCheck.ok);
+      const body = req.body || {};
+      const result = await rehydrateUndecryptableFaceRecord(dbAdmin, {
+        targetUid: body.uid || body.id,
+        targetPhone: body.phone || body.normalizedPhone,
+        descriptor: body.faceDescriptor,
+        callerUid,
+        isPrivilegedCaller,
+      });
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json(result);
+      }
+      return res.json(result);
+    } catch (err: any) {
+      console.error("[Biometrics Rehydrate] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kurejesha data ya uso." });
     }
   });
 
