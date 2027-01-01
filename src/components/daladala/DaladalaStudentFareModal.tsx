@@ -246,6 +246,21 @@ export default function DaladalaStudentFareModal({ onClose }: DaladalaStudentFar
                   Kwa mwongozo wa LATRA na mila ya usafiri wa umma nchini Tanzania, watoto wadogo chini ya miaka 4 hadi 5 wanaosafiri wakiwa wamebebwa mapajani na wazazi/walezi <strong>hawahesabiwi nauli (Bure)</strong>. Hawatozwi ada yoyote.
                 </p>
               </div>
+
+              {/* Method 5: Face Pay / Palm Pay */}
+              <div className="sm:col-span-2 p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-extrabold text-xs text-emerald-900 dark:text-emerald-200">
+                    5. Lipa kwa Uso (Face Pay) au Kiganja (Palm Pay) — TSh 200
+                  </h4>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black shrink-0">
+                    MPYA
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-900/85 dark:text-emerald-200/85 leading-relaxed">
+                  Mwanafunzi aliyesajiliwa kwenye pochi ya mzazi anaweza kulipa nauli ya <strong>TSh 200</strong> kwa kuskani uso au kiganja kwenye simu ya konda bila kuhitaji kadi wala simu. Mzazi anapokea risiti ya faragha kwenye WhatsApp papo hapo.
+                </p>
+              </div>
             </div>
 
             <div className="p-3 rounded-2xl bg-neutral-100 dark:bg-neutral-800 flex items-center justify-between text-xs">

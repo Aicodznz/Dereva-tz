@@ -1104,7 +1104,7 @@ export interface PalmMatchableCandidate {
 export function matchPalmDescriptor<T extends PalmMatchableCandidate>(
   probeDescriptor: number[],
   candidates: T[],
-  maxDistance = 0.72,
+  maxDistance = 0.68,
   _probeHandedness?: 'Left' | 'Right'
 ): PalmMatchResult<T> {
   const enrolledOnly = candidates.filter(

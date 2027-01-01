@@ -46,6 +46,7 @@ import {
   rehydrateUndecryptableFaceRecord,
   syncLocalFaceCustomersBatch,
   recordWakalaFaceTxServer,
+  verifyBiometricAssertionToken,
 } from "./api/_lib/wakalaFaceSync";
 import { KIZINGITI_USO, KIZINGITI_KIGANJA } from "./src/lib/registrationValidation";
 import { findOrEnsureWalletUser, getPapoWalletSummaryAndStatement } from "./api/_lib/papoWalletSettlement";
@@ -2677,6 +2678,458 @@ Return ONLY clean valid JSON. Do not include markdown code block syntax.`;
     } catch (err: any) {
       console.error("[Wakala Face Tx] Error:", err);
       return res.status(500).json({ ok: false, error: err?.message || "Imeshindwa kuhifadhi muamala." });
+    }
+  });
+
+  // Reusable Face Pay & Palm Pay endpoint for Daladala/Mabasi, Rides, Checkout & Other Services
+  const BIOMETRIC_SERVICE_LABELS: Record<string, string> = {
+    daladala_fare: "Nauli ya Daladala",
+    student_fare: "Nauli ya Mwanafunzi",
+    bus_ticket: "Tiketi ya Basi",
+    ride_fare: "Nauli ya PapoRide / Taxi",
+    parking: "Ada ya Maegesho",
+    ticket: "Tiketi ya Tukio",
+    clinic: "Malipo ya Kliniki",
+    order_checkout: "Malipo ya Oda ya Papo Hapo",
+    service_pay: "Malipo ya Huduma",
+  };
+
+  app.post("/api/biometrics/pay-service", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({
+          ok: false,
+          error: authRes.error || "Tafadhali ingia kwenye akaunti yako kwanza.",
+        });
+      }
+
+      const body = req.body || {};
+      const targetMode = body.targetMode === "operator" ? "operator" : "self";
+      const serviceType = String(body.serviceType || "service_pay").trim();
+      if (!Object.prototype.hasOwnProperty.call(BIOMETRIC_SERVICE_LABELS, serviceType)) {
+        return res.status(400).json({ ok: false, error: "Aina ya huduma haitambuliki." });
+      }
+
+      const txId = String(body.txId || "").trim();
+      const customerId = String(body.customerId || "").trim();
+      const amount = Math.round(Number(body.amount || 0));
+      const customerPin = String(body.customerPin || "").trim();
+      const biometricAssertionToken = String(body.biometricAssertionToken || "").trim();
+      const serviceLabel = String(body.serviceLabel || BIOMETRIC_SERVICE_LABELS[serviceType]).trim().slice(0, 90);
+      const stationName = String(body.stationName || BIOMETRIC_SERVICE_LABELS[serviceType]).trim().slice(0, 90);
+      const securityMethod =
+        body.securityMethod === "PalmBiometric" ? "Palm Biometric (Face/Palm Service)" : "Face Biometric (Face/Palm Service)";
+
+      if (!txId || !/^[A-Za-z0-9_-]{6,80}$/.test(txId)) {
+        return res.status(400).json({ ok: false, error: "Rejea ya muamala (txId) si sahihi." });
+      }
+      if (!customerId) {
+        return res.status(400).json({ ok: false, error: "Utambulisho wa mteja unahitajika." });
+      }
+      if (!Number.isFinite(amount) || amount < 100 || amount > 5_000_000) {
+        return res.status(400).json({ ok: false, error: "Kiasi cha malipo lazima kiwe kati ya TZS 100 na 5,000,000." });
+      }
+      if (!biometricAssertionToken) {
+        return res.status(403).json({
+          ok: false,
+          error: "Uthibitisho halisi wa uso au kiganja kutoka seva unahitajika kabla ya kulipa.",
+        });
+      }
+      if (!/^\d{4}$/.test(customerPin)) {
+        return res.status(400).json({ ok: false, error: "Weka PIN yako ya tarakimu 4 kuthibitisha malipo." });
+      }
+
+      let resolvedRecipientUid: string | undefined;
+      if (targetMode === "operator") {
+        const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+          "wakala",
+          "vendor",
+          "merchant",
+          "merchant_pos",
+          "agent",
+          "driver",
+          "rider",
+          "conductor",
+          "daladala",
+          "admin",
+        ]);
+        if (!roleCheck.ok || !roleCheck.user) {
+          return res.status(roleCheck.status || 403).json({
+            ok: false,
+            error: roleCheck.error || "Huna ruhusa ya kukusanya nauli kwa njia hii.",
+          });
+        }
+        resolvedRecipientUid = roleCheck.user.uid;
+      } else {
+        // Self-pay mode: customer can only debit their own wallet, optionally crediting an existing vendor doc
+        if (customerId !== authRes.user.uid) {
+          return res.status(403).json({
+            ok: false,
+            error: "Kwa malipo binafsi, unaweza kutumia uso au kiganja chako pekee.",
+          });
+        }
+        const candidateRecipient = typeof body.recipientUid === "string" ? body.recipientUid.trim() : "";
+        if (
+          candidateRecipient &&
+          candidateRecipient !== authRes.user.uid &&
+          /^[A-Za-z0-9_-]{4,64}$/.test(candidateRecipient) &&
+          dbAdmin
+        ) {
+          const recSnap = await dbAdmin.collection("users").doc(candidateRecipient).get().catch(() => null);
+          if (recSnap?.exists) {
+            resolvedRecipientUid = candidateRecipient;
+          }
+        }
+      }
+
+      const callerIdToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
+      const result = await recordWakalaFaceTxServer(dbAdmin, {
+        txId,
+        customerId,
+        customerName: typeof body.customerName === "string" ? body.customerName.trim().slice(0, 80) : undefined,
+        customerPhone: typeof body.customerPhone === "string" ? body.customerPhone.trim().slice(0, 30) : undefined,
+        type: "merchant_pos",
+        typeLabel: serviceLabel,
+        amount,
+        commission: 0,
+        customerPin,
+        requirePin: true,
+        biometricAssertionToken,
+        authenticatedCallerUid: authRes.user.uid,
+        callerIdToken: callerIdToken || undefined,
+        isPrivilegedWakalaCaller: targetMode === "operator",
+        wakalaId: resolvedRecipientUid || authRes.user.uid,
+        wakalaUid: resolvedRecipientUid || authRes.user.uid,
+        wakalaName: stationName,
+        terminalScope: "merchant",
+        securityMethod,
+        faceConfidence: typeof body.faceConfidence === "number" ? body.faceConfidence : undefined,
+        extraNote: typeof body.extraNote === "string" ? body.extraNote.trim().slice(0, 140) : undefined,
+      });
+
+      if (!result.ok) {
+        return res.status(result.statusCode || 400).json({
+          ok: false,
+          insufficientBalance: Boolean(result.insufficientBalance),
+          error: result.error || "Imeshindikana kukamilisha malipo.",
+        });
+      }
+
+      // Send private WhatsApp receipt ONLY to the customer's own phone
+      const notify = result.privateCustomerNotify;
+      if (notify?.phone) {
+        const custDigits = String(notify.phone).replace(/\D/g, "");
+        if (custDigits.length >= 9) {
+          const wt = signWhatsAppWalletToken(custDigits);
+          const appBase = (process.env.APP_PUBLIC_URL || getPublicAppBaseUrl()).replace(/\/+$/, "");
+          const portalUrl = `${appBase}/papopay?phone=${encodeURIComponent(custDigits)}${wt ? `&wt=${encodeURIComponent(wt)}` : ""}`;
+          sendMetaOutboundMessage({
+            channel: "whatsapp",
+            recipientId: custDigits,
+            text:
+              `🔔 *RISITI YA PAPOPAY*\n` +
+              `🔖 Rejea: *#${result.txId}*\n\n` +
+              `• Huduma: *${serviceLabel}*\n` +
+              `• Kituo: *${stationName}*\n` +
+              `• Kiasi: *TZS ${Number(result.amount || 0).toLocaleString()}/=*\n` +
+              `• Salio Lako Jipya: *TZS ${Number(notify.newBalance || 0).toLocaleString()}/=*\n\n` +
+              `🔒 _Kwa usalama wako, kituo wala konda hawezi kuona salio lako._\n` +
+              `👉 Fungua akaunti yako: ${portalUrl}`,
+          }).catch(() => {});
+        }
+      }
+
+      // NEVER return customer wallet balance to operator/conductor UI
+      return res.json({
+        ok: true,
+        txId: result.txId,
+        serviceType,
+        amount: result.amount,
+        merchantFee: result.merchantFee,
+        merchantNetCredited: result.merchantNetCredited,
+      });
+    } catch (err: any) {
+      console.error("[Biometric Service Pay] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindikana kukamilisha malipo." });
+    }
+  });
+
+  // Phone-free / Ticketless Boarding Check-In via Face Pay or Palm Pay
+  app.post("/api/biometrics/verify-ticket", async (req, res) => {
+    try {
+      const authRes = await verifyUserBearerToken(req.headers.authorization);
+      if (!authRes.ok || !authRes.user) {
+        return res.status(authRes.status || 401).json({
+          ok: false,
+          error: authRes.error || "Tafadhali ingia kwenye akaunti yako kwanza.",
+        });
+      }
+      if (!dbAdmin) {
+        return res.status(503).json({ ok: false, error: "Huduma ya uhakiki haipatikani kwa sasa." });
+      }
+
+      const body = req.body || {};
+      const customerId = String(body.customerId || "").trim();
+      const biometricAssertionToken = String(body.biometricAssertionToken || "").trim();
+      const action = body.action === "redeem" ? "redeem" : "lookup";
+      const scope: "transit" | "all" = body.scope === "all" ? "all" : "transit";
+      const vehicleLabel = String(body.vehicleLabel || "").trim().slice(0, 80);
+
+      if (!customerId) {
+        return res.status(400).json({ ok: false, error: "Utambulisho wa abiria unahitajika." });
+      }
+
+      const isSelfCheck = customerId === authRes.user.uid;
+      if (!isSelfCheck) {
+        const roleCheck = await authorizePortalRole(req.headers.authorization, dbAdmin, [
+          "wakala",
+          "vendor",
+          "merchant",
+          "merchant_pos",
+          "agent",
+          "driver",
+          "rider",
+          "conductor",
+          "daladala",
+          "admin",
+        ]);
+        if (!roleCheck.ok || !roleCheck.user) {
+          return res.status(roleCheck.status || 403).json({
+            ok: false,
+            error: roleCheck.error || "Huna ruhusa ya kuhakiki tiketi au oda za mteja.",
+          });
+        }
+      }
+
+      const tokenCheck = verifyBiometricAssertionToken(biometricAssertionToken, customerId);
+      if (!tokenCheck.valid) {
+        return res.status(403).json({
+          ok: false,
+          error: tokenCheck.reason || "Uthibitisho halisi wa uso au kiganja unahitajika.",
+        });
+      }
+
+      const toMillisSafe = (val: any): number => {
+        if (typeof val === "number" && Number.isFinite(val)) return val;
+        if (val && typeof val.toMillis === "function") return Number(val.toMillis()) || 0;
+        const parsed = Date.parse(String(val || ""));
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+
+      const isTransitLikeText = (txt: string): boolean => {
+        const s = txt.toLowerCase();
+        return /daladala|nauli|kiti|mwanafunzi|tiketi|ticket|basi|bus|safari|parking|maegesho|event|tukio|kliniki|clinic/.test(
+          s
+        );
+      };
+
+      const resolveCategory = (txt: string, source: "payment" | "order", hasSeats: boolean): "transit" | "event" | "order" | "service" => {
+        const s = txt.toLowerCase();
+        if (/event|tukio|tamasha|concert/.test(s)) return "event";
+        if (hasSeats || /daladala|nauli|kiti|mwanafunzi|basi|bus|safari|papo?ride|taxi/.test(s)) return "transit";
+        if (source === "order") return "order";
+        return "service";
+      };
+
+      const summarizeOrderItems = (items: any): string | undefined => {
+        if (!Array.isArray(items) || items.length === 0) return undefined;
+        const parts = items
+          .slice(0, 3)
+          .map((it: any) => {
+            const name = String(it?.name || it?.title || "").trim().slice(0, 28);
+            const qty = Math.max(1, Math.round(Number(it?.quantity || it?.qty || 1)));
+            return name ? `${qty}x ${name}` : "";
+          })
+          .filter(Boolean);
+        if (parts.length === 0) return undefined;
+        return items.length > 3 ? `${parts.join(", ")} +${items.length - 3}` : parts.join(", ");
+      };
+
+      if (action === "redeem") {
+        const ticketId = String(body.ticketId || "").trim();
+        const source = body.source === "order" ? "order" : "payment";
+        if (!ticketId || !/^[A-Za-z0-9_-]{4,80}$/.test(ticketId)) {
+          return res.status(400).json({ ok: false, error: "Rejea ya tiketi au oda si sahihi." });
+        }
+
+        const colName = source === "order" ? "orders" : "payments";
+        const ref = dbAdmin.collection(colName).doc(ticketId);
+        const nowIso = new Date().toISOString();
+
+        const txResult = await dbAdmin.runTransaction(async (tx: any) => {
+          const snap = await tx.get(ref);
+          if (!snap?.exists) {
+            return { ok: false as const, status: 404, error: "Tiketi au oda haikupatikana kwenye mfumo." };
+          }
+          const d = snap.data() || {};
+          const ownerId = String(d.customerId || d.uid || "");
+          if (ownerId !== customerId) {
+            return { ok: false as const, status: 403, error: "Hii si tiketi wala oda ya mteja aliyeskaniwa." };
+          }
+          const isPaid = source === "order" ? d.paymentStatus === "paid" : d.status === "completed";
+          if (!isPaid) {
+            return { ok: false as const, status: 400, error: "Tiketi au oda hii bado haijalipiwa." };
+          }
+          if (d.boardingStatus === "boarded") {
+            return {
+              ok: false as const,
+              status: 409,
+              error: `Tayari ilishakubaliwa/kutumika (${d.boardedAt ? new Date(d.boardedAt).toLocaleString("sw-TZ") : "awali"}).`,
+            };
+          }
+          tx.set(
+            ref,
+            {
+              boardingStatus: "boarded",
+              boardedAt: nowIso,
+              boardedByUid: authRes.user!.uid,
+              boardedVehicle: vehicleLabel || null,
+              boardedMethod: tokenCheck.mode === "palm" ? "palm_biometric" : "face_biometric",
+            },
+            { merge: true }
+          );
+          return {
+            ok: true as const,
+            ticketId,
+            source,
+            title: String(
+              d.typeLabel ||
+                (source === "order" ? (d.vendorName ? `Oda · ${d.vendorName}` : "Oda Iliyolipiwa") : "Huduma / Nauli")
+            ),
+            amount: Number(source === "order" ? d.totalAmount || 0 : d.amount || 0),
+            seats: Array.isArray(d.selectedSeats) ? d.selectedSeats.map(String) : [],
+            boardedAt: nowIso,
+          };
+        });
+
+        if (!txResult.ok) {
+          return res.status(txResult.status).json({ ok: false, error: txResult.error });
+        }
+        return res.json(txResult);
+      }
+
+      // LOOKUP mode: fetch recent paid items from both `payments` and `orders`
+      const [paySnap, payUidSnap, ordSnap] = await Promise.all([
+        dbAdmin.collection("payments").where("customerId", "==", customerId).limit(30).get().catch(() => null),
+        dbAdmin.collection("payments").where("uid", "==", customerId).limit(30).get().catch(() => null),
+        dbAdmin.collection("orders").where("customerId", "==", customerId).limit(30).get().catch(() => null),
+      ]);
+
+      const tickets: Array<{
+        id: string;
+        source: "payment" | "order";
+        category: "transit" | "event" | "order" | "service";
+        title: string;
+        amount: number;
+        seats: string[];
+        itemsSummary?: string;
+        createdAtMs: number;
+        createdAtIso: string;
+        alreadyUsed: boolean;
+        boardedAt?: string | null;
+        boardedVehicle?: string | null;
+        note?: string;
+      }> = [];
+
+      // Collect order biometricTxIds first so a single checkout purchase never appears twice
+      const linkedPaymentIds = new Set<string>();
+      if (ordSnap && !ordSnap.empty) {
+        for (const docSnap of ordSnap.docs) {
+          const d = docSnap.data() || {};
+          if (d.paymentStatus !== "paid") continue;
+          if (typeof d.biometricTxId === "string" && d.biometricTxId.trim()) {
+            linkedPaymentIds.add(d.biometricTxId.trim());
+          }
+          const orderType = String(d.type || "");
+          const vendorName = String(d.vendorName || "");
+          const hasSeats = Array.isArray(d.selectedSeats) && d.selectedSeats.length > 0;
+          if (
+            scope === "transit" &&
+            !hasSeats &&
+            !isTransitLikeText(orderType) &&
+            !isTransitLikeText(vendorName)
+          ) {
+            continue;
+          }
+          const category = resolveCategory(`${orderType} ${vendorName}`, "order", hasSeats);
+          const ms = toMillisSafe(d.createdAtMs || d.createdAt);
+          tickets.push({
+            id: docSnap.id,
+            source: "order",
+            category,
+            title: String(
+              vendorName
+                ? `${hasSeats ? "Tiketi" : category === "event" ? "Tiketi" : "Oda"} · ${vendorName}`
+                : orderType === "bus_ticket"
+                ? "Tiketi ya Basi"
+                : category === "event"
+                ? "Tiketi ya Tukio"
+                : "Oda Iliyolipiwa"
+            ),
+            amount: Math.round(Number(d.totalAmount || 0)),
+            seats: hasSeats ? d.selectedSeats.map(String) : [],
+            itemsSummary: summarizeOrderItems(d.items),
+            createdAtMs: ms,
+            createdAtIso: ms ? new Date(ms).toISOString() : "",
+            alreadyUsed: d.boardingStatus === "boarded",
+            boardedAt: d.boardedAt || null,
+            boardedVehicle: d.boardedVehicle || null,
+          });
+        }
+      }
+
+      const seenPaymentIds = new Set<string>();
+      const payDocs = [
+        ...(paySnap && !paySnap.empty ? paySnap.docs : []),
+        ...(payUidSnap && !payUidSnap.empty ? payUidSnap.docs : []),
+      ];
+      for (const docSnap of payDocs) {
+        if (seenPaymentIds.has(docSnap.id) || linkedPaymentIds.has(docSnap.id)) continue;
+        seenPaymentIds.add(docSnap.id);
+        const d = docSnap.data() || {};
+        if (d.status !== "completed") continue;
+        const pType = String(d.type || "");
+        // Never expose private cash deposit/withdrawal entries on terminal check-in screens
+        if (pType === "deposit" || pType === "withdraw") continue;
+        const label = String(d.typeLabel || d.wakalaName || pType || "");
+        const extra = String(d.extraNote || "");
+        if (scope === "transit" && !isTransitLikeText(label) && !isTransitLikeText(extra)) continue;
+        const ms = toMillisSafe(d.createdAtMs || d.createdAt);
+        tickets.push({
+          id: docSnap.id,
+          source: "payment",
+          category: resolveCategory(`${label} ${extra}`, "payment", false),
+          title: label || "Malipo ya Huduma",
+          amount: Math.round(Number(d.amount || 0)),
+          seats: [],
+          createdAtMs: ms,
+          createdAtIso: ms ? new Date(ms).toISOString() : "",
+          alreadyUsed: d.boardingStatus === "boarded",
+          boardedAt: d.boardedAt || null,
+          boardedVehicle: d.boardedVehicle || null,
+          note: extra ? extra.slice(0, 100) : undefined,
+        });
+      }
+
+      // Unused (ready to redeem/board/pickup) first, then newest first
+      tickets.sort((a, b) => {
+        if (a.alreadyUsed !== b.alreadyUsed) return a.alreadyUsed ? 1 : -1;
+        return b.createdAtMs - a.createdAtMs;
+      });
+
+      // NEVER return walletBalance, phone, PIN, or biometric templates
+      return res.json({
+        ok: true,
+        scope,
+        verifiedMode: tokenCheck.mode,
+        confidencePct: tokenCheck.confidencePct,
+        validUnusedCount: tickets.filter((t) => !t.alreadyUsed).length,
+        tickets: tickets.slice(0, 15),
+      });
+    } catch (err: any) {
+      console.error("[Biometric Verify Ticket] Error:", err);
+      return res.status(500).json({ ok: false, error: err?.message || "Imeshindikana kuhakiki tiketi." });
     }
   });
 

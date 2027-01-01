@@ -11,9 +11,12 @@ import {
   ShieldCheck, 
   PhoneCall, 
   Copy,
-  Check
+  Check,
+  ScanFace
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useAuth } from '../../AuthContext';
+import BiometricServicePayModal, { type BiometricPaySuccessResult } from '../biometrics/BiometricServicePayModal';
 
 interface DaladalaSeatHoldModalProps {
   vehicle: DaladalaVehicle;
@@ -32,6 +35,8 @@ export default function DaladalaSeatHoldModal({
   onClose,
   onHoldCreated,
 }: DaladalaSeatHoldModalProps) {
+  const { user } = useAuth();
+  const [isBioPayOpen, setIsBioPayOpen] = useState(false);
   const [passengerName, setPassengerName] = useState(() => {
     try {
       const user = localStorage.getItem('papo_daladala_session_user');
@@ -66,10 +71,12 @@ export default function DaladalaSeatHoldModal({
     try {
       const savedRaw = localStorage.getItem('papo_daladala_seat_holds');
       if (savedRaw) {
-        const holds: DaladalaSeatHold[] = JSON.parse(savedRaw);
-        const current = holds.find(
-          (h) => h.vehicleId === vehicle.id && h.status === 'active' && h.expiresAt > Date.now()
-        );
+        const holds = JSON.parse(savedRaw);
+        const current = Array.isArray(holds)
+          ? holds.find(
+              (h: DaladalaSeatHold) => h.vehicleId === vehicle.id && h.status === 'active' && h.expiresAt > Date.now()
+            )
+          : undefined;
         if (current) {
           setActiveHold(current);
           setTimeLeftSeconds(Math.max(0, Math.round((current.expiresAt - Date.now()) / 1000)));
@@ -99,6 +106,49 @@ export default function DaladalaSeatHoldModal({
     return () => clearInterval(interval);
   }, [activeHold]);
 
+  const finalizeHold = (paymentMeta?: { paidWithBiometric: boolean; paymentTxId: string }) => {
+    const holdCode = `HLD-${Math.floor(100 + Math.random() * 900)}`;
+    const fare = passengerType === 'student' ? 200 : (route?.baseFareTzs || 600);
+    const now = Date.now();
+    const expiresAt = now + 5 * 60 * 1000; // 5 minutes
+
+    const newHold: DaladalaSeatHold = {
+      id: `hold_${now}`,
+      holdCode,
+      vehicleId: vehicle.id,
+      plateNumber: vehicle.plateNumber,
+      passengerName: passengerName.trim(),
+      passengerPhone: passengerPhone.trim(),
+      boardingStop,
+      alightStop,
+      fareTzs: fare,
+      passengerType,
+      createdAt: now,
+      expiresAt,
+      status: 'active',
+      ...(paymentMeta ? { paidWithBiometric: paymentMeta.paidWithBiometric, paymentTxId: paymentMeta.paymentTxId } : {}),
+    };
+
+    try {
+      const savedRaw = localStorage.getItem('papo_daladala_seat_holds');
+      const parsed = savedRaw ? JSON.parse(savedRaw) : [];
+      const holds: DaladalaSeatHold[] = Array.isArray(parsed) ? parsed : [];
+      holds.unshift(newHold);
+      localStorage.setItem('papo_daladala_seat_holds', JSON.stringify(holds));
+    } catch (e) {
+      console.error(e);
+    }
+
+    setActiveHold(newHold);
+    setTimeLeftSeconds(300);
+    onHoldCreated?.(newHold);
+    toast.success(
+      paymentMeta?.paidWithBiometric
+        ? `Kiti kimeshikiliwa & kulipiwa! Namba yako ni ${holdCode}.`
+        : `Kiti kimeshikiliwa! Namba yako ya uthibitisho ni ${holdCode}. Dereva & Konda wamearifiwa.`
+    );
+  };
+
   const handleCreateHold = (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -121,41 +171,23 @@ export default function DaladalaSeatHoldModal({
       return;
     }
 
-    const holdCode = `HLD-${Math.floor(100 + Math.random() * 900)}`;
-    const fare = passengerType === 'student' ? 200 : (route?.baseFareTzs || 600);
-    const now = Date.now();
-    const expiresAt = now + 5 * 60 * 1000; // 5 minutes
+    finalizeHold();
+  };
 
-    const newHold: DaladalaSeatHold = {
-      id: `hold_${now}`,
-      holdCode,
-      vehicleId: vehicle.id,
-      plateNumber: vehicle.plateNumber,
-      passengerName: passengerName.trim(),
-      passengerPhone: passengerPhone.trim(),
-      boardingStop,
-      alightStop,
-      fareTzs: fare,
-      passengerType,
-      createdAt: now,
-      expiresAt,
-      status: 'active',
-    };
-
-    // Save to local storage
-    try {
-      const savedRaw = localStorage.getItem('papo_daladala_seat_holds');
-      const holds: DaladalaSeatHold[] = savedRaw ? JSON.parse(savedRaw) : [];
-      holds.unshift(newHold);
-      localStorage.setItem('papo_daladala_seat_holds', JSON.stringify(holds));
-    } catch (e) {
-      console.error(e);
+  const handleOpenBioHoldPay = () => {
+    if (!user?.uid) {
+      toast.error('Tafadhali ingia kwenye akaunti yako kwanza ili kulipa kwa Uso au Kiganja.');
+      return;
     }
-
-    setActiveHold(newHold);
-    setTimeLeftSeconds(300);
-    onHoldCreated?.(newHold);
-    toast.success(`Kiti kimeshikiliwa! Namba yako ya uthibitisho ni ${holdCode}. Dereva & Konda wamearifiwa.`);
+    if (!passengerName.trim() || !passengerPhone.trim() || !boardingStop) {
+      toast.error('Jaza jina, namba ya simu, na kituo unachopandia kwanza.');
+      return;
+    }
+    if (vehicle.capacity - vehicle.seatsTaken <= 0) {
+      toast.error('Samahani, gari hili limejaa (Full).');
+      return;
+    }
+    setIsBioPayOpen(true);
   };
 
   const handleCancelHold = () => {
@@ -163,9 +195,11 @@ export default function DaladalaSeatHoldModal({
     try {
       const savedRaw = localStorage.getItem('papo_daladala_seat_holds');
       if (savedRaw) {
-        const holds: DaladalaSeatHold[] = JSON.parse(savedRaw);
-        const updated = holds.map((h) => (h.id === activeHold.id ? { ...h, status: 'cancelled' as const } : h));
-        localStorage.setItem('papo_daladala_seat_holds', JSON.stringify(updated));
+        const parsed = JSON.parse(savedRaw);
+        if (Array.isArray(parsed)) {
+          const updated = parsed.map((h: DaladalaSeatHold) => (h.id === activeHold.id ? { ...h, status: 'cancelled' as const } : h));
+          localStorage.setItem('papo_daladala_seat_holds', JSON.stringify(updated));
+        }
       }
     } catch (e) {}
 
@@ -250,8 +284,12 @@ export default function DaladalaSeatHoldModal({
                   <span className="font-bold truncate block">{activeHold.plateNumber} ({vehicle.routeCode})</span>
                 </div>
                 <div>
-                  <span className="text-[10px] text-white/70 block">Nauli ya Kulipa</span>
-                  <span className="font-bold text-amber-300 font-mono">TSh {activeHold.fareTzs.toLocaleString()}</span>
+                  <span className="text-[10px] text-white/70 block">
+                    {activeHold.paidWithBiometric ? 'Imelipwa (Face/Palm)' : 'Nauli ya Kulipa'}
+                  </span>
+                  <span className="font-bold text-amber-300 font-mono">
+                    TSh {activeHold.fareTzs.toLocaleString()} {activeHold.paidWithBiometric ? '✓' : ''}
+                  </span>
                 </div>
               </div>
             </div>
@@ -393,24 +431,50 @@ export default function DaladalaSeatHoldModal({
               </div>
             </div>
 
-            <div className="pt-2 flex items-center gap-2">
+            <div className="pt-2 space-y-2">
               <button
                 type="button"
-                onClick={onClose}
-                className="flex-1 py-2.5 rounded-xl border border-neutral-300 dark:border-neutral-700 text-xs font-bold text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 transition"
+                onClick={handleOpenBioHoldPay}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-md transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                Ghairi
+                <ScanFace className="w-4 h-4" />
+                <span>
+                  Lipia & Shikilia kwa Uso / Kiganja (TSh {(passengerType === 'student' ? 200 : (route?.baseFareTzs || 600)).toLocaleString()})
+                </span>
               </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-neutral-950 font-black text-xs shadow-md transition active:scale-95"
-              >
-                Shikilia Kiti Changu (Dk 5)
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="flex-1 py-2.5 rounded-xl border border-neutral-300 dark:border-neutral-700 text-xs font-bold text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 transition cursor-pointer"
+                >
+                  Ghairi
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-neutral-950 font-black text-xs shadow-md transition active:scale-95 cursor-pointer"
+                >
+                  Shikilia Bure (Dk 5)
+                </button>
+              </div>
             </div>
           </form>
         )}
       </div>
+
+      <BiometricServicePayModal
+        isOpen={isBioPayOpen}
+        onClose={() => setIsBioPayOpen(false)}
+        amount={passengerType === 'student' ? 200 : (route?.baseFareTzs || 600)}
+        serviceType={passengerType === 'student' ? 'student_fare' : 'daladala_fare'}
+        serviceLabel={`Kiti & Nauli (${vehicle.plateNumber})`}
+        stationName={`${boardingStop} ➔ ${alightStop || route?.destination || ''}`}
+        targetMode="self"
+        targetUid={user?.uid}
+        onSuccess={(res: BiometricPaySuccessResult) => {
+          finalizeHold({ paidWithBiometric: true, paymentTxId: res.txId });
+        }}
+      />
     </div>
   );
 }

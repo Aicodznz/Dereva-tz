@@ -34,10 +34,12 @@ import {
   Gift,
   Printer,
   Share2,
-  Send
+  Send,
+  ScanFace
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ThermalReceiptModal } from './ThermalReceiptModal';
+import BiometricServicePayModal, { type BiometricPaySuccessResult } from './biometrics/BiometricServicePayModal';
 import { LoyaltyCardModal } from './LoyaltyCardModal';
 import { loyaltyService } from '../services/loyaltyService';
 import { buildCustomerReceiptWhatsAppUrl, buildKitchenOrderWhatsAppUrl } from '../utils/whatsappHelper';
@@ -62,7 +64,10 @@ export default function Checkout() {
   const [latitude, setLatitude] = useState<number | null>(null);
   const [longitude, setLongitude] = useState<number | null>(null);
   const [phoneNumber, setPhoneNumber] = useState(profile?.phoneNumber || '');
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'mobile_money' | 'online' | 'papo_credit'>('mobile_money');
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'mobile_money' | 'online' | 'papo_credit' | 'biometric'>('mobile_money');
+  const [isBioPayModalOpen, setIsBioPayModalOpen] = useState(false);
+  const [bioVendorOwnerUid, setBioVendorOwnerUid] = useState('');
+  const [bioVendorName, setBioVendorName] = useState('');
   const [orderType, setOrderType] = useState<'delivery' | 'pickup' | 'walk_in'>('delivery');
   const [tableNumber, setTableNumber] = useState('');
   const [arrivalTime, setArrivalTime] = useState('');
@@ -84,6 +89,7 @@ export default function Checkout() {
   const [loyaltyDiscount, setLoyaltyDiscount] = useState<{ amount: number; desc: string } | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<any | null>(null);
   const [loyaltyResult, setLoyaltyResult] = useState<{ card: any; earnedStamp: boolean; earnedReward: boolean; earnedPoints: number } | null>(null);
+  const bioTxOverrideRef = useRef<BiometricPaySuccessResult | null>(null);
 
   // Pre-fill table number if saved in localStorage
   useEffect(() => {
@@ -299,6 +305,22 @@ export default function Checkout() {
       return;
     }
 
+    if (paymentMethod === 'biometric' && !bioTxOverrideRef.current) {
+      try {
+        const primaryVendorId = cartItems[0]?.vendorId;
+        if (primaryVendorId) {
+          const vSnap = await getDoc(doc(db, 'vendors', primaryVendorId));
+          if (vSnap.exists()) {
+            const vData = vSnap.data();
+            setBioVendorOwnerUid(String(vData.ownerUid || ''));
+            setBioVendorName(String(vData.businessName || ''));
+          }
+        }
+      } catch {}
+      setIsBioPayModalOpen(true);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       // Find a vendorId from cart items (assuming single vendor per order for now)
@@ -392,6 +414,21 @@ export default function Checkout() {
           description: 'Umepewa siku 7 bila riba (PapoFlex 0%).',
           icon: '💳',
         });
+      } else if (paymentMethod === 'biometric' && bioTxOverrideRef.current) {
+        const bioTx = bioTxOverrideRef.current;
+        bioTxOverrideRef.current = null;
+        const paidOrderData = {
+          ...orderData,
+          paymentStatus: 'paid',
+          paymentMethod: 'biometric_face_palm',
+          biometricTxId: bioTx.txId,
+          biometricMode: bioTx.mode,
+        };
+        const orderRef = await addDoc(collection(db, 'orders'), paidOrderData);
+        resolvedOrderId = orderRef.id;
+        orderData.paymentStatus = 'paid';
+        emitHeroMood('payment_success', 'Malipo ya Uso/Kiganja yamekamilika! ✓', 5500);
+        toast.success(`Imelipwa kwa ${bioTx.mode === 'palm' ? 'Kiganja (Palm Pay)' : 'Uso (Face Pay)'}!`);
       } else {
         const orderRef = await addDoc(collection(db, 'orders'), orderData);
         resolvedOrderId = orderRef.id;
@@ -927,6 +964,36 @@ export default function Checkout() {
                     Dhibiti Mikopo
                   </span>
                 </button>
+
+                {/* Face Pay / Palm Pay */}
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('biometric')}
+                  className={`col-span-2 p-4 rounded-2xl border-2 transition-all flex items-center justify-between gap-3 text-left cursor-pointer ${
+                    paymentMethod === 'biometric'
+                      ? 'border-teal-600 bg-teal-50 dark:bg-teal-950/30 ring-2 ring-teal-500/20'
+                      : 'border-teal-500/30 bg-teal-500/5 hover:border-teal-500/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-11 h-11 bg-teal-600 text-white rounded-2xl flex items-center justify-center shadow-md shadow-teal-900/25 shrink-0">
+                      <ScanFace className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-black uppercase tracking-wider text-neutral-900 dark:text-white">
+                          Face Pay / Palm Pay
+                        </span>
+                        <span className="bg-teal-600 text-white text-[8px] font-black uppercase px-2 py-0.5 rounded-full">
+                          Haraka
+                        </span>
+                      </div>
+                      <p className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400 mt-0.5">
+                        Lipa tiketi ya basi, chakula au oda kwa Uso / Kiganja + PIN ya PapoPay.
+                      </p>
+                    </div>
+                  </div>
+                </button>
               </div>
             </CardContent>
           </Card>
@@ -1202,6 +1269,29 @@ export default function Checkout() {
           }}
         />
       )}
+
+      <BiometricServicePayModal
+        isOpen={isBioPayModalOpen}
+        onClose={() => setIsBioPayModalOpen(false)}
+        amount={finalTotalAmount}
+        serviceType={cartItems[0]?.vendorCategory === 'bus_ticket' ? 'bus_ticket' : 'order_checkout'}
+        serviceLabel={
+          bioVendorName
+            ? `Malipo ya Oda · ${bioVendorName}`
+            : cartItems[0]?.vendorCategory === 'bus_ticket'
+            ? 'Tiketi ya Basi'
+            : 'Malipo ya Oda ya Papo Hapo'
+        }
+        stationName={bioVendorName || 'Papo Hapo'}
+        targetMode="self"
+        targetUid={user?.uid}
+        recipientUid={bioVendorOwnerUid || undefined}
+        onSuccess={(res) => {
+          bioTxOverrideRef.current = res;
+          setIsBioPayModalOpen(false);
+          void handlePlaceOrder();
+        }}
+      />
     </div>
   );
 }

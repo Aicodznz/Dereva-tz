@@ -1190,7 +1190,7 @@ export async function identifyCustomerByPalm(
 
   const isTargetedPalm = Boolean(options?.targetUid || options?.targetPhone);
   const maxDist = isTargetedPalm
-    ? options?.maxDistance ?? KIZINGITI_KIGANJA
+    ? Math.min(0.72, options?.maxDistance ?? KIZINGITI_KIGANJA)
     : Math.min(KIZINGITI_KIGANJA, options?.maxDistance ?? KIZINGITI_KIGANJA);
   const waToken = options?.waToken || getWaTokenFromLocation();
   const headers = await getBiometricRequestHeaders();

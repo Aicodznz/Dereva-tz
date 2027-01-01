@@ -5,11 +5,12 @@ import {
   Sparkles, ChevronRight, ArrowLeft, CheckCircle2, 
   Share2, Download, QrCode, CreditCard, ShieldCheck, 
   Flame, Music, Trophy, Briefcase, Smile, Heart, Star,
-  Smartphone, Filter, X
+  Smartphone, Filter, X, ScanFace
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { toast } from 'sonner';
+import BiometricServicePayModal from './biometrics/BiometricServicePayModal';
 
 interface EventTicketTier {
   id: string;
@@ -160,6 +161,32 @@ export const EventsBooking: React.FC = () => {
     setSelectedEvent(evt);
     setSelectedTier(evt.tiers[0]);
     setTicketCount(1);
+  };
+  const [isBioPayOpen, setIsBioPayOpen] = useState(false);
+
+  const finalizeTicket = (paymentTxId?: string, bioMode?: 'face' | 'palm') => {
+    if (!selectedEvent || !selectedTier) return;
+    const newTicket = {
+      id: paymentTxId || `TIK-${Math.floor(100000 + Math.random() * 900000)}`,
+      eventTitle: selectedEvent.title,
+      tierName: selectedTier.name,
+      count: ticketCount,
+      total: selectedTier.price * ticketCount,
+      venue: selectedEvent.venue,
+      date: selectedEvent.date,
+      time: selectedEvent.time,
+      qrCodeData: `PAPO-TICKET-${selectedEvent.id}-${Date.now()}`,
+      status: 'valid',
+      ...(bioMode ? { paidWithBiometric: true, biometricMode: bioMode } : {}),
+    };
+    setMyTickets(prev => [newTicket, ...prev]);
+    setConfirmedTicket(newTicket);
+    setSelectedEvent(null);
+    toast.success(
+      bioMode
+        ? `Tiketi imelipiwa kwa ${bioMode === 'palm' ? 'Kiganja' : 'Uso'}! Unaweza kuingia mlangoni bila simu.`
+        : "Tiketi yako ya PapoTicket imetolewa kikamilifu!"
+    );
   };
 
   const handleBuyTicket = () => {
@@ -626,28 +653,48 @@ export const EventsBooking: React.FC = () => {
             </div>
 
             {/* Total & Checkout button */}
-            <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] text-neutral-400 font-bold uppercase">Jumla Kuu</span>
-                <p className="text-2xl font-black text-orange-600 dark:text-orange-400">
-                  TZS {((selectedTier?.price || 0) * ticketCount).toLocaleString()}
-                </p>
-              </div>
+            <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] text-neutral-400 font-bold uppercase">Jumla Kuu</span>
+                  <p className="text-2xl font-black text-orange-600 dark:text-orange-400">
+                    TZS {((selectedTier?.price || 0) * ticketCount).toLocaleString()}
+                  </p>
+                </div>
 
+                <button
+                  type="button"
+                  onClick={handleBuyTicket}
+                  disabled={isCheckingOut}
+                  className="px-5 py-3 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-600 text-white font-black text-xs uppercase tracking-widest shadow-xl shadow-orange-600/30 flex items-center gap-2 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  {isCheckingOut ? (
+                    <span>Inatayarisha...</span>
+                  ) : (
+                    <>
+                      <CreditCard className="w-4 h-4" />
+                      <span>Lipa Papo Hapo</span>
+                    </>
+                  )}
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={handleBuyTicket}
-                disabled={isCheckingOut}
-                className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-orange-600 to-amber-600 text-white font-black text-xs uppercase tracking-widest shadow-xl shadow-orange-600/30 flex items-center gap-2 active:scale-95 transition-all disabled:opacity-50"
+                onClick={() => {
+                  if (!user?.uid) {
+                    toast.error('Tafadhali ingia kwenye akaunti yako kwanza ili kulipa kwa Uso au Kiganja.');
+                    return;
+                  }
+                  if (!attendeeName.trim() || !attendeePhone.trim()) {
+                    toast.error('Tafadhali jaza jina na namba ya simu kwanza.');
+                    return;
+                  }
+                  setIsBioPayOpen(true);
+                }}
+                className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
               >
-                {isCheckingOut ? (
-                  <span>Inatayarisha...</span>
-                ) : (
-                  <>
-                    <CreditCard className="w-4 h-4" />
-                    <span>Lipa Papo Hapo</span>
-                  </>
-                )}
+                <ScanFace className="w-4 h-4" />
+                <span>Lipa kwa Uso / Kiganja (Ingia Bila Simu)</span>
               </button>
             </div>
           </motion.div>
@@ -695,6 +742,22 @@ export const EventsBooking: React.FC = () => {
           </motion.div>
         </div>
       )}
+
+      <BiometricServicePayModal
+        isOpen={isBioPayOpen}
+        onClose={() => setIsBioPayOpen(false)}
+        amount={(selectedTier?.price || 0) * ticketCount}
+        serviceType="ticket"
+        serviceLabel={`Tiketi · ${selectedEvent?.title || 'PapoTicket'}`}
+        stationName={selectedEvent?.venue || 'PapoTicket'}
+        targetMode="self"
+        targetUid={user?.uid}
+        extraNote={`${ticketCount}x ${selectedTier?.name || ''}`}
+        onSuccess={(res) => {
+          setIsBioPayOpen(false);
+          finalizeTicket(res.txId, res.mode);
+        }}
+      />
     </div>
   );
 };

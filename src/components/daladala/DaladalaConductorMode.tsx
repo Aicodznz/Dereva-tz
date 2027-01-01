@@ -38,10 +38,15 @@ import {
   Compass,
   Megaphone,
   Share2,
-  Receipt
+  Receipt,
+  ScanFace,
+  Hand,
+  TicketCheck
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { speakKiswahili } from '../../utils/daladalaAudioVoice';
+import BiometricServicePayModal, { type BiometricPaySuccessResult } from '../biometrics/BiometricServicePayModal';
+import BiometricTicketCheckInModal from '../biometrics/BiometricTicketCheckInModal';
 
 interface DaladalaConductorModeProps {
   vehicle: DaladalaVehicle;
@@ -70,6 +75,10 @@ export default function DaladalaConductorMode({
   // Scanner state
   const [scannedTicketCode, setScannedTicketCode] = useState('');
   const [scanResult, setScanResult] = useState<{ valid: boolean; message: string; passenger?: string } | null>(null);
+  const [bioPayOpen, setBioPayOpen] = useState(false);
+  const [bioCheckInOpen, setBioCheckInOpen] = useState(false);
+  const [bioFareKind, setBioFareKind] = useState<'adult' | 'student'>('adult');
+  const [bioDefaultModality, setBioDefaultModality] = useState<'face' | 'palm'>('face');
 
   // Cash / Change calculator state
   const [receivedAmount, setReceivedAmount] = useState<number>(1000);
@@ -92,8 +101,10 @@ export default function DaladalaConductorMode({
     try {
       const saved = localStorage.getItem('papo_daladala_seat_holds');
       if (saved) {
-        const parsed: DaladalaSeatHold[] = JSON.parse(saved);
-        return parsed.filter((h) => h.vehicleId === vehicle.id && h.expiresAt > Date.now());
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((h: DaladalaSeatHold) => h.vehicleId === vehicle.id && h.expiresAt > Date.now());
+        }
       }
     } catch (e) {}
     return [];
@@ -104,7 +115,10 @@ export default function DaladalaConductorMode({
     try {
       const key = `papo_daladala_shift_trips_${vehicle.plateNumber}`;
       const saved = localStorage.getItem(key);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
     } catch (e) {}
     return [
       {
@@ -297,10 +311,12 @@ export default function DaladalaConductorMode({
     try {
       const savedRaw = localStorage.getItem('papo_daladala_seat_holds');
       if (savedRaw) {
-        const parsed: DaladalaSeatHold[] = JSON.parse(savedRaw);
-        const updated = parsed.map((h) => (h.id === holdId ? { ...h, status: 'boarded' as const } : h));
-        localStorage.setItem('papo_daladala_seat_holds', JSON.stringify(updated));
-        setSeatHolds(updated.filter((h) => h.vehicleId === vehicle.id && h.status === 'active'));
+        const parsed = JSON.parse(savedRaw);
+        if (Array.isArray(parsed)) {
+          const updated = parsed.map((h: DaladalaSeatHold) => (h.id === holdId ? { ...h, status: 'boarded' as const } : h));
+          localStorage.setItem('papo_daladala_seat_holds', JSON.stringify(updated));
+          setSeatHolds(updated.filter((h: DaladalaSeatHold) => h.vehicleId === vehicle.id && h.status === 'active'));
+        }
       }
     } catch (e) {}
 
@@ -639,6 +655,73 @@ export default function DaladalaConductorMode({
                   <span>SHUSHA (-1)</span>
                 </div>
                 <span className="text-[11px] font-normal opacity-90">Abiria ameshuka / Kiti kimefunguka</span>
+              </button>
+            </div>
+
+            <div className="mt-3 p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                  Kusanya Nauli kwa Uso / Kiganja
+                </span>
+                <div className="flex items-center gap-1 bg-white dark:bg-neutral-900 p-0.5 rounded-xl border border-emerald-200 dark:border-emerald-800">
+                  <button
+                    type="button"
+                    onClick={() => setBioFareKind('adult')}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                      bioFareKind === 'adult'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-neutral-600 dark:text-neutral-400'
+                    }`}
+                  >
+                    TSh {(route?.baseFareTzs || 600).toLocaleString()}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBioFareKind('student')}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                      bioFareKind === 'student'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-neutral-600 dark:text-neutral-400'
+                    }`}
+                  >
+                    Mwnz TSh 200
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBioDefaultModality('face');
+                    setBioPayOpen(true);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer"
+                >
+                  <ScanFace className="w-4 h-4" />
+                  <span>Face Pay</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBioDefaultModality('palm');
+                    setBioPayOpen(true);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-teal-700 hover:bg-teal-600 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer"
+                >
+                  <Hand className="w-4 h-4" />
+                  <span>Palm Pay</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setBioDefaultModality('face');
+                  setBioCheckInOpen(true);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer"
+              >
+                <TicketCheck className="w-4 h-4" />
+                <span>Thibitisha Tiketi Bila Simu (Uso / Kiganja)</span>
               </button>
             </div>
           </div>
@@ -1265,6 +1348,44 @@ export default function DaladalaConductorMode({
                 <span>🎟️ Tiketi ya Mtu Mzima</span>
               </button>
             </div>
+
+            <div className="pt-2 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setBioFareKind('adult');
+                  setBioDefaultModality('face');
+                  setBioPayOpen(true);
+                }}
+                className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer"
+              >
+                <ScanFace className="w-4 h-4" />
+                <span>Face Pay (TSh {(route?.baseFareTzs || 600).toLocaleString()})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBioFareKind('student');
+                  setBioDefaultModality('palm');
+                  setBioPayOpen(true);
+                }}
+                className="py-2.5 px-3 rounded-xl bg-teal-700 hover:bg-teal-600 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer"
+              >
+                <Hand className="w-4 h-4" />
+                <span>Palm Mwanafunzi (TSh 200)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBioDefaultModality('face');
+                  setBioCheckInOpen(true);
+                }}
+                className="col-span-2 py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95 cursor-pointer"
+              >
+                <TicketCheck className="w-4 h-4" />
+                <span>Thibitisha Tiketi Iliyolipiwa Bila Simu (Uso / Kiganja)</span>
+              </button>
+            </div>
           </div>
 
           {scanResult && (
@@ -1443,6 +1564,74 @@ export default function DaladalaConductorMode({
           </div>
         </div>
       )}
+
+      <BiometricServicePayModal
+        isOpen={bioPayOpen}
+        onClose={() => setBioPayOpen(false)}
+        amount={bioFareKind === 'student' ? 200 : (route?.baseFareTzs || 600)}
+        serviceType={bioFareKind === 'student' ? 'student_fare' : 'daladala_fare'}
+        serviceLabel={
+          bioFareKind === 'student'
+            ? `Nauli ya Mwanafunzi (${vehicle.plateNumber})`
+            : `Nauli ya Daladala (${vehicle.plateNumber})`
+        }
+        stationName={`${vehicle.plateNumber} · ${route?.origin || vehicle.routeName}`}
+        targetMode="operator"
+        defaultModality={bioDefaultModality}
+        extraNote={`Njia: ${route?.origin || ''} - ${route?.destination || ''}`}
+        onSuccess={(res: BiometricPaySuccessResult) => {
+          playBeep(920);
+          setScanResult({
+            valid: true,
+            message: `Nauli TSh ${res.amount.toLocaleString()} imelipwa kwa ${res.mode === 'palm' ? 'Palm Pay' : 'Face Pay'}! (Rejea: ${res.txId})`,
+            passenger: res.customerName,
+          });
+          setShiftTrips((prev) => {
+            if (prev.length === 0) return prev;
+            const [first, ...rest] = prev;
+            return [
+              {
+                ...first,
+                passengersCount: first.passengersCount + 1,
+                digitalCollected: first.digitalCollected + res.amount,
+              },
+              ...rest,
+            ];
+          });
+          if (vehicle.seatsTaken < vehicle.capacity) {
+            handleSeatChange(1);
+          }
+          toast.success(`Nauli TSh ${res.amount.toLocaleString()} imepokelewa kwa ${res.mode === 'palm' ? 'Kiganja' : 'Uso'}!`);
+        }}
+      />
+
+      <BiometricTicketCheckInModal
+        isOpen={bioCheckInOpen}
+        onClose={() => setBioCheckInOpen(false)}
+        vehicleLabel={vehicle.plateNumber}
+        defaultModality={bioDefaultModality}
+        onTicketRedeemed={(info) => {
+          playBeep(960);
+          setScanResult({
+            valid: true,
+            message: `Tiketi imethibitishwa bila simu (${info.mode === 'palm' ? 'Kiganja' : 'Uso'}) — ${info.title}`,
+            passenger: info.passengerName,
+          });
+          setShiftTrips((prev) => {
+            if (prev.length === 0) return prev;
+            const [first, ...rest] = prev;
+            return [{ ...first, passengersCount: first.passengersCount + 1 }, ...rest];
+          });
+          if (vehicle.seatsTaken < vehicle.capacity) {
+            handleSeatChange(1);
+          }
+          toast.success(`Tiketi ya ${info.passengerName} imekubaliwa!`);
+        }}
+        onRequestPayFare={(mod) => {
+          setBioDefaultModality(mod);
+          setBioPayOpen(true);
+        }}
+      />
     </div>
   );
 }

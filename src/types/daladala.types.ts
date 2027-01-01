@@ -217,6 +217,8 @@ export interface DaladalaSeatHold {
   createdAt: number;
   expiresAt: number;
   status: 'active' | 'boarded' | 'expired' | 'cancelled';
+  paidWithBiometric?: boolean;
+  paymentTxId?: string;
 }
 
 export interface ConductorShiftTrip {

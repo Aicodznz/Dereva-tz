@@ -6,7 +6,7 @@ import {
   VolumeX, Sparkles, UserX, UserPlus, Receipt, Printer, 
   Share2, QrCode, Search, Smartphone, Shield, Check, 
   Clock, Coins, Plus, Trash2, ArrowRight, User, LogOut, 
-  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users, Lock, Edit3, AlertTriangle, Radio, Camera, SwitchCamera, Flashlight, Sun
+  CreditCard, MapPin, Tag, ShoppingBag, Sliders, ChevronDown, Users, Lock, Edit3, AlertTriangle, Radio, Camera, SwitchCamera, Flashlight, Sun, TicketCheck
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
@@ -42,6 +42,7 @@ import {
 import { toast } from 'sonner';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { QrCameraScannerModal, ParsedPapoQrData } from '../common/QrCameraScannerModal';
+import BiometricTicketCheckInModal from '../biometrics/BiometricTicketCheckInModal';
 import {
   attachStreamToVideo,
   formatCameraPermissionErrorSw,
@@ -221,6 +222,7 @@ export default function MerchantPOSDashboard() {
   const [isNfcReading, setIsNfcReading] = useState(false);
   const [isLookingUpNfc, setIsLookingUpNfc] = useState(false);
   const [isQrScannerOpen, setIsQrScannerOpen] = useState(false);
+  const [isBioCheckInOpen, setIsBioCheckInOpen] = useState(false);
 
   // Payment method mode: FacePay / NFCPay / PalmPay + Randomized Active Liveness Challenge
   const [biometricMode, setBiometricMode] = useState<'face' | 'nfc' | 'palm'>('face');
@@ -1599,6 +1601,16 @@ export default function MerchantPOSDashboard() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsBioCheckInOpen(true)}
+              className="min-h-[40px] px-3 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-400/50 text-indigo-200 text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              title="Hakiki oda, tiketi au huduma iliyolipiwa bila simu"
+            >
+              <TicketCheck className="w-4 h-4 text-indigo-300 shrink-0" />
+              <span className="hidden sm:inline">Hakiki Bila Simu</span>
+            </button>
+
             <PWAInstallButton variant="dark" compact label="App ya POS" />
 
             <button
@@ -3285,6 +3297,20 @@ export default function MerchantPOSDashboard() {
           setNfcMedium('qr_wallet');
           setNfcCustomerInput(id);
           handleLookupNfcCustomer(id, true);
+        }}
+      />
+
+      <BiometricTicketCheckInModal
+        isOpen={isBioCheckInOpen}
+        onClose={() => setIsBioCheckInOpen(false)}
+        scope="all"
+        title="Hakiki Oda / Tiketi (Bila Simu)"
+        subtitle="Skani Uso au Kiganja kuthibitisha malipo ya awali"
+        redeemButtonLabel="Thibitisha & Kabidhi Huduma"
+        emptyMessage="Mteja huyu hana oda, tiketi wala huduma iliyolipiwa awali."
+        vehicleLabel={merchantProfile.merchantStoreName}
+        onTicketRedeemed={(info) => {
+          toast.success(`${info.title} imethibitishwa kwa ${info.passengerName}!`);
         }}
       />
     </div>

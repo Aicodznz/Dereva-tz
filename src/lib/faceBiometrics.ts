@@ -1274,7 +1274,7 @@ export function captureRawVideoSnapshot(video: HTMLVideoElement | null, mirrored
 export function matchFaceDescriptor<T extends BiometricCandidate>(
   probeDescriptor: number[],
   candidates: T[],
-  maxDistance = 0.47
+  maxDistance = 0.45
 ): FaceMatchResult<T> {
   const validCandidates = candidates.filter((c) => {
     if (c.isRegistered === false) return false;
